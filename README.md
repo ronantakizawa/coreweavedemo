@@ -13,6 +13,25 @@ The business question: **how many questions can it answer automatically while ke
 - **W&B Report (`build_report.py`):** a benchmark experiments report with a run set per section, live panels, commentary with the numbers, and PDF/LaTeX export.
 - **`business_report.py`:** builds the decision table: monthly saving after AI cost, escalated work and the cost of wrong answers (assumptions in `business_assumptions.json`).
 
+## Results (2026-12-09)
+
+Run on one rented H200 with vLLM (the Forge account had no inference credits yet), logged to W&B on CoreWeave Forge.
+The [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/Japanese-analytics-assistant:-benchmark-experiments-report--VmlldzoxODQyMjc4Mw==)
+has the panels and the full text; `results/report.md` is its offline copy.
+
+- **Deploy gpt-oss-120b + glossary + 年度 guardrail:** 89.7% of 117 held-out questions answered automatically and
+  correctly (88.9-90.6% over 3 runs), 0 wrong, 10.3% to an analyst, $0.00075 a question at W&B Inference prices.
+- **The glossary is the biggest lever:** 72.6% -> 94.9% accuracy (+22.2 points, McNemar p = 2e-7), mostly on 四半期 and
+  年度 questions. Without it, the guardrail is what makes the model usable: 0% -> 53% safe automation.
+- **Fine-tuning a 4B student** (LoRA, 8 runs): better than its base model (16.0% -> 31.3%, p = 0.003) and right every
+  time its query runs, but 227 of its 351 queries fail on wrong table aliases copied from the training SQL. The fix,
+  sft-gold-v2, is built and logged (`make_sft_v2.py`, `pipeline_s2.sh`). Rank 8 = rank 32 on the task.
+- **Self-hosting doesn't pay at this volume:** gpt-oss-120b costs $0.109 per 1M tokens on an H200 at capacity vs
+  $0.054 on W&B Inference; a self-hosted student would need ~5.2M questions a month to pay off.
+- **Operations:** 8 W&B Automations as regression gates (`setup_alerts.py`), 3 saved workspace views
+  (`setup_workspaces.py`), the MCP loop rehearsed (`mcp_loop.py`). Demo: [docs/RUNBOOK.md](docs/RUNBOOK.md),
+  [docs/QA.md](docs/QA.md), [docs/PRODUCT_FEEDBACK.md](docs/PRODUCT_FEEDBACK.md).
+
 The plan, the experiment matrix and the lessons applied are in [PLAN.md](PLAN.md). **Read [PITFALLS.md](PITFALLS.md) before every run**: it lists mistakes from earlier projects (for example, optimizing MFU rather than GPU utilization) and the rule that prevents each one.
 
 ## Requirements
@@ -147,6 +166,10 @@ question to an analyst, ground truth for menu-built questions, cost and latency,
 👍/👎 writes feedback onto that trace. Each question is also a turn in a Weave conversation, so it shows in the Agents
 view. Choose one model or the cascade (student → large model → analyst) in the sidebar.
 
+The **Business case** page (sidebar) is the CFO's what-if: move the volume, analyst time and cost, the cost of a wrong
+answer and the accepted wrong-answer rate, and every configuration's monthly saving, the recommendation and
+serverless-vs-dedicated-GPU cost update from the logged evaluations (`python tests/test_business_page.py` checks it).
+
 ## Layout
 
 | Path | What it is |
@@ -161,7 +184,7 @@ view. Choose one model or the cascade (student → large model → analyst) in t
 | `src/ja_sql/stats.py` | Wilson intervals, McNemar exact test, paired bootstrap |
 | `src/ja_sql/serving.py`, `gpu_prices.json` | Serving cost from measured throughput: capacity at a latency SLO, self-hosted vs serverless $ per 1M tokens, break-even volume |
 | `src/ja_sql/models.py` | Model presets (W&B Inference, closed model, trained checkpoint) |
-| `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_report.py`), local TRL training, paired comparison, serving benchmark (`bench_serving.py`), SQL failure analysis (`tool_errors.py`) |
+| `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_report.py`), local TRL training, paired comparison, serving benchmark (`bench_serving.py`), SQL failure analysis (`tool_errors.py`), alerts (`setup_alerts.py`), saved views (`setup_workspaces.py`), MCP loop (`mcp_loop.py`), student data fix (`make_sft_v2.py`, `pipeline_s2.sh`), unattended-GPU watcher (`watch_vm.sh`) |
 
 ## Safety notes
 
