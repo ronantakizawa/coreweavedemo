@@ -96,6 +96,21 @@ async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, tri
     return await asyncio.gather(*(one(r) for r in rows))
 
 
+def stratified_sample(rows: list[dict], n: int, seed: int = 0) -> list[dict]:
+    """n questions taken round-robin across categories (seeded), so a small smoke run covers every category."""
+    rng = random.Random(seed)
+    by_cat: dict[str, list[dict]] = {}
+    for r in rows:
+        by_cat.setdefault(r["category"], []).append(r)
+    for group in by_cat.values():
+        rng.shuffle(group)
+    out, i = [], 0
+    while len(out) < min(n, len(rows)):
+        out += [g[i] for g in by_cat.values() if i < len(g)][: n - len(out)]
+        i += 1
+    return sorted(out, key=lambda r: r["id"])
+
+
 def cost_usd(model_id: str, out: dict) -> float | None:
     """Price every model that ran for this question (one model, or several in a cascade).
 
@@ -129,8 +144,8 @@ def main() -> None:
     require_entity()
     weave.init(WEAVE_PROJECT)
     rows = read_jsonl(DATA / f"{args.split}.jsonl", args.limit)
-    if args.sample:  # a fixed random subset: every model sees the same questions, so paired tests still work
-        rows = sorted(random.Random(0).sample(rows, min(args.sample, len(rows))), key=lambda r: r["id"])
+    if args.sample:  # a fixed subset across categories: every model sees the same questions (paired tests work)
+        rows = stratified_sample(rows, args.sample)
     ps = presets()
     for key in args.models.split(","):
         cfg = ps[key]
