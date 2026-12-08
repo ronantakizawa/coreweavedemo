@@ -1,7 +1,8 @@
 #!/bin/bash
-# The data-fix experiment (S2) on a self-hosted GPU, one variable against the rank-8 student (vllm-qwen3-4b-sft-r8):
-# the same Qwen3-4B + rank-8 LoRA and hyperparameters, trained on sft-gold-v2 (varied table aliases and failed-query
-# recoveries, scripts/make_sft_v2.py) instead of sft-gold.
+# The data-fix experiment (S2) on a self-hosted GPU, one variable against the rank-8 student (vllm-qwen3-4b-sft-r8,
+# adapter local-Qwen3-4B-Instruct-2507-r8-nockpt-s0): the same Qwen3-4B, rank-8 LoRA, seed 0, no gradient
+# checkpointing and hyperparameters, trained on sft-gold-v2 (varied table aliases and failed-query recoveries,
+# scripts/make_sft_v2.py) instead of sft-gold.
 #   1. train rank 8, seed 0, on sft-gold-v2                                 (~3 min on an H200)
 #   2. serve Qwen3-4B with the three adapters: v1 rank 32, v1 rank 8, v2 rank 8
 #   3. evaluate (3 runs each, 117 questions): v2; v2 + glossary; the v1 student + glossary (the missing 2x2 cell)
@@ -13,9 +14,15 @@ set -uo pipefail
 trap 'echo S2_DONE' EXIT
 cd ~/ja/repo
 PY=~/ja/.venv/bin/python
-step() { echo; echo "===== $(date +%T) $*"; "$@"; echo "===== $(date +%T) exit=$? $*"; }
+# (the exit status is saved first: a $(date) in the same echo would reset $? to 0)
+step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; echo "===== $(date +%T) exit=$rc $*"; return $rc; }
 
-step $PY scripts/train_sft_local.py --data sft-gold-v2:latest --lora-r 8 --seed 0 || { echo "S2 FAILED: training"; exit 1; }
+# the exact v1 adapters of the first evaluation (results/logs/vllm-small2.log); checked before any GPU time is spent
+R32=~/adapters/local-Qwen3-4B-Instruct-2507-r32-s1; R8=~/adapters/local-Qwen3-4B-Instruct-2507-r8-nockpt-s0
+for d in "$R32" "$R8"; do [ -d "$d" ] || { echo "S2 FAILED: v1 adapter folder missing: $d"; exit 1; }; done
+
+step $PY scripts/train_sft_local.py --data sft-gold-v2:latest --lora-r 8 --no-grad-ckpt --seed 0 ||
+  { echo "S2 FAILED: training"; exit 1; }
 V2=$($PY - <<'PYEOF'
 import sys
 from pathlib import Path
@@ -23,7 +30,7 @@ sys.path.insert(0, "scripts")
 import wandb
 from _common import ENTITY, PROJECT
 api = wandb.Api(timeout=60)
-run = max((r for r in api.runs(f"{ENTITY}/{PROJECT}", filters={"display_name": "local-Qwen3-4B-Instruct-2507-r8-v2-s0",
+run = max((r for r in api.runs(f"{ENTITY}/{PROJECT}", filters={"display_name": "local-Qwen3-4B-Instruct-2507-r8-nockpt-v2-s0",
                                                                "state": "finished"})), key=lambda r: r.created_at)
 art = next(a for a in run.logged_artifacts() if a.type == "model")
 folder = Path.home() / "adapters" / run.name
@@ -31,7 +38,7 @@ art.download(root=str(folder))
 print(folder)
 PYEOF
 ) || { echo "S2 FAILED: no v2 adapter"; exit 1; }
-R32=$(ls -d ~/adapters/*r32-s1*/ | head -1); R8=$(ls -d ~/adapters/*r8*/ | grep -v v2 | head -1)
+[ -d "$V2" ] || { echo "S2 FAILED: v2 adapter folder missing: $V2"; exit 1; }
 echo "adapters: v1 r32 $R32 | v1 r8 $R8 | v2 r8 $V2"
 
 pkill -f "vllm serve" ; sleep 20

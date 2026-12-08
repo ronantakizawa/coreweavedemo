@@ -10,7 +10,8 @@ cd "$(dirname "$0")/.."
 PY=${PY:-.venv/bin/python}
 C=16   # same concurrency for every system (PITFALLS #12)
 L=vllm-gpt-oss-120b; S=vllm-qwen3-4b; T=vllm-qwen3-4b-sft
-step() { echo; echo "===== $(date +%T) $*"; "$@"; echo "===== $(date +%T) exit=$? $*"; }
+# (the exit status is saved first: a $(date) in the same echo would reset $? to 0)
+step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; echo "===== $(date +%T) exit=$rc $*"; return $rc; }
 
 # 1. Smoke test on 7 questions (one per category), logged to the dev project so the demo project stays clean.
 step env WANDB_PROJECT="${WANDB_PROJECT:-ja-text2sql}-dev" JA_SQL_RESULTS=results-smoke \
