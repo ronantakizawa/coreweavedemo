@@ -1,0 +1,30 @@
+
+1. Which configuration should we deploy?
+   -> MCP query_wandb_tool(resource="runs", filters={"jobType": "eval"}, limit=100, summary_keys=["accuracy", "biz/automation_rate", "biz/escalation_rate", "biz/usd_per_question"], config_keys=["preset", "glossary"])
+   configuration                      runs  accuracy  safe automation  escalated  $/question
+   vllm-gpt-oss-120b + glossary          3     94.3%            89.7%      10.3%  0.00075
+   vllm-gpt-oss-120b                     1     72.6%            53.0%      47.0%  0.00069
+   vllm-qwen3-4b-sft-r8                  3     33.0%            33.0%      66.7%  0.00179
+   vllm-qwen3-4b-sft                     3     31.3%            31.3%      68.7%  0.00312
+   vllm-qwen3-4b                         3     16.0%             0.0%     100.0%  0.00145
+   vllm-qwen3-4b + glossary              3     32.2%             0.0%     100.0%  0.00168
+   => deploy vllm-gpt-oss-120b + glossary: the most questions answered safely.
+
+2. Why does the fine-tuned student fail? (vllm-qwen3-4b-sft-n3-t0)
+   -> MCP query_weave_traces_tool(limit=1, detail_level="schema", columns=["id", "trace_id"], filters={"op_name_contains": "Evaluation.evaluate", "display_name": "vllm-qwen3-4b-sft-n3-t0"})
+   -> MCP count_weave_traces_tool(filters={"trace_id": "01a2562b-6dc5-7a98-b2b3-ee9b39481b29", "op_name_contains": "execute_tool"})
+   -> MCP count_weave_traces_tool(filters={"trace_id": "01a2562b-6dc5-7a98-b2b3-ee9b39481b29", "op_name_contains": "execute_tool", "inputs": {"name": "run_sql"}})
+   -> MCP count_weave_traces_tool(filters={"trace_id": "01a2562b-6dc5-7a98-b2b3-ee9b39481b29", "op_name_contains": "execute_tool", "output": {"$contains": "no such column"}})
+   -> MCP query_weave_traces_tool(limit=25, detail_level="full", columns=["inputs", "output"], filters={"trace_id": "01a2562b-6dc5-7a98-b2b3-ee9b39481b29", "op_name_contains": "execute_tool", "output": {"$contains": "no such column"}})
+   its evaluation trace has 1440 tool calls, 351 SQL queries, 227 failed with 'no such column' (65% of its queries)
+   most common errors (sample of 25): no such column: f.不良数 x18, no such column: f.生産数 x7
+   example: SELECT SUM(f."生産数") FROM "生産実績" a JOIN "工場" f ON a."工場ID" = f."工場ID" WHERE f."工場名" = '名古屋工場' AND a."生産日" BETWEEN '2024-01-01' AND '2024-12-31'
+
+3. Did training look healthy? (local-Qwen3-4B-Instruct-2507-r32-s1)
+   -> MCP query_wandb_tool(resource="runs", limit=5, summary_keys=["eval/base_loss", "eval/best_loss"], filters={"display_name": "local-Qwen3-4B-Instruct-2507-r32-s1", "tags": {"$nin": ["sandbox-superseded", "smoke"]}})
+   -> MCP diagnose_run_tool(run_id="wf5457ge", loss_key="train/loss", val_loss_key="eval/loss")
+   validation loss 0.540 -> 0.00024; overfitting detected: False; recommendations: none
+   => training looks healthy on its own (logistics) validation set; the failure only shows on the factory schema, which is why the evaluation, not the loss curve, decides.
+
+4. Proposed next step
+   The student's SQL reads columns through the wrong table aliases. Fix the training data, one variable: vary the aliases (and sometimes use none) and add examples where a failed query is followed by a fix; retrain rank 8; evaluate 3 runs with and without the glossary; paired test against vllm-qwen3-4b-sft-r8. The deploy decision stays: the large model with the glossary and the guardrail.
