@@ -9,23 +9,15 @@ Artifacts (type "dataset"):
 Usage: python scripts/log_data.py
 """
 import hashlib
-import subprocess
 
 import wandb
 import weave
 
-from _common import DATA, ENTITY, PROJECT, WEAVE_PROJECT, read_jsonl, require_entity
+from _common import DATA, ENTITY, PROJECT, WEAVE_PROJECT, git_rev, read_jsonl, require_entity
 
 
 def sha(path) -> str:
     return hashlib.sha256(open(path, "rb").read()).hexdigest()[:16]
-
-
-def git_rev() -> str:
-    try:
-        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
-    except Exception:  # noqa: BLE001
-        return "uncommitted"
 
 
 def main() -> None:

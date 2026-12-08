@@ -31,47 +31,68 @@ each run also logs the business measures with the guard off (biz_noguard/*) and 
 """
 import argparse
 import asyncio
-import json
-import os
 from collections import defaultdict
 
 import wandb
 import weave
 from weave import EvaluationLogger
 
-from _common import DATA, ENTITY, PROJECT, RESULTS, ROOT, WEAVE_PROJECT, read_jsonl, require_entity, write_jsonl
+from _common import (DATA, ENTITY, PROJECT, RESULTS, ROOT, WEAVE_PROJECT, git_rev, read_jsonl, require_entity,
+                     write_jsonl)
 from ja_sql.agent import SqlAgent, make_client
 from ja_sql.business import guard_effect, load_assumptions, summarize
 from ja_sql.calendar_guard import GUARD_MODES
-from ja_sql.models import presets
+from ja_sql.models import load_prices, presets, price_for
 from ja_sql.scorers import answer_grounded, efficiency, execution_accuracy, judge_likely_wrong
 from ja_sql.stats import wilson
 
-PRICES = json.loads(os.environ.get("PRICES_JSON", "{}"))  # {"model_id": [usd_per_M_input, usd_per_M_output]}
+PRICES = load_prices()  # {"model_id": [usd_per_M_input, usd_per_M_output]} from prices.json (+ PRICES_JSON)
 
 
-async def predict_all(agent: SqlAgent, rows: list[dict], concurrency: int) -> list[dict]:
+async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, trial: int, concurrency: int,
+                    judge: tuple[str, str, str] | None = None) -> list[tuple]:
+    """Answer and score every question for one trial.
+
+    Each question is logged as an evaluation row *before* the agent runs (`with ev.log_prediction(...)`),
+    so the agent's trace (predict -> draft_answer -> chat / tool calls, plus the 年度 guardrail verdict)
+    nests under that row: clicking a failed row in Weave Evaluations opens its tool calls and SQL.
+    Scorers run inside their own score calls (`with pred.log_score(...)`), so they stay out of the
+    agent's trace. API failures are recorded on the row, not raised, so a late error can't lose the run.
+    """
     sem = asyncio.Semaphore(concurrency)
+    # The judge client is created inside this event loop (one asyncio.run per trial).
+    jclient = make_client(judge[0], judge[1], WEAVE_PROJECT) if judge else None
 
-    async def one(r):
+    async def one(r: dict) -> tuple:
         async with sem:
-            try:
-                return await agent.predict(question=r["question"], db=r["db"])
-            except Exception as e:  # noqa: BLE001 - record API failures as failures, don't crash the run
-                return {"answer": "", "sql": None, "rows": None, "finished": False, "error": repr(e)[:300]}
+            with ev.log_prediction(inputs={"question": r["question"], "db": r["db"]},
+                                   example_id=r["id"], trial_index=trial) as pred:
+                try:
+                    out = await agent.predict(question=r["question"], db=r["db"])
+                except Exception as e:  # noqa: BLE001 - record API failures as failures, don't crash the run
+                    out = {"answer": "", "sql": None, "rows": None, "finished": False, "escalated": True,
+                           "error": repr(e)[:300]}
+                pred.output = out
+                with pred.log_score("execution_accuracy") as s:
+                    s.value = acc = execution_accuracy(out, r["gold_sql"], r["ordered"], r["db"], r["category"])
+                with pred.log_score("answer_grounded") as s:
+                    s.value = grd = answer_grounded(out)
+                with pred.log_score("efficiency") as s:
+                    s.value = efficiency(out)
+                with pred.log_score("calendar_guard") as s:
+                    s.value = {"verdict": out.get("guard_verdict", "n/a"), "blocked": bool(out.get("guard_blocked"))}
+                flag = None
+                if judge:
+                    with pred.log_score("judge_likely_wrong") as s:
+                        try:
+                            s.value = await judge_likely_wrong(out, r["question"], judge_client=jclient,
+                                                               judge_model=judge[2])
+                        except Exception:  # noqa: BLE001 - a judge failure is "no verdict", not a wrong answer
+                            s.value = {"flagged": None}
+                    flag = s.value["flagged"]
+            return out, acc, grd, flag
+
     return await asyncio.gather(*(one(r) for r in rows))
-
-
-async def _judge_all(outs, rows, client, model):
-    sem = asyncio.Semaphore(8)
-
-    async def one(o, r):
-        async with sem:
-            try:
-                return await judge_likely_wrong(o, r["question"], judge_client=client, judge_model=model)
-            except Exception:  # noqa: BLE001
-                return {"flagged": None}
-    return await asyncio.gather(*(one(o, r) for o, r in zip(outs, rows)))
 
 
 def cost_usd(model_id: str, out: dict) -> float | None:
@@ -82,7 +103,7 @@ def cost_usd(model_id: str, out: dict) -> float | None:
     usage = out.get("usage_by_model") or {model_id: [out.get("input_tokens", 0), out.get("output_tokens", 0)]}
     total = 0.0
     for m, (i, o) in usage.items():
-        p = PRICES.get(m)
+        p = price_for(m, PRICES)
         if not p:
             return None
         total += (i * p[0] + o * p[1]) / 1e6
@@ -114,32 +135,17 @@ def main() -> None:
                          guard=args.guard, **cfg)
         name = f"{key}{'-glossary' if args.glossary else ''}-n{args.vote}"
         assumptions = load_assumptions(ROOT / "business_assumptions.json")
-        if not PRICES.get(cfg["model_name"]):
-            print(f"WARNING: no price for {cfg['model_name']} in PRICES_JSON; cost and savings will be incomplete")
+        if not price_for(cfg["model_name"], PRICES):
+            print(f"WARNING: no price for {cfg['model_name']} in prices.json; cost and savings will be incomplete")
+        jc = ps[args.judge] if args.judge else None
+        judge = (jc["base_url"], jc.get("api_key_env", "WANDB_API_KEY"), jc["model_name"]) if jc else None
         for t in range(args.trials):
-            outs = asyncio.run(predict_all(agent, rows, args.concurrency))
             ev = EvaluationLogger(name=f"{name}-t{t}", model=agent, dataset=rows,
-                                  eval_attributes={"split": args.split, "trial": t, "limit": args.limit or 0})
+                                  eval_attributes={"split": args.split, "trial": t, "limit": args.limit or 0,
+                                                   "git": git_rev()})
+            scored = asyncio.run(run_trial(agent, rows, ev, t, args.concurrency, judge))
             records, by_cat = [], defaultdict(list)
-            judge_flags = [None] * len(rows)
-            if args.judge:
-                jc = ps[args.judge]
-                jclient = make_client(jc["base_url"], jc.get("api_key_env", "WANDB_API_KEY"))
-                judge_flags = [j["flagged"] for j in asyncio.run(_judge_all(outs, rows, jclient, jc["model_name"]))]
-            for r, out, flag in zip(rows, outs, judge_flags):
-                acc = execution_accuracy(out, r["gold_sql"], r["ordered"], r["db"], r["category"])
-                grd = answer_grounded(out)
-                eff = efficiency(out)
-                pred = ev.log_prediction(inputs={"question": r["question"], "db": r["db"]}, output=out,
-                                         example_id=r["id"], trial_index=t)
-                pred.log_score("execution_accuracy", acc)
-                pred.log_score("answer_grounded", grd)
-                pred.log_score("efficiency", eff)
-                pred.log_score("calendar_guard", {"verdict": out.get("guard_verdict", "n/a"),
-                                                  "blocked": bool(out.get("guard_blocked"))})
-                if flag is not None:
-                    pred.log_score("judge_likely_wrong", {"flagged": flag})
-                pred.finish()
+            for r, (out, acc, grd, flag) in zip(rows, scored):
                 c = cost_usd(cfg["model_name"], out)
                 records.append({"id": r["id"], "category": r["category"], "question": r["question"],
                                 "correct": acc["correct"], "failure_type": acc["failure_type"],
@@ -186,7 +192,8 @@ def main() -> None:
             nog = summarize(records, assumptions, guard="off")
             summary |= {f"biz_noguard/{k2}": v for k2, v in (nog["chosen"] | nog["value"]).items()
                         if isinstance(v, (int, float)) and not isinstance(v, bool)}
-            ge = guard_effect(records, threshold=biz["chosen"]["threshold"] or args.threshold, guard=args.guard)
+            chosen_t = biz["chosen"]["threshold"]  # None when no threshold meets the limit; 0.0 is a valid choice
+            ge = guard_effect(records, threshold=args.threshold if chosen_t is None else chosen_t, guard=args.guard)
             summary |= {f"guard/{k2}": v for k2, v in ge.items() if v is not None}
             summary["guard/unverifiable"] = sum(x["guard_verdict"] == "unverifiable" for x in records)
             ev.log_summary(summary)
@@ -194,8 +201,10 @@ def main() -> None:
 
             run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="eval", name=f"eval-{name}-t{t}",
                              config={"model": cfg["model_name"], "preset": key, "glossary": args.glossary,
-                                     "vote_n": args.vote, "escalate_threshold": args.threshold, "guard": args.guard, "max_steps": agent.max_steps, "split": args.split,
-                                     "trial": t, "limit": args.limit or 0}, reinit=True)
+                                     "vote_n": args.vote, "escalate_threshold": args.threshold, "guard": args.guard,
+                                     "max_steps": agent.max_steps, "split": args.split, "trial": t,
+                                     "limit": args.limit or 0, "concurrency": args.concurrency, "git": git_rev(),
+                                     "price_usd_per_m": price_for(cfg["model_name"], PRICES)}, reinit=True)
             run.use_artifact("factory-eval:latest")
             table = wandb.Table(columns=list(records[0].keys()), data=[list(x.values()) for x in records])
             curve = wandb.Table(columns=list(biz["curve"][0].keys()), data=[list(p.values()) for p in biz["curve"]])

@@ -1,6 +1,7 @@
 """Shared setup for scripts: import path, .env, project names, JSONL helpers."""
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,6 +31,16 @@ def write_jsonl(path: Path, rows: list[dict]) -> None:
     with open(path, "w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False, default=str) + "\n")
+
+
+def git_rev() -> str:
+    """Short git revision of the repo, recorded in run configs (reproducibility)."""
+    try:
+        dirty = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout
+        rev = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
+        return rev + ("-dirty" if dirty.strip() else "")
+    except Exception:  # noqa: BLE001
+        return "uncommitted"
 
 
 def require_entity() -> None:

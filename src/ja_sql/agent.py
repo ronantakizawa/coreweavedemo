@@ -243,17 +243,19 @@ async def answer_with_policy(client: AsyncOpenAI, model: str, question: str, db:
     return decide(result, question, threshold=threshold, guard=guard)
 
 
-async def answer_cascade(tiers: list[tuple[str, AsyncOpenAI, str]], question: str, db: str, *, n: int = 3,
-                         threshold: float = 1.0, guard: str = "mismatch", **kw) -> dict:
-    """Try each (name, client, model) tier in order; escalate to an analyst only if every tier declines.
+async def answer_cascade(tiers: list[tuple[str, dict]], question: str, db: str, *, threshold: float = 1.0,
+                         guard: str = "mismatch", **draft_kw) -> dict:
+    """Try each (name, model config) tier in order; escalate to an analyst only if every tier declines.
 
+    A model config holds draft_answer's model arguments (model_name, base_url, project, api_key_env).
+    Each tier runs through guarded_answer, so every tier's 年度 guardrail verdict is stored on its trace.
     Typical tiers: the cheap student first, then the large model. Token usage is summed per model, so
     cost per question counts every tier that ran.
     """
     usage: dict[str, list[int]] = {}
     out: dict = {}
-    for name, client, model in tiers:
-        out = await answer_with_policy(client, model, question, db, n=n, threshold=threshold, guard=guard, **kw)
+    for name, cfg in tiers:
+        out, _ = await guarded_answer(question, db, threshold=threshold, guard=guard, **cfg, **draft_kw)
         for m, (i, o) in out["usage_by_model"].items():
             u = usage.setdefault(m, [0, 0])
             u[0] += i

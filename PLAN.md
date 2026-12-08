@@ -86,8 +86,6 @@ If the student doesn't match the large model, say so. "Here's the trade-off: the
 | A correct query scored wrong because of column order, or because a top-k answer listed only names | Scoring ignores column order and accepts names-only top-k answers | `same_result_lenient()` |
 | Trusting an LLM judge without checking it | Run the judge offline on the labelled eval set and report its precision and recall before using it as a Signal | `run_eval.py --judge` |
 | Overclaiming (e.g., confusing MFU with goodput; claiming tools I hadn't used) | Define each metric on the slide. This is my first W&B project, built for this demo | slides |
-
----
 | Model metrics presented as the result, when the customer decides on trust, time and cost | Lead with safe automation, wrong-answer rate, escalation and monthly saving; accuracy is supporting detail | `business.py`; `business_report.py` |
 
 ---
@@ -102,6 +100,7 @@ Every row uses the same factory eval set, tools, `max_steps=10`, scorer, and 3 s
 | B2 | B1 + glossary prompt | prompt only | The "buy" option: a large model with a prompt fix |
 | B3 | Other large models (GLM-5.3, gpt-oss-120b) and one closed model, with glossary | model only | Open vs closed at the same prompt |
 | B4 | Student (Qwen3.6-35B-A3B) + glossary, no training | model only | How far does a cheap model get without training? |
+| B4b | Student, no glossary, no training | prompt only | The pre-training reference: S1–S3 are trained and evaluated without the glossary, so S vs B4b changes only the training |
 | S1 | Student, SFT on `sft-gold` (logistics demonstrations) | + training | Does training on another company's data transfer? |
 | S2 | Student, SFT on `sft-distill-<teacher>` (verified teacher runs) | training data | Distillation: can the student match the teacher? |
 | S3 | Student, SFT on `sft-gold-plus-mined` | + mined factory failures | The loop. In-domain, so treat it as an upper bound, not a transfer result |
@@ -140,7 +139,7 @@ Check the difference with `compare.py` before calling it real, and show the sens
 1. `python scripts/make_data.py` (offline).
 2. `python scripts/log_data.py`: dataset artifacts and the Weave dataset.
 3. **Smoke test** every model with `--limit 5`: tool calls work, nothing truncated, no API errors.
-4. **Baselines B1–B4**, 3 trials for B2 and B4.
+4. **Baselines B1–B4b**, 3 trials for B2, B4 and B4b.
 5. **Distillation data:** `build_distill.py --teacher <best large model from B2/B3>`. Report the yield, the share of verified-correct runs.
 6. **Production simulation:** create the Signals first, then `simulate_traffic.py --model <B2 model> --n 60`.
 7. `mine_failures.py`: wrong and escalated turns become `sft-gold-plus-mined`.
@@ -152,7 +151,7 @@ Check the difference with `compare.py` before calling it real, and show the sens
 12. **Optional:** local runs L1–L3 on a personal GPU.
 13. Build the Report: `build_report.py --dry-run`, then `build_report.py`. Rehearse the MCP loop. Record a fallback video.
 
-**Budget:** each question costs 3 samples × about 3–5 model calls. Fill in `PRICES_JSON` from the pricing page before step 4; without it, cost and savings are incomplete and the scripts warn. Set a spending cap.
+**Budget:** each question costs 3 samples × about 3–5 model calls. Prices are in `prices.json` (Forge pricing page, checked 2026-12-08; `PRICES_JSON` overrides). A trained LoRA is priced at its base model's rate. Set a spending cap.
 
 ---
 
@@ -168,8 +167,6 @@ Check the difference with `compare.py` before calling it real, and show the sens
   - **Not built yet.** It needs a public HTTPS endpoint, so before building it, do a security review: bearer-token auth, a read-only synthetic database, the SQLite authorizer (already in `sqlcheck.py`), timeouts, rate limits, no personal data, and taking it down after the interview.
   - Forge also requires an org admin to enable remote scoring and add the host to the allowlist.
 - **Failure test:** the two unanswerable questions in `simulate_traffic.py` must come out tagged. If they don't, the monitor isn't working.
-
----
 
 ---
 
@@ -197,8 +194,6 @@ Sensitivity (half or double the volume, a 2% limit) and the local MFU runs stay 
 - **Demo prompt:** 「W&B MCP で学生モデル（`trained`）の最新評価から、誤答とエスカレーションの例を取得し、failure_type ごとに分類して、自動化率を最も上げる次の1手（学習データかプロンプトか閾値か）を根拠付きで提案して」.
 - **Show:** the agent reads the eval rows, finds that `wrong_date_range` dominates, and proposes adding 年度 examples or the mined data (S3). The next run is the evidence that the suggestion helped.
 - Keep one recorded run in case the live agent is slow.
-
----
 
 ---
 

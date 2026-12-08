@@ -19,7 +19,7 @@ The plan, the experiment matrix and the lessons applied are in [PLAN.md](PLAN.md
 
 - **Python 3.12** (ART needs ≥ 3.12).
 - **A personal Forge account and API key.** Serverless Inference and Serverless Training are billed to it; set a spending cap.
-- **Prices:** fill in `PRICES_JSON` in `.env` from the pricing page, or cost and savings will be incomplete.
+- **Prices:** `prices.json` holds the Forge pricing-page rates (checked 2026-12-08), so cost numbers are versioned with the code. `PRICES_JSON` in `.env` overrides them.
 - **No local GPU** for the main path. The optional local LoRA run (`train_sft_local.py`) needs one CUDA GPU.
 - **Data:** generated locally (synthetic, about 1 MB).
 
@@ -33,9 +33,10 @@ The plan, the experiment matrix and the lessons applied are in [PLAN.md](PLAN.md
 
 ```bash
 uv venv -p 3.12 .venv && source .venv/bin/activate
-uv pip install -r requirements.txt          # + requirements-local-gpu.txt on a GPU machine
+uv pip install -r requirements.lock          # exact versions; requirements.txt lists the direct deps (+ requirements-local-gpu.txt on a GPU machine)
 cp .env.example .env                          # fill in WANDB_API_KEY, WANDB_ENTITY
 python scripts/make_data.py                   # databases + splits, deterministic
+python tests/test_guard_cascade.py            # offline checks: guardrail, cascade, prices (no API calls)
 python scripts/log_data.py                    # W&B dataset artifacts + Weave dataset
 ```
 
@@ -48,8 +49,9 @@ python scripts/run_eval.py --models deepseek-v4.1-flash,qwen3.6-35b-a3b --limit 
 # 2. Baselines on the held-out factory set (3 samples per question = confidence)
 python scripts/run_eval.py --models deepseek-v4.1-flash                       # B1 large model
 python scripts/run_eval.py --models deepseek-v4.1-flash --glossary --trials 3 # B2 large model + prompt fix
-python scripts/run_eval.py --models glm-5.3,gpt-oss-120b,closed --glossary    # B3 open vs closed
+python scripts/run_eval.py --models glm-5.3,gpt-oss-120b --glossary           # B3 other large open models (add `closed` with CLOSED_MODEL set)
 python scripts/run_eval.py --models qwen3.6-35b-a3b --glossary --trials 3     # B4 cheap student, no training
+python scripts/run_eval.py --models qwen3.6-35b-a3b --trials 3                # B4b same, no glossary: the pre-training reference for S1-S3
 
 # 3. Distillation data: keep only teacher runs whose SQL is verified correct
 python scripts/build_distill.py --teacher deepseek-v4.1-flash
@@ -60,7 +62,8 @@ python scripts/simulate_traffic.py --model deepseek-v4.1-flash --glossary --n 60
 # 5. Wrong and escalated turns -> training data (artifact lineage)
 python scripts/mine_failures.py
 
-# 6. Train the cheap student on managed GPUs (one variable per run)
+# 6. Train the cheap student on managed GPUs (one variable per run); smoke-test the platform first
+python scripts/train_sft_serverless.py --name ja-sql-smoke --data sft-gold:latest --max-steps 2
 python scripts/train_sft_serverless.py --name ja-sql-s1 --data sft-gold:latest
 python scripts/train_sft_serverless.py --name ja-sql-s2 --data sft-distill-deepseek-v4.1-flash:latest
 python scripts/train_sft_serverless.py --name ja-sql-s3 --data sft-gold-plus-mined:latest
@@ -70,10 +73,10 @@ TRAINED_MODEL=wandb-artifact:///<team>/ja-text2sql/ja-sql-s2:step<N> \
   python scripts/run_eval.py --models trained --trials 3
 python scripts/business_report.py results/*_t0.jsonl --log
 python scripts/business_report.py results/*_t0.jsonl --volume 500 --max-wrong 0.02   # sensitivity
-python scripts/compare.py results/qwen3.6-35b-a3b-glossary-n3_t0.jsonl results/trained-n3_t0.jsonl
+python scripts/compare.py results/qwen3.6-35b-a3b-n3_t0.jsonl results/trained-n3_t0.jsonl   # B4b vs student: training is the only change
 
 # 7b. Cascade: student first, large model for what it declines (replayed, no extra API calls)
-python scripts/cascade_report.py --student results/trained-glossary-n3_t0.jsonl \
+python scripts/cascade_report.py --student results/trained-n3_t0.jsonl \
   --large results/deepseek-v4.1-flash-glossary-n3_t0.jsonl --log
 # optional: the cascade live, as production traffic
 python scripts/simulate_traffic.py --model trained --fallback deepseek-v4.1-flash --glossary --n 60

@@ -1,11 +1,30 @@
 """Model presets for evaluations. Edit model IDs here when the Serverless Inference catalogue changes.
 
 IDs checked against https://docs.coreweave.com/products/inference/serverless/models (Dec 2026).
+Prices live in prices.json (from the Forge pricing page), so cost numbers are versioned with the code.
 """
+import json
 import os
+from pathlib import Path
 
 WANDB_INFERENCE = "https://api.inference.wandb.ai/v1"
 WANDB_TRAINING = "https://forge.coreweave.com/api/training/v1"  # serves ART/Serverless-trained LoRAs
+PRICES_FILE = Path(__file__).resolve().parents[2] / "prices.json"
+
+
+def load_prices() -> dict[str, list[float]]:
+    """USD per 1M tokens [input, output] by model ID. PRICES_JSON in the environment overrides prices.json."""
+    prices = json.loads(PRICES_FILE.read_text(encoding="utf-8")) if PRICES_FILE.exists() else {}
+    prices |= json.loads(os.environ.get("PRICES_JSON") or "{}")
+    return {k: v for k, v in prices.items() if not k.startswith("_")}
+
+
+def price_for(model_id: str, prices: dict[str, list[float]]) -> list[float] | None:
+    """Price of a model ID. A trained LoRA (wandb-artifact:///...) is billed at Serverless Inference rates,
+    so it is priced as its base model (TRAINED_BASE_MODEL, default the Qwen3.6 student)."""
+    if model_id.startswith("wandb-artifact:///"):
+        model_id = os.environ.get("TRAINED_BASE_MODEL", "Qwen/Qwen3.6-35B-A3B")
+    return prices.get(model_id)
 
 
 def presets() -> dict[str, dict]:

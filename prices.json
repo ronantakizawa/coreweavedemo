@@ -1,0 +1,10 @@
+{
+  "_source": "https://coreweave.com/forge-pricing/inference-agents (Serverless Inference, USD per 1M tokens [input, output]), checked 2026-12-08",
+  "_note": "Assumption: trained LoRA checkpoints are billed at Serverless Inference rates and are priced here at their base model's rate (TRAINED_BASE_MODEL). Cache-hit discounts are ignored, so costs are upper bounds. PRICES_JSON in .env overrides entries.",
+  "deepseek-ai/DeepSeek-V4.1-Flash": [0.13, 0.59],
+  "zai-org/GLM-5.3": [0.75, 3.00],
+  "openai/gpt-oss-120b": [0.03, 0.17],
+  "Qwen/Qwen3.6-35B-A3B": [0.10, 0.89],
+  "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B": [0.07, 0.20],
+  "Qwen/Qwen3.8-27B": [0.40, 3.00]
+}

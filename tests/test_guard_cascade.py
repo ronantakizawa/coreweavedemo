@@ -1,85 +1,147 @@
-"""Offline checks for the 年度 guardrail and the cascade (no API key needed). Run: python tests/test_guard_cascade.py"""
-import os, sys; os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import asyncio, json, sys
-import asyncio, json, sys
-sys.path.insert(0, "src"); sys.path.insert(0, "scripts")
-from openai.types.chat import ChatCompletion
-from ja_sql.agent import run_episode, run_voted
-from ja_sql.scorers import execution_accuracy, answer_grounded, efficiency, failure_type
-from ja_sql.stats import mcnemar_exact, wilson
-rows=[json.loads(l) for l in open("data/factory_eval.jsonl")]
-row=next(r for r in rows if r["category"]=="fiscal_year")
-wrong_sql=row["gold_sql"].replace("-04-01","-01-01").replace("-03-31","-12-31")
-class Fake:
-    def __init__(self, sql): self.sql=sql; self.chat=self; self.completions=self; self.n=0
+"""Offline checks for the 年度 guardrail, the cascade and pricing. No API key or network needed.
+
+Run: python tests/test_guard_cascade.py
+A fake OpenAI client replays a fixed tool-calling episode (list_tables -> run_sql -> answer) with the SQL
+we choose, so the agent, voting, guardrail and cascade code run exactly as they do against a real model.
+"""
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+os.chdir(ROOT)
+sys.path.insert(0, str(ROOT / "src"))
+
+from openai.types.chat import ChatCompletion  # noqa: E402
+
+import ja_sql.agent as A  # noqa: E402
+from ja_sql.calendar_guard import calendar_check  # noqa: E402
+from ja_sql.models import load_prices, price_for  # noqa: E402
+from ja_sql.scorers import execution_accuracy  # noqa: E402
+
+
+def load(split: str) -> list[dict]:
+    return [json.loads(line) for line in open(ROOT / "data" / f"{split}.jsonl", encoding="utf-8")]
+
+
+ROW = next(r for r in load("factory_eval") if r["category"] == "fiscal_year")
+# The classic misreading: 「YYYY年度」 read as the calendar year.
+WRONG_SQL = ROW["gold_sql"].replace("-04-01", "-01-01").replace("-03-31", "-12-31")
+
+
+class FakeEpisode:
+    """One scripted episode: list_tables, then run_sql(sql), then a final answer quoting the result."""
+
+    def __init__(self, sql: str):
+        self.sql, self.n = sql, 0
+
     async def create(self, **kw):
-        self.n+=1
-        if self.n==1:
-            msg={"role":"assistant","content":None,"tool_calls":[{"id":"c1","type":"function","function":{"name":"list_tables","arguments":"{}"}}]}; fr="tool_calls"
-        elif self.n==2:
-            msg={"role":"assistant","content":None,"tool_calls":[{"id":"c2","type":"function","function":{"name":"run_sql","arguments":json.dumps({"sql":self.sql},ensure_ascii=False)}}]}; fr="tool_calls"
+        self.n += 1
+        if self.n == 1:
+            msg, fr = {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "list_tables", "arguments": "{}"}}]}, "tool_calls"
+        elif self.n == 2:
+            msg, fr = {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "c2", "type": "function", "function": {
+                    "name": "run_sql", "arguments": json.dumps({"sql": self.sql}, ensure_ascii=False)}}]}, "tool_calls"
         else:
-            last=[m for m in kw["messages"] if m["role"]=="tool"][-1]["content"]
-            v=json.loads(last)["rows"]
-            msg={"role":"assistant","content":f"合計は {v[0][0]} です。\n```sql\n{self.sql}\n```"}; fr="stop"
-        return ChatCompletion.model_validate({"id":"x","object":"chat.completion","created":0,"model":"fake",
-            "choices":[{"index":0,"finish_reason":fr,"message":msg}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}})
-
-import ja_sql.agent as A
-from ja_sql.agent import answer_with_policy, answer_cascade, guarded_answer
-from ja_sql.scorers import execution_accuracy
+            result = json.loads([m for m in kw["messages"] if m["role"] == "tool"][-1]["content"])
+            msg, fr = {"role": "assistant", "content": f"合計は {result['rows'][0][0]} です。\n```sql\n{self.sql}\n```"}, "stop"
+        return ChatCompletion.model_validate({
+            "id": "x", "object": "chat.completion", "created": 0, "model": "fake",
+            "choices": [{"index": 0, "finish_reason": fr, "message": msg}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}})
 
 
-def gold_has_no_false_alarms():
-    from ja_sql.calendar_guard import calendar_check
+class FakeClient:
+    """Looks like AsyncOpenAI to the agent; one FakeEpisode per episode (each has its own messages list)."""
+
+    def __init__(self, sql: str):
+        self.sql, self.chat, self.completions, self.episodes = sql, self, self, {}
+
+    async def create(self, **kw):
+        return await self.episodes.setdefault(id(kw["messages"]), FakeEpisode(self.sql)).create(**kw)
+
+
+def patch_clients(sql_by_base_url: dict[str, str]):
+    """Make make_client return a fake whose SQL depends on the base URL (one URL per cascade tier)."""
+    A.make_client = lambda base_url, *a, **k: FakeClient(sql_by_base_url[base_url])
+
+
+def test_guard_no_false_alarms():
     n = 0
-    for f in ("factory_eval", "factory_traffic", "logistics_train", "logistics_val"):
-        for line in open(f"data/{f}.jsonl"):
-            r = json.loads(line)
+    for split in ("factory_eval", "factory_traffic", "logistics_train", "logistics_val"):
+        for r in load(split):
             assert calendar_check(r["question"], r["gold_sql"])["verdict"] == "ok", r["question"]
             n += 1
     print(f"guardrail: 0 false alarms on {n} gold queries")
 
 
-async def main():
-    gold_has_no_false_alarms()
-    # 1) shared misreading: all 3 samples agree on the calendar-year range -> confident but wrong
-    # run_voted creates episodes with the same client; give it a fresh Fake per call via a wrapper
-    class Wrap:
-        def __init__(self, sql): self.sql=sql; self.chat=self; self.completions=self; self.fakes={}
-        async def create(self, **kw):
-            key=id(kw["messages"])  # one Fake per episode (messages list is per episode)
-            f=self.fakes.setdefault(key, Fake(self.sql)); return await f.create(**kw)
-    for mode in ("off","mismatch"):
-        res = await answer_with_policy(Wrap(wrong_sql), "m", row["question"], row["db"], n=3, guard=mode)
-        acc = execution_accuracy(res, row["gold_sql"], row["ordered"], row["db"])
-        print(f"guard={mode}: conf={res['confidence']} verdict={res['guard_verdict']} escalated={res['escalated']} "
-              f"reason={res['escalation_reason']} correct_if_answered={acc['correct']}")
-        assert res["confidence"] == 1.0 and res["guard_verdict"] == "mismatch"
+async def test_confident_but_wrong():
+    """All 3 samples agree on the calendar-year range: confidence 1.0, wrong. Only the guard escalates it."""
+    for mode in ("off", "mismatch"):
+        res = await A.answer_with_policy(FakeClient(WRONG_SQL), "m", ROW["question"], ROW["db"], n=3, guard=mode)
+        correct = execution_accuracy(res, ROW["gold_sql"], ROW["ordered"], ROW["db"])["correct"]
+        print(f"guard={mode}: confidence={res['confidence']} verdict={res['guard_verdict']} "
+              f"escalated={res['escalated']} reason={res['escalation_reason']} correct_if_answered={correct}")
+        assert res["confidence"] == 1.0 and res["guard_verdict"] == "mismatch" and not correct
         assert res["escalated"] == (mode == "mismatch")
-    # 2) cascade: student wrong-but-confident (blocked by guard) -> teacher right
-    res = await answer_cascade([("student", Wrap(wrong_sql), "s"), ("teacher", Wrap(row["gold_sql"]), "t")],
-                               row["question"], row["db"], n=3)
-    print("cascade tier:", res["tier"], "usage:", res["usage_by_model"], "escalated:", res["escalated"])
-    assert res["tier"] == "teacher" and set(res["usage_by_model"]) == {"s", "t"}
-    res = await answer_cascade([("student", Wrap(wrong_sql), "s"), ("teacher", Wrap(wrong_sql), "t")],
-                               row["question"], row["db"], n=3)
-    print("cascade both wrong ->", res["tier"], res["answer"][:30]); assert res["tier"] == "analyst"
-    # 3) Weave op path (.call + apply_scorer) without weave.init
-    orig = A.make_client; A.make_client = lambda *a, **k: Wrap(wrong_sql)
+
+
+async def test_cascade():
+    """Live cascade through guarded_answer: a blocked student falls through to the large model, then an analyst."""
+    tiers = [("student", {"model_name": "s", "base_url": "http://student"}),
+             ("large", {"model_name": "t", "base_url": "http://large"})]
+    orig = A.make_client
     try:
-        res, call = await guarded_answer(row["question"], row["db"], model_name="m", base_url="http://x", n=3)
+        patch_clients({"http://student": WRONG_SQL, "http://large": ROW["gold_sql"]})
+        res = await A.answer_cascade(tiers, ROW["question"], ROW["db"], n=3)
+        print("cascade: tier", res["tier"], "| usage", res["usage_by_model"], "| escalated", res["escalated"])
+        assert res["tier"] == "large" and set(res["usage_by_model"]) == {"s", "t"} and not res["escalated"]
+        patch_clients({"http://student": WRONG_SQL, "http://large": WRONG_SQL})
+        res = await A.answer_cascade(tiers, ROW["question"], ROW["db"], n=3)
+        print("cascade, both tiers blocked ->", res["tier"], res["answer"][:24])
+        assert res["tier"] == "analyst" and res["escalated"]
     finally:
         A.make_client = orig
-    print("guarded_answer:", res["guard_verdict"], res["escalated"], type(call).__name__)
-    assert res["escalated"] and res["escalation_reason"] == "calendar_guard"
-    # 4) SqlAgent.predict end to end
-    A.make_client = lambda *a, **k: Wrap(row["gold_sql"])
+
+
+async def test_weave_paths():
+    """The Weave guardrail pattern (op.call + apply_scorer) and SqlAgent.predict, without weave.init."""
+    orig = A.make_client
     try:
-        out = await A.SqlAgent(model_name="m", base_url="http://x").predict(question=row["question"], db=row["db"])
+        patch_clients({"http://x": WRONG_SQL})
+        res, call = await A.guarded_answer(ROW["question"], ROW["db"], model_name="m", base_url="http://x", n=3)
+        print("guarded_answer:", res["guard_verdict"], "escalated", res["escalated"], type(call).__name__)
+        assert res["escalated"] and res["escalation_reason"] == "calendar_guard"
+        patch_clients({"http://x": ROW["gold_sql"]})
+        out = await A.SqlAgent(model_name="m", base_url="http://x").predict(question=ROW["question"], db=ROW["db"])
+        print("SqlAgent.predict(gold):", out["guard_verdict"], "escalated", out["escalated"])
+        assert out["guard_verdict"] == "ok" and not out["escalated"]
     finally:
         A.make_client = orig
-    print("predict(gold):", out["guard_verdict"], out["escalated"])
-    assert out["guard_verdict"] == "ok" and not out["escalated"]
-    print("ALL GUARD TESTS PASSED")
-asyncio.run(main())
+
+
+def test_prices():
+    prices = load_prices()
+    assert not any(k.startswith("_") for k in prices), "metadata keys must not be read as models"
+    assert price_for("Qwen/Qwen3.6-35B-A3B", prices) == [0.10, 0.89]
+    # A trained LoRA is billed at Serverless Inference rates: priced as its base model.
+    assert price_for("wandb-artifact:///team/ja-text2sql/ja-sql-s2:step20", prices) == [0.10, 0.89]
+    assert price_for("unknown/model", prices) is None
+    print(f"prices: {len(prices)} models; trained LoRA priced as its base model")
+
+
+async def main():
+    test_guard_no_false_alarms()
+    test_prices()
+    await test_confident_but_wrong()
+    await test_cascade()
+    await test_weave_paths()
+    print("ALL OFFLINE TESTS PASSED")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -30,7 +30,7 @@ import weave
 from weave.conversation import Message
 
 from _common import DATA, RESULTS, WEAVE_PROJECT, read_jsonl, require_entity, write_jsonl
-from ja_sql.agent import SYSTEM, answer_cascade, guarded_answer, make_client
+from ja_sql.agent import SYSTEM, answer_cascade, guarded_answer
 from ja_sql.models import presets
 
 AGENT = "ja-sql-analyst"
@@ -57,10 +57,13 @@ async def main() -> None:
     def proj(c):
         return WEAVE_PROJECT if "wandb.ai" in c["base_url"] else None
 
+    def model_args(c):
+        return {"model_name": c["model_name"], "base_url": c["base_url"], "project": proj(c),
+                "api_key_env": c.get("api_key_env", "WANDB_API_KEY")}
+
     tiers = None
     if args.fallback:
-        tiers = [(name, make_client(c["base_url"], c.get("api_key_env", "WANDB_API_KEY"), proj(c)), c["model_name"])
-                 for name, c in (("student", cfg), ("large", ps[args.fallback]))]
+        tiers = [("student", model_args(cfg)), ("large", model_args(ps[args.fallback]))]
     rng = random.Random(args.seed)
     pool = read_jsonl(DATA / "factory_traffic.jsonl")
     rows = rng.sample(pool, min(args.n, len(pool)))
@@ -79,9 +82,7 @@ async def main() -> None:
                     else:
                         result, _ = await guarded_answer(
                             r["question"], r["db"], threshold=args.threshold, guard=args.guard,
-                            model_name=cfg["model_name"], base_url=cfg["base_url"], project=proj(cfg),
-                            api_key_env=cfg.get("api_key_env", "WANDB_API_KEY"), n=args.vote,
-                            glossary=args.glossary, agent_spans=True)
+                            **model_args(cfg), n=args.vote, glossary=args.glossary, agent_spans=True)
                     # Visible to Signals / Agent Lens tags and filterable in dashboards.
                     turn.set_attributes({"ja_sql.escalated": result["escalated"],
                                          "ja_sql.confidence": result["confidence"],

@@ -39,7 +39,8 @@ def evidence(a: dict) -> dict:
     for p in eval_files():
         recs = read_jsonl(p)
         g, o = summarize(recs, a, guard="mismatch"), summarize(recs, a, guard="off")
-        ge = guard_effect(recs, threshold=g["chosen"]["threshold"] or 1.0)
+        t = g["chosen"]["threshold"]  # None when no threshold meets the limit; 0.0 is a valid choice
+        ge = guard_effect(recs, threshold=1.0 if t is None else t)
         ev["configs"].append({"name": p.stem, "n": len(recs), "accuracy": sum(r["correct"] for r in recs) / len(recs),
                               "chosen": g["chosen"], "value": g["value"], "usd": g["usd_per_question"],
                               "noguard": o["chosen"], "guard": ge})
