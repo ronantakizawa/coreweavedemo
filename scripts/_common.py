@@ -14,6 +14,11 @@ try:
 except ImportError:
     pass
 
+# Web links. The wandb SDK finds the Forge host from the API key, but Weave builds its links ("View Weave data at",
+# call.ui_url) from WANDB_APP_URL and otherwise points them at wandb.ai. Forge serves the W&B app under /wandb.
+# Traces themselves go to the shared Weave trace server either way; this only changes the links.
+os.environ.setdefault("WANDB_APP_URL", "https://forge.coreweave.com/wandb")
+
 ENTITY = os.environ.get("WANDB_ENTITY", "")          # your Forge team
 PROJECT = os.environ.get("WANDB_PROJECT", "ja-text2sql")
 WEAVE_PROJECT = f"{ENTITY}/{PROJECT}" if ENTITY else PROJECT

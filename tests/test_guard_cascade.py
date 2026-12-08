@@ -158,10 +158,29 @@ def test_prices():
     print(f"prices: {len(prices)} models; trained LoRA priced as its base model")
 
 
+def test_span_messages_and_provider():
+    """Model-call spans carry the conversation in GenAI form (Agent Lens requires messages on every model call)."""
+    msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "質問"},
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "run_sql", "arguments": '{"sql": "SELECT 1"}'}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": '{"rows": [[1]]}'},
+            {"role": "assistant", "content": "1 です。"}]
+    out = A.span_messages(msgs)
+    assert [m.role for m in out] == ["user", "assistant", "tool", "assistant"]  # system goes to system_instructions
+    call = out[1].parts[0]
+    assert (call.name, call.id, call.arguments) == ("run_sql", "c1", '{"sql": "SELECT 1"}')
+    assert out[2].parts[0].id == "c1" and out[3].content == "1 です。" and out[0].content == "質問"
+    assert A.provider_for("https://api.inference.wandb.ai/v1") == "wandb"
+    assert A.provider_for("http://localhost:8002/v1") == "vllm"
+    assert A.provider_for("http://localhost:11434/v1") == "ollama"
+    print("span_messages: user/assistant tool calls/tool results in GenAI form; providers by endpoint")
+
+
 async def main():
     test_guard_no_false_alarms()
     test_recover_tool_calls()
     test_prices()
+    test_span_messages_and_provider()
     await test_confident_but_wrong()
     await test_cascade()
     await test_weave_paths()

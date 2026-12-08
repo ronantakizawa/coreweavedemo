@@ -14,6 +14,7 @@ from pathlib import Path
 
 import weave
 from openai import AsyncOpenAI
+from weave.conversation import Message, ToolCallPart
 
 from .calendar_guard import CalendarGuardrail, calendar_check, guard_blocks
 from .sqlcheck import nontrivial, run_sql
@@ -105,6 +106,34 @@ def _span(enabled: bool, factory, **kw):
     return factory(**kw) if enabled else contextlib.nullcontext()
 
 
+def provider_for(base_url: str) -> str:
+    """gen_ai.provider.name for a model endpoint, so the Agents view attributes each model call correctly."""
+    if "inference.wandb.ai" in base_url or "coreweave" in base_url:
+        return "wandb"
+    if "api.openai.com" in base_url:
+        return "openai"
+    if ":11434" in base_url:
+        return "ollama"
+    return "vllm"  # a self-hosted OpenAI-compatible server (scripts/serve_vllm.sh)
+
+
+def span_messages(messages: list[dict]) -> list[Message]:
+    """OpenAI chat messages -> GenAI messages for a model-call span: user text, assistant text and tool calls, tool
+    results. System messages are left out: they go in the span's system_instructions."""
+    out = []
+    for m in messages:
+        role = m.get("role")
+        if role == "user":
+            out.append(Message.user(m.get("content") or ""))
+        elif role == "assistant":
+            calls = [ToolCallPart(id=tc.get("id", ""), name=tc["function"]["name"],
+                                  arguments=tc["function"].get("arguments") or "{}") for tc in m.get("tool_calls") or []]
+            out.append(Message.assistant(m.get("content") or "", tool_calls=calls or None))
+        elif role == "tool":
+            out.append(Message.tool_result(m.get("tool_call_id", ""), m.get("content", "")))
+    return out
+
+
 TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
 
 
@@ -151,7 +180,8 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
     tool_log: list[dict] = []  # compact record of each tool call, for the console and the trace output
     t0 = time.monotonic()
     for steps in range(1, max_steps + 1):
-        with _span(agent_spans, weave.start_llm, model=model, provider_name=provider_name) as llm:
+        with _span(agent_spans, weave.start_llm, model=model, provider_name=provider_name,
+                   system_instructions=[messages[0]["content"]]) as llm:
             resp = await client.chat.completions.create(model=model, messages=messages, tools=TOOLS,
                                                         temperature=temperature, max_completion_tokens=4096)  # room for reasoning models
             choice = resp.choices[0]
@@ -160,11 +190,16 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
                 in_tok += resp.usage.prompt_tokens or 0
                 out_tok += resp.usage.completion_tokens or 0
             if agent_spans:
-                llm.output(msg.content or "")
-                if resp.usage:
-                    llm.record(usage=weave.Usage(input_tokens=resp.usage.prompt_tokens,
-                                                 output_tokens=resp.usage.completion_tokens),
-                               response_id=resp.id, response_model=resp.model)
+                # Agent Lens reads the messages of every model call (its instrumentation check requires them):
+                # what the model saw (messages so far, before this reply is appended) and what it answered.
+                extra = msg.model_extra or {}
+                llm.record(input_messages=span_messages(messages[1:]),
+                           output_messages=span_messages([msg.model_dump(exclude_none=True)]),
+                           usage=weave.Usage(input_tokens=resp.usage.prompt_tokens,
+                                             output_tokens=resp.usage.completion_tokens) if resp.usage else None,
+                           reasoning=extra.get("reasoning_content") or extra.get("reasoning") or None,
+                           finish_reasons=[choice.finish_reason] if choice.finish_reason else None,
+                           response_id=resp.id, response_model=resp.model)
         if choice.finish_reason == "length":
             truncated += 1  # a cut-off generation is a harness problem, not a model answer: count it
         if msg.tool_calls:
@@ -319,7 +354,8 @@ async def draft_answer(question: str, db: str, model_name: str, base_url: str, p
                        max_steps: int = 10, temperature: float = 0.0, agent_spans: bool = False) -> dict:
     """The model's answer before any escalation decision; the guardrail scores this call."""
     client = make_client(base_url, api_key_env, project)
-    kw = {"glossary": glossary, "max_steps": max_steps, "agent_spans": agent_spans}
+    kw = {"glossary": glossary, "max_steps": max_steps, "agent_spans": agent_spans,
+          "provider_name": provider_for(base_url)}
     if n <= 1:
         kw["temperature"] = temperature
     return await sample_answers(client, model_name, question, db, n=n, **kw)
