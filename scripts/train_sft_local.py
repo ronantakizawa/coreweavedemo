@@ -169,6 +169,10 @@ def main() -> None:
         return
 
     smoke = args.max_steps > 0
+    # Build the validation conversations before wandb.init: wandb.init also starts Weave, and gold_trajectory
+    # runs the (traced) tools, which would log build-time tool calls into the project's Traces.
+    val_src = read_jsonl(DATA / "logistics_val.jsonl")
+    val_rows = [gold_trajectory(r) for r in val_src]
     name = (f"{'smoke-' if smoke else ''}local-{args.model.split('/')[-1]}-r{args.lora_r}"
             f"{'-nockpt' if args.no_grad_ckpt else ''}-s{args.seed}")
     run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="train", name=name,
@@ -178,10 +182,8 @@ def main() -> None:
                                                        ("torch", "transformers", "peft", "wandb", "datasets")}})
     train_dir = Path(run.use_artifact(args.data).download())  # lineage: dataset -> this run -> adapter
     train_rows = read_jsonl(next(train_dir.glob("*.jsonl")))
-    val_src = read_jsonl(DATA / "logistics_val.jsonl")
     train_qs = {r["messages"][1]["content"] for r in train_rows}
     assert not train_qs & {r["question"] for r in val_src}, "validation question also in training data"
-    val_rows = [gold_trajectory(r) for r in val_src]
 
     train_enc = [encode(tok, r, args.max_len) for r in train_rows]
     val_enc = [encode(tok, r, args.max_len) for r in val_rows]
@@ -216,7 +218,7 @@ def main() -> None:
                        "truncated_examples": truncated, "mean_seq_len": sum(lens) / len(lens),
                        "attn_weighted_seq_len": attn_t, "matmul_params": n_matmul, "lora_params": n_lora,
                        "trainable_dtypes": trainable_dtypes, "flops_per_token": flops_per_token,
-                       "total_steps": total_steps})
+                       "total_steps": total_steps}, allow_val_change=True)
 
     trainer = Trainer(
         model=model,
