@@ -20,7 +20,13 @@ The plan, the experiment matrix and the lessons applied are in [PLAN.md](PLAN.md
 - **Python 3.12** (ART needs ≥ 3.12).
 - **A personal Forge account and API key.** Serverless Inference and Serverless Training are billed to it; set a spending cap.
 - **Prices:** `prices.json` holds the Forge pricing-page rates (checked 2026-12-08), so cost numbers are versioned with the code. `PRICES_JSON` in `.env` overrides them.
-- **No local GPU** for the main path. The optional local LoRA run (`train_sft_local.py`) needs one CUDA GPU.
+- **Compute, by path:**
+  - **Main path (W&B Inference + Serverless SFT):** no local GPU.
+  - **Own-GPU fine-tuning (`train_sft_local.py`):** one NVIDIA GPU (the logged runs used 1x H200; Qwen3-4B with LoRA
+    peaks at about 20 GB). PyTorch built for CUDA 12.8; versions pinned in `requirements-local-gpu.txt`. About 2 minutes per run.
+  - **Self-hosted serving (`serve_vllm.sh` + `pipeline_selfhosted.sh`):** GPU memory for gpt-oss-120b (~65 GB) plus the
+    4B student (one 141 GB H200, or two GPUs); NVIDIA driver >= 580 (CUDA 13) for vLLM 0.34; about 75 GB of model
+    downloads; the full pipeline takes about 2 hours.
 - **Data:** generated locally (synthetic, about 1 MB).
 
 ## Before the first run
@@ -93,6 +99,30 @@ python scripts/train_sft_local.py --lora-r 8
 python scripts/train_sft_local.py --lora-r 32
 python scripts/train_sft_local.py --lora-r 8 --no-grad-ckpt
 ```
+
+## Run on your own GPU (no W&B Inference credits needed)
+
+Everything still logs to W&B and Weave; only the model serving and training run on your machine.
+
+```bash
+# Fine-tuning env (one GPU): the versions the logged runs used
+uv venv -p 3.12 .venv && source .venv/bin/activate
+uv pip install "torch==2.11.0" --index-url https://download.pytorch.org/whl/cu128
+uv pip install -r requirements-local-gpu.txt
+python scripts/train_sft_local.py --show-example                                    # check the rendered format
+python scripts/train_sft_local.py --lora-r 8 --no-grad-ckpt --max-steps 3 --eval-steps 3   # smoke test (most memory)
+for s in 0 1 2; do python scripts/train_sft_local.py --lora-r 8 --seed $s; python scripts/train_sft_local.py --lora-r 32 --seed $s; done
+python scripts/train_sft_local.py --lora-r 8 --no-grad-ckpt --seed 0               # MFU with checkpointing off
+
+# Serving env (its own venv: vLLM pins its own torch; needs NVIDIA driver >= 580)
+uv venv -p 3.12 ~/vllm/.venv && VIRTUAL_ENV=~/vllm/.venv uv pip install -r requirements-serve.txt --torch-backend=auto
+wandb artifact get <entity>/ja-text2sql/adapter-<best run name>:best --root adapters/best   # the student adapter
+ADAPTER_DIR=adapters/best VLLM=~/vllm/.venv/bin/vllm scripts/serve_vllm.sh         # gpt-oss-120b :8001, Qwen3-4B + LoRA :8002
+PY=.venv/bin/python scripts/pipeline_selfhosted.sh   # smoke-gated: evaluations, distillation data, traffic, reports, Report
+```
+
+The `vllm-*` presets in `src/ja_sql/models.py` point at these servers (override with `VLLM_LARGE_URL`, `VLLM_SMALL_URL`).
+On a cloud VM, stop it through the provider's API when the pipeline ends: an idle GPU keeps billing.
 
 ## Live console (for the demo)
 
