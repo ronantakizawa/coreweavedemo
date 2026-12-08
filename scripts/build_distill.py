@@ -27,7 +27,7 @@ def to_messages(transcript: list) -> list[dict]:
     msgs = []
     for m in transcript:
         if isinstance(m, dict):
-            msgs.append({k: m[k] for k in ("role", "content", "tool_call_id") if k in m})
+            msgs.append({k: m[k] for k in ("role", "content", "tool_call_id", "tool_calls") if k in m})
             continue
         d = m.message.model_dump(exclude_none=True)
         out = {"role": "assistant", "content": d.get("content")}

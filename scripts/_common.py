@@ -18,7 +18,9 @@ ENTITY = os.environ.get("WANDB_ENTITY", "")          # your Forge team
 PROJECT = os.environ.get("WANDB_PROJECT", "ja-text2sql")
 WEAVE_PROJECT = f"{ENTITY}/{PROJECT}" if ENTITY else PROJECT
 DATA = ROOT / "data"
-RESULTS = ROOT / "results"
+# JA_SQL_RESULTS keeps a side experiment (e.g. a local-model dry run) out of the demo's results/ folder.
+_results = Path(os.environ.get("JA_SQL_RESULTS", "results"))
+RESULTS = _results if _results.is_absolute() else ROOT / _results
 RESULTS.mkdir(exist_ok=True)
 
 

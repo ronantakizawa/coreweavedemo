@@ -9,6 +9,8 @@ from pathlib import Path
 
 WANDB_INFERENCE = "https://api.inference.wandb.ai/v1"
 WANDB_TRAINING = "https://forge.coreweave.com/api/training/v1"  # serves ART/Serverless-trained LoRAs
+OLLAMA = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1")  # free local models (no Forge credits)
+os.environ.setdefault("OLLAMA_API_KEY", "ollama")  # Ollama ignores the key, but the OpenAI client needs one
 PRICES_FILE = Path(__file__).resolve().parents[2] / "prices.json"
 
 
@@ -39,6 +41,10 @@ def presets() -> dict[str, dict]:
         "deepseek-v4.1-flash": {"model_name": "deepseek-ai/DeepSeek-V4.1-Flash", "base_url": WANDB_INFERENCE},
         "gpt-oss-120b": {"model_name": "openai/gpt-oss-120b", "base_url": WANDB_INFERENCE},
         "glm-5.3": {"model_name": "zai-org/GLM-5.3", "base_url": WANDB_INFERENCE},
+        # Free local models through Ollama (`ollama pull qwen2.5:7b`): a $0 way to run every script, for
+        # pipeline checks without credits and as an "own hardware" reference point.
+        "local-qwen2.5-7b": {"model_name": "qwen2.5:7b", "base_url": OLLAMA, "api_key_env": "OLLAMA_API_KEY"},
+        "local-qwen2.5-3b": {"model_name": "qwen2.5:3b", "base_url": OLLAMA, "api_key_env": "OLLAMA_API_KEY"},
     }
     # A closed model, called directly. Set CLOSED_MODEL (for example an OpenAI model ID) and OPENAI_API_KEY.
     if os.environ.get("CLOSED_MODEL"):

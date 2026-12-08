@@ -56,13 +56,22 @@ class FakeEpisode:
 
 
 class FakeClient:
-    """Looks like AsyncOpenAI to the agent; one FakeEpisode per episode (each has its own messages list)."""
+    """Looks like AsyncOpenAI to the agent; one FakeEpisode per episode (each has its own messages list).
+
+    Episodes are matched to their messages list by identity, and the list is kept referenced: keying by
+    id() alone breaks when a finished episode's list is freed and a new list reuses its address.
+    """
 
     def __init__(self, sql: str):
-        self.sql, self.chat, self.completions, self.episodes = sql, self, self, {}
+        self.sql, self.chat, self.completions, self.episodes = sql, self, self, []
 
     async def create(self, **kw):
-        return await self.episodes.setdefault(id(kw["messages"]), FakeEpisode(self.sql)).create(**kw)
+        msgs = kw["messages"]
+        episode = next((ep for m, ep in self.episodes if m is msgs), None)
+        if episode is None:
+            episode = FakeEpisode(self.sql)
+            self.episodes.append((msgs, episode))
+        return await episode.create(**kw)
 
 
 def patch_clients(sql_by_base_url: dict[str, str]):
@@ -124,6 +133,21 @@ async def test_weave_paths():
         A.make_client = orig
 
 
+def test_recover_tool_calls():
+    """Tool calls written as text are recovered only when they name one of our tools."""
+    rec = A.recover_tool_calls
+    garbled = rec('xon {"name": "get_schema", "arguments": {"table": "製品"}} </tool_call>', 2)
+    assert [(c["function"]["name"], json.loads(c["function"]["arguments"])) for c in garbled] == \
+        [("get_schema", {"table": "製品"})]
+    as_string = rec('<tool_call>{"name": "run_sql", "arguments": "{\\"sql\\": \\"SELECT 1\\"}"}</tool_call>', 3)
+    assert json.loads(as_string[0]["function"]["arguments"]) == {"sql": "SELECT 1"}
+    assert len(rec('{"name": "get_schema", "arguments": {"table": "a"}} {"name": "get_schema", "arguments": {}}', 1)) == 2
+    for text in ('結果は 1234 です。\n```sql\nSELECT 1 WHERE x = \'{a}\'\n```', '{"name": "drop_table", "arguments": {}}',
+                 '回答: {"total": 5}', ""):
+        assert rec(text, 1) == [], text
+    print("recover_tool_calls: garbled and string-encoded calls recovered; answers and unknown tools ignored")
+
+
 def test_prices():
     prices = load_prices()
     assert not any(k.startswith("_") for k in prices), "metadata keys must not be read as models"
@@ -136,6 +160,7 @@ def test_prices():
 
 async def main():
     test_guard_no_false_alarms()
+    test_recover_tool_calls()
     test_prices()
     await test_confident_but_wrong()
     await test_cascade()

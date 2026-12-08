@@ -1,6 +1,7 @@
 .venv/
 .env
 results/
+results-*/
 runs/
 .art/
 wandb/

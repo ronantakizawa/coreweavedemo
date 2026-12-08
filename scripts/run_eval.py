@@ -31,6 +31,7 @@ each run also logs the business measures with the guard off (biz_noguard/*) and 
 """
 import argparse
 import asyncio
+import random
 from collections import defaultdict
 
 import wandb
@@ -118,7 +119,8 @@ def main() -> None:
     ap.add_argument("--threshold", type=float, default=1.0, help="escalation threshold used live")
     ap.add_argument("--guard", choices=GUARD_MODES, default="mismatch", help="年度 guardrail mode")
     ap.add_argument("--trials", type=int, default=1)
-    ap.add_argument("--limit", type=int)
+    ap.add_argument("--limit", type=int, help="first N questions (the file is grouped by category)")
+    ap.add_argument("--sample", type=int, help="N questions sampled across categories (seeded, same set every run)")
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--split", default="factory_eval")
     ap.add_argument("--judge", help="preset used as the LLM judge, e.g. gpt-oss-120b; measures Signal agreement")
@@ -127,6 +129,8 @@ def main() -> None:
     require_entity()
     weave.init(WEAVE_PROJECT)
     rows = read_jsonl(DATA / f"{args.split}.jsonl", args.limit)
+    if args.sample:  # a fixed random subset: every model sees the same questions, so paired tests still work
+        rows = sorted(random.Random(0).sample(rows, min(args.sample, len(rows))), key=lambda r: r["id"])
     ps = presets()
     for key in args.models.split(","):
         cfg = ps[key]
@@ -142,6 +146,7 @@ def main() -> None:
         for t in range(args.trials):
             ev = EvaluationLogger(name=f"{name}-t{t}", model=agent, dataset=rows,
                                   eval_attributes={"split": args.split, "trial": t, "limit": args.limit or 0,
+                                                   "sample": args.sample or 0,
                                                    "git": git_rev()})
             scored = asyncio.run(run_trial(agent, rows, ev, t, args.concurrency, judge))
             records, by_cat = [], defaultdict(list)
@@ -155,7 +160,8 @@ def main() -> None:
                                 "guard_verdict": out.get("guard_verdict", "n/a"),
                                 "escalation_reason": out.get("escalation_reason"),
                                 **{k: out.get(k, 0) for k in ("steps", "tool_calls", "tool_errors", "truncated",
-                                                              "input_tokens", "output_tokens", "latency_s")}})
+                                                              "recovered_tool_calls", "input_tokens",
+                                                              "output_tokens", "latency_s")}})
                 by_cat[r["category"]].append(acc["correct"])
             k = sum(x["correct"] for x in records)
             n = len(records)
@@ -166,6 +172,8 @@ def main() -> None:
                 "accuracy": k / n, "accuracy_ci_low": lo, "accuracy_ci_high": hi, "n": n,
                 "grounded_rate": sum(x["grounded"] for x in records) / n,
                 "truncated_turns": sum(x["truncated"] for x in records),
+                # Tool calls the model wrote as text and the harness recovered (see agent.recover_tool_calls)
+                "recovered_tool_calls": sum(x["recovered_tool_calls"] for x in records),
                 # API failures are reported separately so a rate limit isn't read as a model weakness
                 "api_errors": sum(x["api_error"] for x in records),
                 "latency_p50_s": lat[n // 2], "latency_p95_s": lat[min(n - 1, int(0.95 * n))],
@@ -203,7 +211,8 @@ def main() -> None:
                              config={"model": cfg["model_name"], "preset": key, "glossary": args.glossary,
                                      "vote_n": args.vote, "escalate_threshold": args.threshold, "guard": args.guard,
                                      "max_steps": agent.max_steps, "split": args.split, "trial": t,
-                                     "limit": args.limit or 0, "concurrency": args.concurrency, "git": git_rev(),
+                                     "limit": args.limit or 0, "sample": args.sample or 0,
+                                     "concurrency": args.concurrency, "git": git_rev(),
                                      "price_usd_per_m": price_for(cfg["model_name"], PRICES)}, reinit=True)
             run.use_artifact("factory-eval:latest")
             table = wandb.Table(columns=list(records[0].keys()), data=[list(x.values()) for x in records])

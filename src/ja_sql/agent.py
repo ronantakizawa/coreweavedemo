@@ -100,6 +100,35 @@ def _span(enabled: bool, factory, **kw):
     return factory(**kw) if enabled else contextlib.nullcontext()
 
 
+TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
+
+
+def recover_tool_calls(content: str, step: int) -> list[dict]:
+    """Tool calls a model wrote as text instead of structured tool_calls.
+
+    A known harness mismatch: the serving stack's tool parser misses a call whose <tool_call> tag came
+    out garbled (seen with qwen2.5:7b on Ollama). Only a JSON object naming one of our tools, with its
+    arguments, counts, so a normal final answer is never read as a call. Every recovery is counted
+    (recovered_tool_calls) and reported per run, and the rule is the same for every model.
+    """
+    decoder, calls, i = json.JSONDecoder(), [], 0
+    while (i := content.find("{", i)) != -1:
+        try:
+            obj, end = decoder.raw_decode(content, i)
+        except json.JSONDecodeError:
+            i += 1
+            continue
+        if isinstance(obj, dict) and obj.get("name") in TOOL_NAMES and "arguments" in obj:
+            args = obj["arguments"]
+            calls.append({"id": f"recovered_{step}_{len(calls)}", "type": "function",
+                          "function": {"name": obj["name"], "arguments":
+                                       args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)}})
+            i = end
+        else:
+            i += 1
+    return calls
+
+
 async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *, glossary: bool = False,
                       max_steps: int = 10, temperature: float = 0.0, agent_spans: bool = False,
                       provider_name: str = "wandb") -> tuple[dict, list]:
@@ -113,7 +142,7 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
                 {"role": "user", "content": question}]
     transcript: list = list(messages)
     last_sql, last_rows, answer = None, None, ""
-    steps = tool_calls = tool_errors = in_tok = out_tok = truncated = 0
+    steps = tool_calls = tool_errors = in_tok = out_tok = truncated = recovered = 0
     t0 = time.monotonic()
     for steps in range(1, max_steps + 1):
         with _span(agent_spans, weave.start_llm, model=model, provider_name=provider_name) as llm:
@@ -132,28 +161,39 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
                                response_id=resp.id, response_model=resp.model)
         if choice.finish_reason == "length":
             truncated += 1  # a cut-off generation is a harness problem, not a model answer: count it
-        messages.append(msg.model_dump(exclude_none=True))
-        transcript.append(choice)
-        if not msg.tool_calls:
+        if msg.tool_calls:
+            calls = [(tc.id, tc.function.name, tc.function.arguments) for tc in msg.tool_calls]
+            messages.append(msg.model_dump(exclude_none=True))
+            transcript.append(choice)
+        elif fixed := recover_tool_calls(msg.content or "", steps):
+            # Replay the call in proper form, so the model's history stays consistent.
+            recovered += len(fixed)
+            calls = [(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in fixed]
+            repaired = {"role": "assistant", "content": "", "tool_calls": fixed}
+            messages.append(repaired)
+            transcript.append(repaired)
+        else:
+            messages.append(msg.model_dump(exclude_none=True))
+            transcript.append(choice)
             answer = msg.content or ""
             break
-        for tc in msg.tool_calls:
+        for call_id, name, arguments in calls:
             tool_calls += 1
-            with _span(agent_spans, weave.start_tool, name=tc.function.name,
-                       arguments=tc.function.arguments, tool_call_id=tc.id) as tool:
-                text, info = execute_tool(path, tc.function.name, tc.function.arguments)
+            with _span(agent_spans, weave.start_tool, name=name, arguments=arguments, tool_call_id=call_id) as tool:
+                text, info = execute_tool(path, name, arguments)
                 if agent_spans:
                     tool.result = text
             if info.get("error"):
                 tool_errors += 1
             elif "sql" in info and nontrivial(info["rows"]):
                 last_sql, last_rows = info["sql"], info["rows"]
-            tool_msg = {"role": "tool", "tool_call_id": tc.id, "content": text}
+            tool_msg = {"role": "tool", "tool_call_id": call_id, "content": text}
             messages.append(tool_msg)
             transcript.append(tool_msg)
     result = {
         "answer": answer, "sql": last_sql, "rows": last_rows, "finished": bool(answer),
         "steps": steps, "tool_calls": tool_calls, "tool_errors": tool_errors, "truncated": truncated,
+        "recovered_tool_calls": recovered,
         "input_tokens": in_tok, "output_tokens": out_tok, "latency_s": round(time.monotonic() - t0, 3),
     }
     return result, transcript
@@ -192,7 +232,7 @@ async def run_voted(client: AsyncOpenAI, model: str, question: str, db: str, n: 
             votes.setdefault(k, []).append(o)
     best = max(votes.values(), key=len)[0] if votes else outs[0]
     total = {k: sum(o[k] for o in outs) for k in ("steps", "tool_calls", "tool_errors", "truncated",
-                                                     "input_tokens", "output_tokens")}
+                                                     "recovered_tool_calls", "input_tokens", "output_tokens")}
     return best | total | {"latency_s": max(o["latency_s"] for o in outs), "samples": n,
                            "vote_share": (len(max(votes.values(), key=len)) / n) if votes else 0.0}
 
