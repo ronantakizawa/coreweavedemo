@@ -185,3 +185,7 @@ def main() -> None:
                                                       title="Total tokens/s vs p95 latency (one point per concurrency)")})
     run.summary.update(summary)
     run.finish()
+
+
+if __name__ == "__main__":
+    main()
