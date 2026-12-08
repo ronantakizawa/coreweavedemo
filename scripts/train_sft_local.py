@@ -105,13 +105,17 @@ def encode(tok, example: dict, max_len: int) -> dict:
             "n_tokens": len(ids)}
 
 
-class CountingCollator(DataCollatorForSeq2Seq):
-    """Pads batches and counts the real (non-padding) tokens trained on, for tokens/s and MFU."""
+class CountingTrainer(Trainer):
+    """Counts the real (non-padding) tokens of each training step, for tokens/s and MFU.
+
+    Counted in training_step, not in the collator: the collator also serves evaluation batches, which
+    would inflate the count.
+    """
     tokens = 0
 
-    def __call__(self, features, return_tensors=None):
-        CountingCollator.tokens += sum(len(f["input_ids"]) for f in features)
-        return super().__call__(features, return_tensors)
+    def training_step(self, model, inputs, *args, **kwargs):
+        CountingTrainer.tokens += int(inputs["attention_mask"].sum())
+        return super().training_step(model, inputs, *args, **kwargs)
 
 
 class PerfCallback(TrainerCallback):
@@ -123,10 +127,13 @@ class PerfCallback(TrainerCallback):
 
     def on_step_begin(self, args, state, control, **kw):
         if self.t is None:  # start the clock at the first step (excludes model load and step-0 eval)
-            self.t, self.tok = time.perf_counter(), CountingCollator.tokens
+            self.t, self.tok = time.perf_counter(), CountingTrainer.tokens
+
+    def on_evaluate(self, args, state, control, **kw):
+        self.t = None  # restart the window at the next step, so evaluation time isn't counted as training
 
     def on_log(self, args, state, control, logs=None, **kw):
-        now, seen = time.perf_counter(), CountingCollator.tokens
+        now, seen = time.perf_counter(), CountingTrainer.tokens
         if self.t is None or seen <= self.tok or "loss" not in (logs or {}):
             return
         tps = (seen - self.tok) / (now - self.t) / self.ws
@@ -220,7 +227,7 @@ def main() -> None:
                        "trainable_dtypes": trainable_dtypes, "flops_per_token": flops_per_token,
                        "total_steps": total_steps}, allow_val_change=True)
 
-    trainer = Trainer(
+    trainer = CountingTrainer(
         model=model,
         args=TrainingArguments(
             output_dir=f"runs/{name}", num_train_epochs=args.epochs, max_steps=args.max_steps,
@@ -232,7 +239,7 @@ def main() -> None:
             load_best_model_at_end=True, metric_for_best_model="eval_loss", greater_is_better=False,
             save_total_limit=2, seed=args.seed, data_seed=args.seed, report_to="wandb", run_name=name),
         train_dataset=as_ds(train_enc), eval_dataset=as_ds(val_enc),
-        data_collator=CountingCollator(tokenizer=tok, padding=True, label_pad_token_id=-100, pad_to_multiple_of=8),
+        data_collator=DataCollatorForSeq2Seq(tokenizer=tok, padding=True, label_pad_token_id=-100, pad_to_multiple_of=8),
     )
     perf = PerfCallback(flops_per_token, peak, world)
     trainer.add_callback(perf)
@@ -247,6 +254,7 @@ def main() -> None:
     run.summary.update({"eval/best_loss": best, "eval/best_vs_base": best - base["eval_loss"] if best else None,
                         "best_checkpoint": trainer.state.best_model_checkpoint,
                         "perf/mfu_mean": sum(perf.mfu) / len(perf.mfu) if perf.mfu else None,
+                        "perf/mfu_median": sorted(perf.mfu)[len(perf.mfu) // 2] if perf.mfu else None,
                         "perf/train_wall_s": time.perf_counter() - t0, "train_loss_final": out.training_loss})
     if not smoke:
         adapter = wandb.Artifact(f"adapter-{name}", type="model",
