@@ -6,6 +6,8 @@
 # Lessons built in (tasks/lessons.md, 2026-12-09): every poll prints a heartbeat with what it saw; ssh errors are
 # shown, not hidden; the first poll must succeed or the script stops right away (a done-check that can never
 # match is caught at start, not hours later); one `tail -n` per log file; a hard time cap stops the VM anyway.
+# The stop goes through the Nebius CLI, whose browser login lasts 12 hours: the script refuses to start unless the
+# CLI works without a browser and its login outlives the cap (an expired login would leave the VM running).
 #
 # Usage: scripts/watch_vm.sh <user@ip> <instance-id> <marker-regex> <cap-hours> <remote-log> [<remote-log> ...]
 #   e.g. scripts/watch_vm.sh demo@89.169.125.103 computeinstance-e00nde8vnrs7sawsy8 'S2_DONE' 2 '~/s2.log'
@@ -14,6 +16,20 @@ HOST=$1; ID=$2; MARK=$3; CAP_H=$4; shift 4; LOGS=("$@")
 NEBIUS=${NEBIUS:-$HOME/.nebius/bin/nebius}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 deadline=$(( $(date +%s) + CAP_H * 3600 ))
+
+if ! err=$("$NEBIUS" --no-browser --auth-timeout 20s compute instance get --id "$ID" --format json 2>&1 >/dev/null); then
+  echo "the Nebius CLI can't read $ID, not watching (log in by running any nebius command, or fix the id):"
+  echo "$err" | head -n 2; exit 2
+fi
+exp=$(grep -o 'expires_at: [0-9]*' "$HOME/.nebius/credentials.yaml" 2>/dev/null | awk '{print $2}' | sort -n | tail -n 1)
+if [ -z "$exp" ]; then
+  echo "WARNING: can't read when the Nebius login expires; it must last past the ${CAP_H} h cap or the stop fails"
+elif [ "$exp" -lt $(( deadline + 600 )) ]; then
+  echo "the Nebius login expires at $(date -r "$exp" '+%a %H:%M'), less than 10 min after the ${CAP_H} h cap;"
+  echo "lower the cap, or start a fresh 12 h login: rm ~/.nebius/credentials.yaml (it only caches the login), then"
+  echo "run any nebius command and finish the login in the browser. Not watching."; exit 2
+fi
+echo "Nebius login valid until $(date -r "$exp" '+%a %H:%M' 2>/dev/null || echo '?'); cap ends $(date -r "$deadline" '+%a %H:%M')"
 
 poll() {  # prints the last lines of each log; non-zero if any ssh failed
   local rc=0
@@ -37,7 +53,7 @@ rsync -az -e "ssh -o BatchMode=yes" "$HOST:~/ja/repo/results/" "$ROOT/results/" 
 for f in "${LOGS[@]}"; do scp -q -o BatchMode=yes "$HOST:$f" "$ROOT/results/logs/" < /dev/null; done
 "$NEBIUS" --no-browser --auth-timeout 120s compute instance stop --id "$ID" 2>&1 | tail -n 2
 for _ in 1 2 3 4 5 6; do
-  state=$("$NEBIUS" --no-browser compute instance get --id "$ID" --format json 2>/dev/null |
+  state=$("$NEBIUS" --no-browser --auth-timeout 30s compute instance get --id "$ID" --format json 2>/dev/null |
           python3 -c "import json,sys; print(json.load(sys.stdin)['status']['state'])")
   echo "$(date +%T) instance state: $state"
   [ "$state" = "STOPPED" ] && exit 0

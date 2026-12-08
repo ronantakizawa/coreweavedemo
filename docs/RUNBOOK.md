@@ -24,7 +24,8 @@ Automations list and the artifact lineage graph. Find them from the project's le
    - No credits: start the H200 VM (`nebius compute instance start --id computeinstance-e00nde8vnrs7sawsy8`), run
      `scripts/serve_vllm.sh` (gpt-oss-120b takes ~10 min to load), and on the Mac start
      `scripts/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'DEMO_DONE' 3 '~/demo.log'` so the VM stops
-     even if you forget. $5.40 an hour.
+     even if you forget. $5.40 an hour. The watcher stops the VM through the Nebius CLI, whose browser login lasts
+     12 hours; it refuses to start if the login ends before its cap (log in first: run any `nebius` command).
    - Neither: skip the live console; show a saved trace and `docs/mcp_loop_output.txt`.
 2. **Dry run** everything below once, with a timer.
 3. `python scripts/mcp_loop.py` (2 min): confirms the MCP server and the numbers; its output is the fallback.
