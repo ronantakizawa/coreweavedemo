@@ -56,6 +56,8 @@ def presets() -> dict[str, dict]:
         "vllm-qwen3-4b-sft": {"model_name": "qwen3-4b-sft", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
         # The best rank-8 adapter, for the rank 8 vs 32 comparison on the factory test set.
         "vllm-qwen3-4b-sft-r8": {"model_name": "qwen3-4b-sft-r8", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
+        # The same rank-8 LoRA trained on sft-gold-v2 (varied aliases + failed-query recoveries): the data fix.
+        "vllm-qwen3-4b-sft-v2": {"model_name": "qwen3-4b-sft-v2", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
     }
     # Untracked extra presets for side experiments (e.g. another OpenAI-compatible provider), same fields.
     local = Path(__file__).resolve().parents[2] / "presets.local.json"

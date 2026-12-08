@@ -1,0 +1,176 @@
+"""Training data v2 for the student: the same 166 logistics questions as sft-gold, changed only where the factory
+evaluation showed the student fails (results/tool_errors.json):
+
+  1. Alias variety. sft-gold always gives a table the same letter (s = 倉庫, f = 出荷実績, e = 遅延記録, ...), and the
+     student learned the letters instead of the schema. Each example's SQL now gets new aliases, one style per
+     example: none (table names), random letters, or t1/t2/...; every rewrite is checked by execution to return
+     exactly the same rows, otherwise the original SQL is kept.
+  2. Recovery. sft-gold has no failed query, so the student stops after its first error. In about a third of the
+     examples with a JOIN, the first query reads one column through another table's alias (the factory failure),
+     gets the real SQLite error from the tool, and the next query fixes it, with a one-line note.
+
+Everything else is unchanged: questions, tools, the schema steps, the answer format, the system prompt (no glossary).
+The validation set in train_sft_local.py stays the same, so validation loss is comparable with the v1 runs.
+
+Writes data/sft_gold_v2.jsonl and, unless --no-log, the dataset Artifact sft-gold-v2 (lineage: sft-gold -> v2).
+Train on it with: python scripts/train_sft_local.py --data sft-gold-v2:latest --lora-r 8
+
+Usage: python scripts/make_sft_v2.py [--seed 0] [--recovery 0.33] [--no-log]
+"""
+import argparse
+import json
+import random
+import re
+from collections import Counter
+
+from _common import DATA, ENTITY, PROJECT, git_rev, read_jsonl, write_jsonl
+from ja_sql.agent import SYSTEM, TOOLS, db_path, execute_tool
+from ja_sql.sqlcheck import run_sql
+from make_data import TABLE_RE
+from tool_errors import aliases
+
+LETTERS = "abcdefghjkmnpqrstuvwxyz"  # single letters are never SQL keywords
+
+
+def realias(sql: str, style: str, rng: random.Random) -> str:
+    """The same query with new table aliases: 'none' (qualify with table names), 'letters' or 'numbered' (t1, t2)."""
+    old = {a: t for a, t in aliases(sql).items() if a != t}
+    if not old:
+        return sql
+    if style == "letters":
+        new = dict(zip(old, rng.sample(LETTERS, len(old))))
+    elif style == "numbered":
+        new = {a: f"t{i}" for i, a in enumerate(old, start=1)}
+    else:
+        new = {a: None for a in old}
+    out = sql
+    for a, t in old.items():  # declarations are anchored on their table name, so one at a time is safe
+        decl = re.compile(rf'("{re.escape(t)}")\s+(?:AS\s+)?{re.escape(a)}\b', re.I)
+        out = decl.sub(rf"\1 {new[a]}" if new[a] else r"\1", out, count=1)
+    # References in one pass: renaming one at a time breaks when a new alias equals an old one not yet renamed
+    # (f -> s, then s -> u would rename both).
+    ref = re.compile(r'(?<![\w"])(' + "|".join(re.escape(a) for a in sorted(old, key=len, reverse=True)) + r')\.')
+    return ref.sub(lambda m: f"{new[m.group(1)]}." if new[m.group(1)] else f'"{old[m.group(1)]}".', out)
+
+
+def same_rows(path: str, a: str, b: str) -> bool:
+    ra, _, ea = run_sql(path, a)
+    rb, _, eb = run_sql(path, b)
+    return not ea and not eb and ra == rb
+
+
+def wrong_alias(sql: str, path: str, tables: dict[str, set[str]], rng: random.Random):
+    """A realistic failing variant: one qualified column read through another table of the query. Returns
+    (faulty sql, column, right qualifier, wrong qualifier) or None."""
+    refs = aliases(sql)
+    quals = {q: t for q, t in refs.items()}  # alias or table name -> table
+    uses = re.findall(r'(?<![\w"])("?[^\s."(),]+"?)\."([^"]+)"', sql)
+    rng.shuffle(uses)
+    for q, col in uses:
+        right = q.strip('"')
+        if right not in quals:
+            continue
+        others = [o for o, t in quals.items() if t != quals[right] and col not in tables.get(t, set())
+                  and (o != t or not any(a != t2 and t2 == t for a, t2 in quals.items()))]  # aliased tables only by alias
+        if not others:
+            continue
+        wrong = rng.choice(others)
+        wq = f'"{wrong}"' if wrong == quals[wrong] else wrong
+        faulty = sql.replace(f'{q}."{col}"', f'{wq}."{col}"', 1)
+        _, _, err = run_sql(path, faulty)
+        if err and "no such column" in err:
+            return faulty, col, q, wq
+    return None
+
+
+def trajectory(r: dict, sql: str, fault=None) -> dict:
+    """gold_trajectory with the given SQL and, optionally, a failed query first (real tool outputs throughout)."""
+    path = db_path(r["db"])
+    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": r["question"]}]
+    calls = [("list_tables", "{}", None)]
+    for table in dict.fromkeys(TABLE_RE.findall(r["gold_sql"])):
+        calls.append(("get_schema", json.dumps({"table": table}, ensure_ascii=False), None))
+    if fault:
+        faulty, col, right, wrong = fault
+        calls.append(("run_sql", json.dumps({"sql": faulty}, ensure_ascii=False), None))
+        note = f"{col} は {right.strip(chr(34))} の列なので、{wrong.strip(chr(34))} ではなく {right.strip(chr(34))} で参照します。"
+        calls.append(("run_sql", json.dumps({"sql": sql}, ensure_ascii=False), note))
+    else:
+        calls.append(("run_sql", json.dumps({"sql": sql}, ensure_ascii=False), None))
+    info = {}
+    for i, (name, args, note) in enumerate(calls, start=1):
+        text, info = execute_tool(path, name, args)
+        msgs.append({"role": "assistant", "content": note, "tool_calls": [
+            {"id": f"call_{i}", "type": "function", "function": {"name": name, "arguments": args}}]})
+        msgs.append({"role": "tool", "tool_call_id": f"call_{i}", "content": text})
+    rows = info["rows"]
+    fmt = lambda x: round(x, 4) if isinstance(x, float) else x  # noqa: E731
+    if len(rows) == 1 and len(rows[0]) == 1:
+        body = f"結果は {fmt(rows[0][0])} です。"
+    else:
+        body = "結果は次のとおりです。\n" + "\n".join("- " + " / ".join(str(fmt(x)) for x in row) for row in rows)
+    msgs.append({"role": "assistant", "content": f"{body}\n\n```sql\n{sql}\n```"})
+    return {"messages": msgs, "tools": TOOLS}
+
+
+def schema(path: str) -> dict[str, set[str]]:
+    import sqlite3
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        ts = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        return {t: {r[1] for r in con.execute(f'PRAGMA table_info("{t}")')} for t in ts}
+    finally:
+        con.close()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--recovery", type=float, default=0.33, help="share of JOIN examples that get a failed query first")
+    ap.add_argument("--no-log", action="store_true", help="write the file only, no W&B Artifact")
+    args = ap.parse_args()
+    rng = random.Random(args.seed)
+    src = read_jsonl(DATA / "logistics_train.jsonl")
+    styles = ["none", "letters", "numbered"]
+    out, stats = [], Counter()
+    for i, r in enumerate(src):
+        path = db_path(r["db"])
+        style = styles[i % 3]
+        sql = realias(r["gold_sql"], style, rng)
+        if sql != r["gold_sql"] and not same_rows(path, r["gold_sql"], sql):
+            stats["rewrite_rejected"] += 1
+            sql = r["gold_sql"]
+        stats[f"style_{style if sql != r['gold_sql'] else 'unchanged'}"] += 1
+        fault = None
+        if len(set(aliases(sql).values())) > 1 and rng.random() < args.recovery:
+            fault = wrong_alias(sql, path, schema(path), rng)
+            stats["recovery" if fault else "recovery_not_possible"] += 1
+        out.append(trajectory(r, sql, fault))
+    write_jsonl(DATA / "sft_gold_v2.jsonl", out)
+    old = Counter((a, t) for r in src for a, t in aliases(r["gold_sql"]).items() if a != t)
+    new = Counter()
+    for ex in out:
+        for m in ex["messages"]:
+            for tc in m.get("tool_calls") or []:
+                if tc["function"]["name"] == "run_sql":
+                    new.update((a, t) for a, t in aliases(json.loads(tc["function"]["arguments"])["sql"]).items() if a != t)
+    per_alias = Counter(a for a, _ in new)
+    print(f"wrote data/sft_gold_v2.jsonl: {len(out)} examples; {dict(stats)}")
+    print(f"aliases: v1 used {len(old)} (alias, table) pairs, each letter always one table; v2 uses {len(new)} pairs, "
+          f"{sum(1 for a in per_alias if len({t for (b, t) in new if b == a}) > 1)} letters name more than one table")
+    if args.no_log:
+        return
+    import wandb
+    run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="data-prep", name="sft-gold-v2",
+                     config={"seed": args.seed, "recovery": args.recovery, "git": git_rev()})
+    run.use_artifact("sft-gold:latest")  # lineage: v1 -> v2
+    art = wandb.Artifact("sft-gold-v2", type="dataset", metadata={
+        "rows": len(out), **stats, "source": "logistics_train.jsonl (same questions as sft-gold)",
+        "changes": "alias variety (checked by execution) + failed-query recoveries; validation set unchanged"})
+    art.add_file(str(DATA / "sft_gold_v2.jsonl"))
+    run.log_artifact(art)
+    run.finish()
+
+
+if __name__ == "__main__":
+    main()

@@ -116,6 +116,21 @@ def test_training_check():
     assert out["alias_tables"] == {"s": "倉庫", "i": "商品"} and out["aliases_consistent"] is True
 
 
+def test_realias_keeps_meaning():
+    import random
+    import make_sft_v2 as V
+    sql = 'SELECT SUM(f."返品数") FROM "出荷実績" f JOIN "倉庫" s ON f."倉庫ID" = s."倉庫ID" WHERE s."倉庫名" = \'広島倉庫\''
+    # a new alias equal to an old one (f -> s while s still names 倉庫) must not rename both
+    class Pick(random.Random):
+        def sample(self, pop, k):
+            return ["s", "u"][:k]
+    out = V.realias(sql, "letters", Pick())
+    assert out == 'SELECT SUM(s."返品数") FROM "出荷実績" s JOIN "倉庫" u ON s."倉庫ID" = u."倉庫ID" WHERE u."倉庫名" = \'広島倉庫\'', out
+    assert V.realias(sql, "none", random.Random(0)) == ('SELECT SUM("出荷実績"."返品数") FROM "出荷実績" JOIN "倉庫" ON '
+                                                       '"出荷実績"."倉庫ID" = "倉庫"."倉庫ID" WHERE "倉庫"."倉庫名" = \'広島倉庫\'')
+    assert V.realias(sql, "numbered", random.Random(0)).startswith('SELECT SUM(t1."返品数") FROM "出荷実績" t1 JOIN "倉庫" t2')
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

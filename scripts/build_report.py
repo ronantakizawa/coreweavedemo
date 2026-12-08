@@ -139,6 +139,8 @@ def training_runs(api) -> list[dict]:
         s, c = r.summary, r.config
         if {"smoke", "sandbox-superseded"} & set(r.tags) or s.get("eval/best_loss") is None:
             continue
+        if not str(c.get("data", "sft-gold:")).startswith("sft-gold:"):
+            continue  # this section is about the runs on sft-gold; other datasets (sft-gold-v2) are compared separately
         out.append({"name": r.name, "lora_r": c.get("lora_r"), "seed": c.get("seed"),
                     "grad_ckpt": not c.get("no_grad_ckpt"), "best_loss": s["eval/best_loss"],
                     "tokens_per_s": s.get("perf/tokens_per_s_per_gpu"), "mfu": s.get("perf/mfu_median"),

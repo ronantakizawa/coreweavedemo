@@ -180,8 +180,9 @@ def main() -> None:
     # runs the (traced) tools, which would log build-time tool calls into the project's Traces.
     val_src = read_jsonl(DATA / "logistics_val.jsonl")
     val_rows = [gold_trajectory(r) for r in val_src]
+    data_tag = args.data.split(":")[0].removeprefix("sft-gold").lstrip("-")  # "" for sft-gold, "v2" for sft-gold-v2
     name = (f"{'smoke-' if smoke else ''}local-{args.model.split('/')[-1]}-r{args.lora_r}"
-            f"{'-nockpt' if args.no_grad_ckpt else ''}-s{args.seed}")
+            f"{'-nockpt' if args.no_grad_ckpt else ''}{'-' + data_tag if data_tag else ''}-s{args.seed}")
     run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="train", name=name,
                      tags=["local-gpu"] + (["smoke"] if smoke else []),
                      config=vars(args) | {"git": git_rev(), "claim": CLAIM,
