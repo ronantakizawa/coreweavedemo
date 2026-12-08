@@ -11,7 +11,7 @@
 #      v2 + glossary vs v2 (the glossary); SQL failure analysis
 #   5. W&B Report, results Artifact
 # Needs: the v1 rank-8 adapter in ~/adapters and the first pipeline's results in ~/ja/repo/results (both on the
-# ja-sql-gpu-cu13 disk), ~/ja/.venv, ~/vllm/.venv. The VM has no GitHub access, so copy the repo from the Mac (this
+# ja-sql-gpu-cu13 disk), ~/ja/.venv, ~/vllm/.venv, ~/train/.venv. The VM has no GitHub access, so copy the repo from the Mac (this
 # keeps the VM's .env and results), start the run, and watch it from the Mac:
 #   rsync -az --exclude .venv --exclude 'results*' --exclude runs --exclude wandb --exclude __pycache__ \
 #     --exclude .env --exclude presets.local.json --exclude artifacts ./ demo@<ip>:~/ja/repo/
@@ -22,6 +22,9 @@ set -uo pipefail
 trap 'echo S2_DONE' EXIT
 cd ~/ja/repo
 PY=~/ja/.venv/bin/python
+# training runs in its own env with v1's exact versions (README, own-GPU setup: torch 2.11.0+cu128, then
+# requirements.lock + requirements-local-gpu.txt); the serving VM's ~/ja/.venv has no torch
+TRAIN_PY=${TRAIN_PY:-$HOME/train/.venv/bin/python}
 # (the exit status is saved first: a $(date) in the same echo would reset $? to 0)
 step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; echo "===== $(date +%T) exit=$rc $*"; return $rc; }
 
@@ -29,11 +32,13 @@ step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; echo "===== $(dat
 # GPU time is spent
 R8=~/adapters/local-Qwen3-4B-Instruct-2507-r8-nockpt-s0
 [ -d "$R8" ] || { echo "S2 FAILED: v1 adapter folder missing: $R8"; exit 1; }
+"$TRAIN_PY" -c "import torch, transformers, peft, datasets" ||
+  { echo "S2 FAILED: no training env at $TRAIN_PY (README, own-GPU setup)"; exit 1; }
 for f in vllm-qwen3-4b-sft-r8-n3_t0 vllm-qwen3-4b-n3_t0 vllm-qwen3-4b-glossary-n3_t0; do
   [ -f "results/$f.jsonl" ] || { echo "S2 FAILED: first-pipeline result missing: results/$f.jsonl"; exit 1; }
 done
 
-step $PY scripts/train_sft_local.py --data sft-gold-v2:latest --lora-r 8 --no-grad-ckpt --seed 0 ||
+step $TRAIN_PY scripts/train_sft_local.py --data sft-gold-v2:latest --lora-r 8 --no-grad-ckpt --seed 0 ||
   { echo "S2 FAILED: training"; exit 1; }
 V2=$($PY - <<'PYEOF'
 import sys
