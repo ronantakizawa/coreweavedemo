@@ -1,0 +1,124 @@
+"""Offline checks for the report's evidence: repeated runs grouped per configuration, serving cost math, and the SQL
+error classifier. No API key or network needed.
+
+Run: python tests/test_report.py
+"""
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+os.chdir(ROOT)
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
+
+import build_report as R  # noqa: E402
+import tool_errors as T  # noqa: E402
+from ja_sql.serving import capacity_level, costs  # noqa: E402
+
+
+def trial(config: str, t: int, saving: float, automation: float, meets: bool = True) -> dict:
+    chosen = {"automation_rate": automation, "wrong_rate": 0.0, "escalation_rate": 1 - automation,
+              "threshold": 1.0, "meets_target": meets}
+    return {"name": f"{config}_t{t}", "config": config, "n": 117, "accuracy": automation, "chosen": chosen,
+            "value": {"monthly_saving_yen": saving}, "usd": 0.001, "noguard": chosen, "judge": None,
+            "guard": {"blocked": 0, "prevented": 0, "false_alarms": 0, "missed": 0}}
+
+
+def test_recommendation_uses_the_configuration_mean():
+    # A has the single best run (400) but the lower mean; the recommendation must not pick a lucky run.
+    configs = [trial("A-n3", 0, 100, 0.5), trial("A-n3", 1, 100, 0.5), trial("A-n3", 2, 400, 0.9),
+               trial("B-n3", 0, 250, 0.7), trial("B-n3", 1, 250, 0.7), trial("B-n3", 2, 250, 0.7)]
+    groups = R.group_trials(configs)
+    assert [g["trials"] for g in groups] == [3, 3]
+    a = next(g for g in groups if g["name"] == "A-n3")
+    assert a["saving"] == {"mean": 200, "min": 100, "max": 400}
+    assert R.best_group({"groups": groups})["name"] == "B-n3"
+    # a configuration with one run that misses the limit is not deployable, even with a better mean
+    configs.append(trial("C-n3", 0, 999, 0.95, meets=False))
+    configs.append(trial("C-n3", 1, 999, 0.95, meets=True))
+    assert R.best_group({"groups": R.group_trials(configs)})["name"] == "B-n3"
+
+
+def test_names_and_formatting():
+    assert R.config_of("vllm-gpt-oss-120b-glossary-n3_t1") == "vllm-gpt-oss-120b-glossary-n3"
+    assert R.label("vllm-gpt-oss-120b-glossary-n3") == "gpt-oss-120b + glossary"
+    assert R.preset_of("vllm-gpt-oss-120b-glossary-n3") == "vllm-gpt-oss-120b"
+    assert R.preset_of("vllm-qwen3-4b-sft-n3") == "vllm-qwen3-4b-sft"
+    assert R.eval_name("vllm-qwen3-4b-sft-n3_t0") == "vllm-qwen3-4b-sft-n3-t0"
+    assert R.rng({"mean": 0.897, "min": 0.889, "max": 0.906}) == "89.7% (88.9%–90.6%)"
+    assert R.rng({"mean": 0.0, "min": 0.0, "max": 0.0}) == "0.0%"
+    assert R.usd(0.000754) == "$0.00075" and R.usd(0.0029) == "$0.0029"
+    assert R.times(5239.4) == "5,200"
+    by = {"quarter": {"n": 36, "acc_a": 0.64, "acc_b": 1.0}, "topk": {"n": 4, "acc_a": 0.25, "acc_b": 1.0},
+          "rate": {"n": 9, "acc_a": 0.11, "acc_b": 0.33}}
+    assert R.gained(by) == ["quarter", "topk"]  # by questions gained, not by the lowest starting accuracy
+
+
+LEVELS = [{"concurrency": c, "total_tokens_per_s": t, "output_tokens_per_s": t / 6, "e2e_p95_s": p, "errors": e,
+           "input_share": 0.8} for c, t, p, e in ((1, 1000, 1.0, 0), (64, 13000, 6.0, 0), (128, 15000, 12.0, 0),
+                                                   (256, 16000, 7.0, 3))]
+
+
+def test_serving_costs():
+    cap = capacity_level(LEVELS, slo_s=8)
+    assert cap["concurrency"] == 64  # 128 is over the SLO; 256 had errors
+    s = costs(LEVELS, 8, gpu_usd_per_hour=3.6, price=[0.03, 0.17], tokens_per_question=10_000,
+              questions_per_month=1000)
+    assert abs(s["selfhosted_usd_per_m_tokens_at_capacity"] - 3.6 / (13000 * 3600) * 1e6) < 1e-12
+    blended = 0.03 * 0.8 + 0.17 * 0.2
+    assert abs(s["serverless_usd_per_m_tokens_same_mix"] - blended) < 1e-12
+    assert abs(s["breakeven_tokens_per_day"] - 3.6 * 24 / (blended / 1e6)) < 1e-3
+    assert s["breakeven_within_capacity"] == (s["breakeven_tokens_per_day"] <= 13000 * 86400)
+    assert s["capacity_is_lower_bound"] is False
+    assert abs(s["customer_monthly_usd_serverless"] - 10_000 * 1000 * blended / 1e6) < 1e-9
+    # a measured cost per question (the evaluation's real token mix) wins over the benchmark's blend
+    s2 = costs(LEVELS, 8, 3.6, 1, [0.03, 0.17], 10_000, 1000, usd_per_question=0.00075)
+    assert abs(s2["customer_monthly_usd_serverless"] - 0.75) < 1e-9
+    # nothing within the SLO: no capacity and no cost claims
+    assert "capacity_total_tokens_per_s" not in costs(LEVELS, 0.5, 3.6)
+    # capacity at the highest level tested is only a lower bound
+    assert costs(LEVELS[:2], 8, 3.6)["capacity_is_lower_bound"] is True
+
+
+TABLES = {"生産実績": {"生産ID", "工場ID", "生産日", "生産数", "不良数"}, "工場": {"工場ID", "工場名"},
+          "停止記録": {"記録ID", "設備ID", "原因", "停止分"}, "設備": {"設備ID", "工場ID"}}
+
+
+def test_classify_sql_errors():
+    q = 'SELECT SUM(f."不良数") FROM "生産実績" a JOIN "工場" f ON a."工場ID" = f."工場ID"'
+    assert T.aliases(q) == {"生産実績": "生産実績", "a": "生産実績", "工場": "工場", "f": "工場"}
+    assert T.classify(q, "ERROR: OperationalError: no such column: f.不良数", TABLES) == "column_on_wrong_table"
+    q2 = 'SELECT SUM(x."不良数") FROM "生産実績" a WHERE a."生産日" > 1'
+    assert T.classify(q2, "ERROR: OperationalError: no such column: x.不良数", TABLES) == "undefined_alias"
+    assert T.classify(q, "ERROR: OperationalError: no such column: a.品質", TABLES) == "unknown_column"
+    assert T.classify(q, 'ERROR: OperationalError: near "SELEC": syntax error', TABLES) == "other"
+    assert T.aliases('SELECT * FROM "工場" WHERE 1') == {"工場": "工場"}  # WHERE is not an alias
+
+
+def test_training_check():
+    def call(i, sql):
+        return {"id": f"c{i}", "type": "function", "function": {"name": "run_sql", "arguments": json.dumps({"sql": sql})}}
+    rows = [
+        {"messages": [{"role": "assistant", "tool_calls": [call(1, 'SELECT * FROM "倉庫" s')]},
+                      {"role": "tool", "tool_call_id": "c1", "content": "{}"}]},
+        {"messages": [{"role": "assistant", "tool_calls": [call(1, 'SELECT * FROM "倉庫" s JOIN "商品" i')]},
+                      {"role": "tool", "tool_call_id": "c1", "content": "ERROR: no such column"},
+                      {"role": "assistant", "tool_calls": [call(2, 'SELECT * FROM "倉庫" s')]},
+                      {"role": "tool", "tool_call_id": "c2", "content": "{}"}]},
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d) / "train.jsonl"
+        p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+        out = T.training_check(p)
+    assert out["examples"] == 2 and out["with_failed_query"] == 1 and out["with_recovery"] == 1
+    assert out["alias_tables"] == {"s": "倉庫", "i": "商品"} and out["aliases_consistent"] is True
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
+    print("ALL REPORT TESTS PASSED")

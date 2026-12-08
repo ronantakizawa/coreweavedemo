@@ -19,7 +19,7 @@ The plan, the experiment matrix and the lessons applied are in [PLAN.md](PLAN.md
 
 - **Python 3.12** (ART needs ≥ 3.12).
 - **A personal Forge account and API key.** Serverless Inference and Serverless Training are billed to it; set a spending cap.
-- **Prices:** `prices.json` holds the Forge pricing-page rates (checked 2026-12-08), so cost numbers are versioned with the code. `PRICES_JSON` in `.env` overrides them.
+- **Prices:** `prices.json` holds the Forge pricing-page rates (checked 2026-12-08), so cost numbers are versioned with the code. `PRICES_JSON` in `.env` overrides them. `gpu_prices.json` holds the GPU-hour price used for self-hosted cost (Nebius H200 on-demand, checked 2026-12-09).
 - **Compute, by path:**
   - **Main path (W&B Inference + Serverless SFT):** no local GPU.
   - **Own-GPU fine-tuning (`train_sft_local.py`):** one NVIDIA GPU (the logged runs used 1x H200; Qwen3-4B with LoRA
@@ -90,11 +90,19 @@ python scripts/simulate_traffic.py --model trained --fallback deepseek-v4.1-flas
 # 8. Check the LLM-judge Signal against ground truth (precision / recall)
 python scripts/run_eval.py --models deepseek-v4.1-flash --glossary --judge gpt-oss-120b
 
-# 9. The W&B Report (run last). --dry-run checks it and writes results/report.md without saving
+# 9. Serving benchmark (each model alone on the GPU): throughput, latency, capacity at an SLO, self-hosted vs
+#    serverless $ per 1M tokens -> W&B run serving-bench-<preset> and results/serving_<preset>.json
+python scripts/bench_serving.py --preset vllm-gpt-oss-120b
+
+# 10. Why the student's SQL fails: tool errors from its Weave evaluation trace, classified -> results/tool_errors.json
+python scripts/tool_errors.py vllm-qwen3-4b-sft-n3-t0 vllm-gpt-oss-120b-glossary-n3-t0
+
+# 11. The W&B Report (run last). It updates the project's report in place (same URL); --dry-run checks it and
+#     writes results/report.md without saving
 python scripts/build_report.py --dry-run
 python scripts/build_report.py
 
-# 10. Optional, on a GPU: local LoRA with system metrics and MFU
+# 12. Optional, on a GPU: local LoRA with system metrics and MFU
 python scripts/train_sft_local.py --lora-r 8
 python scripts/train_sft_local.py --lora-r 32
 python scripts/train_sft_local.py --lora-r 8 --no-grad-ckpt
@@ -151,8 +159,9 @@ view. Choose one model or the cascade (student → large model → analyst) in t
 | `src/ja_sql/business.py`, `business_assumptions.json` | Policy curve (safe automation vs wrong answers) with the guardrail applied, threshold choice, monthly value in yen, guardrail effect (prevented / false alarms / missed), cascade replay |
 | `src/ja_sql/scorers.py` | Execution accuracy with failure types, answer grounding, efficiency, LLM judge |
 | `src/ja_sql/stats.py` | Wilson intervals, McNemar exact test, paired bootstrap |
+| `src/ja_sql/serving.py`, `gpu_prices.json` | Serving cost from measured throughput: capacity at a latency SLO, self-hosted vs serverless $ per 1M tokens, break-even volume |
 | `src/ja_sql/models.py` | Model presets (W&B Inference, closed model, trained checkpoint) |
-| `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_report.py`), local TRL training, paired comparison |
+| `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_report.py`), local TRL training, paired comparison, serving benchmark (`bench_serving.py`), SQL failure analysis (`tool_errors.py`) |
 
 ## Safety notes
 

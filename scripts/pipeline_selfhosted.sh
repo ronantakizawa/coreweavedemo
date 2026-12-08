@@ -49,6 +49,8 @@ step $PY scripts/business_report.py results/*_t0.jsonl --volume 500 --max-wrong 
 step $PY scripts/cascade_report.py --student results/$T-n3_t0.jsonl --large results/$L-glossary-n3_t0.jsonl --log
 step $PY scripts/compare.py results/$S-n3_t0.jsonl results/$T-n3_t0.jsonl --log
 step $PY scripts/compare.py results/$L-n3_t0.jsonl results/$L-glossary-n3_t0.jsonl --log
+# why the student's SQL fails, from its Weave traces (and the large model's and the base model's, for comparison)
+step $PY scripts/tool_errors.py $T-n3-t0 $L-glossary-n3-t0 $S-n3-t0
 step $PY scripts/build_report.py
 
 # 6. Everything in results/ (per-question records, traffic log, cascade table, report text) as one Artifact,
