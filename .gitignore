@@ -11,3 +11,4 @@ data/*.jsonl
 tasks/
 .env.bak
 presets.local.json
+artifacts/
