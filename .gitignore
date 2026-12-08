@@ -10,3 +10,4 @@ data/*.db
 data/*.jsonl
 tasks/
 .env.bak
+presets.local.json

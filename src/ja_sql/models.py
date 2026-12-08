@@ -46,6 +46,10 @@ def presets() -> dict[str, dict]:
         "local-qwen2.5-7b": {"model_name": "qwen2.5:7b", "base_url": OLLAMA, "api_key_env": "OLLAMA_API_KEY"},
         "local-qwen2.5-3b": {"model_name": "qwen2.5:3b", "base_url": OLLAMA, "api_key_env": "OLLAMA_API_KEY"},
     }
+    # Untracked extra presets for side experiments (e.g. another OpenAI-compatible provider), same fields.
+    local = Path(__file__).resolve().parents[2] / "presets.local.json"
+    if local.exists():
+        p |= json.loads(local.read_text(encoding="utf-8"))
     # A closed model, called directly. Set CLOSED_MODEL (for example an OpenAI model ID) and OPENAI_API_KEY.
     if os.environ.get("CLOSED_MODEL"):
         p["closed"] = {"model_name": os.environ["CLOSED_MODEL"], "base_url": "https://api.openai.com/v1",

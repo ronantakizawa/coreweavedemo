@@ -76,8 +76,13 @@ def _get_schema(path: str, table: str) -> str:
         con.close()
 
 
+@weave.op(name="execute_tool")
 def execute_tool(path: str, name: str, args_json: str) -> tuple[str, dict]:
-    """Run one tool call. Returns (text for the model, info for scoring)."""
+    """Run one tool call. Returns (text for the model, info for scoring).
+
+    A Weave op, so every tool call (its arguments, result and any SQL error) is a step in the trace,
+    next to the model calls Weave records from the OpenAI client.
+    """
     try:
         args = json.loads(args_json or "{}")
     except json.JSONDecodeError:
