@@ -94,6 +94,21 @@ python scripts/train_sft_local.py --lora-r 32
 python scripts/train_sft_local.py --lora-r 8 --no-grad-ckpt
 ```
 
+## Live console (for the demo)
+
+```bash
+streamlit run app/console.py                      # opens http://localhost:8501
+CONSOLE_MODEL=deepseek-v4.1-flash streamlit run app/console.py
+python tests/test_console.py                      # offline check with a fake model (no API calls)
+```
+
+Build a question from English menus (period type, year, plant, metric) or type one in Japanese. For each question the
+console shows the agent's tool calls, the final SQL and its result, how many of the 3 samples agreed, the 年度
+guardrail's verdict (the period the question means vs the range the SQL covers), whether it answered or handed the
+question to an analyst, ground truth for menu-built questions, cost and latency, and a link to the trace in Weave.
+👍/👎 writes feedback onto that trace. Each question is also a turn in a Weave conversation, so it shows in the Agents
+view. Choose one model or the cascade (student → large model → analyst) in the sidebar.
+
 ## Layout
 
 | Path | What it is |

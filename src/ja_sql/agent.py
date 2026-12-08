@@ -148,6 +148,7 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
     transcript: list = list(messages)
     last_sql, last_rows, answer = None, None, ""
     steps = tool_calls = tool_errors = in_tok = out_tok = truncated = recovered = 0
+    tool_log: list[dict] = []  # compact record of each tool call, for the console and the trace output
     t0 = time.monotonic()
     for steps in range(1, max_steps + 1):
         with _span(agent_spans, weave.start_llm, model=model, provider_name=provider_name) as llm:
@@ -192,13 +193,15 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
                 tool_errors += 1
             elif "sql" in info and nontrivial(info["rows"]):
                 last_sql, last_rows = info["sql"], info["rows"]
+            tool_log.append({"step": steps, "tool": name, "arguments": arguments[:600], "result": text[:400],
+                             "error": bool(info.get("error")), "recovered": call_id.startswith("recovered_")})
             tool_msg = {"role": "tool", "tool_call_id": call_id, "content": text}
             messages.append(tool_msg)
             transcript.append(tool_msg)
     result = {
         "answer": answer, "sql": last_sql, "rows": last_rows, "finished": bool(answer),
         "steps": steps, "tool_calls": tool_calls, "tool_errors": tool_errors, "truncated": truncated,
-        "recovered_tool_calls": recovered,
+        "recovered_tool_calls": recovered, "tool_log": tool_log,
         "input_tokens": in_tok, "output_tokens": out_tok, "latency_s": round(time.monotonic() - t0, 3),
     }
     return result, transcript
