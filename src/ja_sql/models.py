@@ -11,6 +11,10 @@ WANDB_INFERENCE = "https://api.inference.wandb.ai/v1"
 WANDB_TRAINING = "https://forge.coreweave.com/api/training/v1"  # serves ART/Serverless-trained LoRAs
 OLLAMA = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1")  # free local models (no Forge credits)
 os.environ.setdefault("OLLAMA_API_KEY", "ollama")  # Ollama ignores the key, but the OpenAI client needs one
+# Self-hosted vLLM (your own GPU): one server for the large model, one for the student and its LoRA adapter.
+VLLM_LARGE = os.environ.get("VLLM_LARGE_URL", "http://localhost:8001/v1")
+VLLM_SMALL = os.environ.get("VLLM_SMALL_URL", "http://localhost:8002/v1")
+os.environ.setdefault("VLLM_API_KEY", "vllm")
 PRICES_FILE = Path(__file__).resolve().parents[2] / "prices.json"
 
 
@@ -45,6 +49,11 @@ def presets() -> dict[str, dict]:
         # pipeline checks without credits and as an "own hardware" reference point.
         "local-qwen2.5-7b": {"model_name": "qwen2.5:7b", "base_url": OLLAMA, "api_key_env": "OLLAMA_API_KEY"},
         "local-qwen2.5-3b": {"model_name": "qwen2.5:3b", "base_url": OLLAMA, "api_key_env": "OLLAMA_API_KEY"},
+        # Self-hosted on your own GPU with vLLM (scripts/serve_vllm.sh): the same open large model as the W&B
+        # catalogue, and the 4B student before and after LoRA SFT (train_sft_local.py), served as an adapter.
+        "vllm-gpt-oss-120b": {"model_name": "openai/gpt-oss-120b", "base_url": VLLM_LARGE, "api_key_env": "VLLM_API_KEY"},
+        "vllm-qwen3-4b": {"model_name": "Qwen/Qwen3-4B-Instruct-2507", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
+        "vllm-qwen3-4b-sft": {"model_name": "qwen3-4b-sft", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
     }
     # Untracked extra presets for side experiments (e.g. another OpenAI-compatible provider), same fields.
     local = Path(__file__).resolve().parents[2] / "presets.local.json"
