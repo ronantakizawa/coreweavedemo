@@ -54,6 +54,8 @@ def presets() -> dict[str, dict]:
         "vllm-gpt-oss-120b": {"model_name": "openai/gpt-oss-120b", "base_url": VLLM_LARGE, "api_key_env": "VLLM_API_KEY"},
         "vllm-qwen3-4b": {"model_name": "Qwen/Qwen3-4B-Instruct-2507", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
         "vllm-qwen3-4b-sft": {"model_name": "qwen3-4b-sft", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
+        # The best rank-8 adapter, for the rank 8 vs 32 comparison on the factory test set.
+        "vllm-qwen3-4b-sft-r8": {"model_name": "qwen3-4b-sft-r8", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
     }
     # Untracked extra presets for side experiments (e.g. another OpenAI-compatible provider), same fields.
     local = Path(__file__).resolve().parents[2] / "presets.local.json"
