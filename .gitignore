@@ -1,0 +1,11 @@
+.venv/
+.env
+results/
+runs/
+.art/
+wandb/
+__pycache__/
+data/*.db
+data/*.jsonl
+tasks/
+.env.bak

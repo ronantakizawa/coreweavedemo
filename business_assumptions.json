@@ -1,0 +1,9 @@
+{
+  "_note": "Invented assumptions for the demo customer (a Japanese manufacturer with 5 plants). Replace with the customer's numbers; show the sensitivity on the slide.",
+  "questions_per_month": 1000,
+  "analyst_minutes_per_question": 30,
+  "analyst_yen_per_hour": 6000,
+  "cost_per_wrong_answer_yen": 50000,
+  "max_wrong_rate": 0.01,
+  "yen_per_usd": 155
+}

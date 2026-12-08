@@ -1,0 +1,10 @@
+# Core: data, agent, Weave evaluations, W&B Artifacts (Python 3.12; ART requires >=3.12)
+weave==0.54.1
+wandb>=0.22
+openai>=1.100
+python-dotenv>=1.0
+# W&B Report API (build_report.py; public preview)
+wandb-workspaces==0.4.14
+# Serverless SFT through OpenPipe ART (managed GPUs; no local GPU needed)
+openpipe-art==0.5.24
+# Local LoRA run with system metrics and MFU (needs a CUDA GPU): pip install -r requirements-local-gpu.txt
