@@ -47,7 +47,9 @@ def main() -> None:
         print(" | ".join("-" if x is None else (f"{x:.3f}" if isinstance(x, float) else str(x)) for x in r))
     if args.log:
         import wandb
-        run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="business-report", config=a)
+        sens = args.max_wrong is not None or args.volume is not None
+        run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="business-report",
+                         name=f"business-report{'-sensitivity' if sens else ''}", config=a)
         run.log({"business_comparison": wandb.Table(columns=cols, data=rows)})
         run.finish()
 

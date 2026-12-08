@@ -55,12 +55,16 @@ async def main() -> None:
     rows = read_jsonl(DATA / "logistics_train.jsonl")
     sem = asyncio.Semaphore(args.concurrency)
 
+    @weave.op(name="teacher_episode")
+    async def teacher_episode(question: str, db: str, attempt: int) -> tuple[dict, list]:
+        """One teacher attempt; a Weave op so its model and tool calls nest under one trace."""
+        return await run_episode(client, cfg["model_name"], question, db, glossary=True, temperature=0.7)
+
     async def one(r):
         async with sem:
-            for _ in range(args.samples):
+            for attempt in range(args.samples):
                 try:
-                    res, tr = await run_episode(client, cfg["model_name"], r["question"], r["db"],
-                                                glossary=True, temperature=0.7)
+                    res, tr = await teacher_episode(r["question"], r["db"], attempt)
                 except Exception:  # noqa: BLE001
                     continue
                 if execution_accuracy(res, r["gold_sql"], r["ordered"], r["db"], r["category"])["correct"]:

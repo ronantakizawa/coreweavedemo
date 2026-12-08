@@ -45,19 +45,25 @@ step $PY scripts/mine_failures.py
 
 # 5. The decision: business table (+ sensitivity), cascade replay, paired tests, then the W&B Report.
 step $PY scripts/business_report.py results/*_t0.jsonl --log
-step $PY scripts/business_report.py results/*_t0.jsonl --volume 500 --max-wrong 0.02
+step $PY scripts/business_report.py results/*_t0.jsonl --volume 500 --max-wrong 0.02 --log
 step $PY scripts/cascade_report.py --student results/$T-n3_t0.jsonl --large results/$L-glossary-n3_t0.jsonl --log
-step $PY scripts/compare.py results/$S-n3_t0.jsonl results/$T-n3_t0.jsonl
-step $PY scripts/compare.py results/$L-n3_t0.jsonl results/$L-glossary-n3_t0.jsonl
+step $PY scripts/compare.py results/$S-n3_t0.jsonl results/$T-n3_t0.jsonl --log
+step $PY scripts/compare.py results/$L-n3_t0.jsonl results/$L-glossary-n3_t0.jsonl --log
 step $PY scripts/build_report.py
 
 # 6. Everything in results/ (per-question records, traffic log, cascade table, report text) as one Artifact,
 #    so nothing depends on this machine's disk (PITFALLS #26).
 step $PY - <<'EOF'
-import sys
+import shutil, sys
+from pathlib import Path
 sys.path.insert(0, "scripts")
 import wandb
 from _common import ENTITY, PROJECT, RESULTS, git_rev
+logs = RESULTS / "logs"
+logs.mkdir(exist_ok=True)
+for f in ("pipeline.log", "vllm-large.log", "vllm-small.log"):  # this run's console output and the server logs
+    if (Path.home() / f).exists():
+        shutil.copy(Path.home() / f, logs / f)
 run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="results-upload", name="pipeline-results",
                  config={"git": git_rev(), "source": "scripts/pipeline_selfhosted.sh"})
 art = wandb.Artifact("pipeline-results", type="results", metadata={"files": sorted(p.name for p in RESULTS.iterdir())})
