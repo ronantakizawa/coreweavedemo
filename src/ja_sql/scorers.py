@@ -92,7 +92,8 @@ async def judge_likely_wrong(output: dict, question: str, judge_client=None, jud
     content = (f"{JUDGE_DEFINITION}\n\nQuestion: {question}\nSQL: {output.get('sql')}\n"
                f"Result (first rows): {str((output.get('rows') or [])[:5])}\nAnswer: {output.get('answer')}\n\n"
                "Reply with exactly one word: likely-wrong or ok.")
-    r = await judge_client.chat.completions.create(model=judge_model, temperature=0.0, max_completion_tokens=8,
+    # Room for a reasoning model's thinking (it counts toward the limit); the verdict is the last word.
+    r = await judge_client.chat.completions.create(model=judge_model, temperature=0.0, max_completion_tokens=1024,
                                                    messages=[{"role": "user", "content": content}])
     return {"flagged": "likely-wrong" in (r.choices[0].message.content or "").lower()}
 

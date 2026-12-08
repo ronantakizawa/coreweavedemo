@@ -153,7 +153,7 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
     for steps in range(1, max_steps + 1):
         with _span(agent_spans, weave.start_llm, model=model, provider_name=provider_name) as llm:
             resp = await client.chat.completions.create(model=model, messages=messages, tools=TOOLS,
-                                                        temperature=temperature, max_completion_tokens=2048)
+                                                        temperature=temperature, max_completion_tokens=4096)  # room for reasoning models
             choice = resp.choices[0]
             msg = choice.message
             if resp.usage:

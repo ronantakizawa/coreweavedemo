@@ -17,6 +17,14 @@ wait_healthy() {  # port, label
   echo "$2 did not become healthy in 20 min" >&2; return 1
 }
 
+# Make sure both models are fully downloaded first (resumes a partial download; retries on throttling).
+for model in openai/gpt-oss-120b Qwen/Qwen3-4B-Instruct-2507; do
+  for attempt in 1 2 3; do
+    "$(dirname "$VLLM")/python" -c "from huggingface_hub import snapshot_download as s; s('$model')" && break
+    echo "download of $model failed (attempt $attempt), retrying in 60 s" >&2; sleep 60
+  done
+done
+
 nohup "$VLLM" serve openai/gpt-oss-120b --port 8001 --gpu-memory-utilization 0.60 --max-model-len 32768 \
   --enable-auto-tool-choice --tool-call-parser openai > ~/vllm-large.log 2>&1 &
 wait_healthy 8001 "large (gpt-oss-120b)"
