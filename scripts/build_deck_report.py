@@ -1,25 +1,26 @@
-"""The W&B Report: the presentation deck as a report, slides 1 to 35 (cover to "Thank you!"), in the deck's order.
+"""The W&B Report, the one the demo is presented from: the deck's story from the agenda to "Thank you!", in order.
 
-One section per slide, under the slide's title. Text and tables are written out. Charts and diagrams are the deck's own
-figures: each slide cropped to its content (no title, no footnote) and logged as an image to the W&B run deck-figures.
-Where the deck shows W&B itself (the artifact lineage, the training runs, the serving benchmark) the report has the live
-W&B panels instead of the screenshot.
+One section per slide, under the slide's title. Text is written out as short bullets. Every diagram and chart is
+drawn by W&B itself: report_figures.py turns the logged results into shapes, this script logs them as tables to the
+W&B run report-figures, and each panel draws one table with a custom-chart preset (a Vega-Lite spec). The artifact
+lineage stays a live W&B block, and the training and serving sections link to their live W&B workspace views.
 
-The deck's numbers are fixed in its text and figures, so check() first recomputes the headline ones from the logged
-results (results/, results/lenient/, results/serving_*.json) and refuses to publish if any differ. The full analysis,
-with every number rebuilt from the results, is results/report.md (build_report.py, make report).
+The text's numbers are written in, so check() first recomputes them from the logged results (results/,
+results/lenient/, results/serving_*.json) and refuses to publish if any differ; the charts are computed from the
+same results. The full analysis, with every number rebuilt from the results, is results/report.md (make report).
 
 Usage:
-  python scripts/build_deck_report.py --dry-run                   # check the numbers, build the blocks; no W&B calls
-  python scripts/build_deck_report.py --figures path/to/deck.pdf  # crop and log the figures (needs pdftoppm), publish
-  python scripts/build_deck_report.py                             # publish with the latest deck-figures run
+  python scripts/build_deck_report.py --dry-run            # check the numbers, build the blocks; no W&B calls
+  python scripts/build_deck_report.py --dry-run --dump F   # also write every figure's shapes to F for a preview
+  python scripts/build_deck_report.py                      # fetch the training runs, log the figures, publish
+Preview a dump: report_figures.py --render F --out DIR (needs vl-convert-python; see report_figures.preview).
 Publishing updates the project's report in place (same report ID).
 """
 import argparse
+import hashlib
+import json
 import math
-import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 from _common import ENTITY, PROJECT, RESULTS, ROOT, read_jsonl, require_entity
@@ -29,21 +30,17 @@ TITLE = "A Japanese analytics assistant that answers safely and runs cheaply"
 OLD_TITLES = ("Japanese analytics assistant: benchmark experiments report",)
 DESCRIPTION = "W&B Demo Project · Ronan Takizawa"
 WIDTH = "fixed"
+FORGE = "https://forge.coreweave.com"
+VIEWS = {"training": f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf",
+         "serving": f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql?nw=z01j01ooj3j"}
 S31, BIG, BASE = "vllm-qwen3-4b-sft-v3-1-glossary-n3", "vllm-gpt-oss-120b-glossary-n3", "vllm-qwen3-4b-glossary-n3"
-# Crop boxes in PDF points (the deck's pages are 960 x 540 pt): each slide's content without its title and footnote.
-FIGURES = {8: (30, 84, 928, 492), 9: (30, 84, 928, 491), 12: (30, 100, 928, 452), 17: (30, 92, 928, 424),
-           18: (30, 92, 928, 410), 19: (30, 90, 928, 440), 20: (30, 92, 928, 424), 21: (30, 92, 930, 424),
-           22: (30, 92, 930, 420), 24: (30, 92, 930, 488), 26: (30, 92, 930, 420), 27: (30, 96, 930, 420),
-           29: (30, 92, 930, 486)}
-# Panel height for a full-width figure: report panel grids use 32 px rows with 16 px gaps; the figure fills an assumed
-# ~1,100 px wide panel, plus ~100 px for the panel's title bar and step slider.
-PANEL_PX, CHROME_PX, ROW_PX = 1100, 100, 48
+# Panel height for a figure: report panel grids use 32 px rows with 16 px gaps; a figure is drawn to fill an assumed
+# ~1,000 px wide panel, plus ~44 px for the panel's title bar.
+PANEL_PX, CHROME_PX, ROW_PX = 1000, 44, 48
 
 
 def check() -> None:
-    """The deck's headline numbers, recomputed from the logged results; exits if any differ from the deck."""
-    import json
-
+    """The numbers written into the text, recomputed from the logged results; exits if any differ."""
     from ja_sql.business import load_assumptions, summarize
     from ja_sql.stats import mcnemar_exact
 
@@ -55,9 +52,10 @@ def check() -> None:
 
     a = load_assumptions(ROOT / "business_assumptions.json")
     safe = lambda name: 100 * summarize(rows(name), a, guard="mismatch")["chosen"]["automation_rate"]  # noqa: E731
-    pct = 0.05  # the deck shows one decimal
+    pct = 0.05  # the text shows one decimal
     checks = [("factory accuracy, v3.1 runs", [97.4, 96.6, 97.4], [acc(rows(f"{S31}_t{t}")) for t in range(3)], pct),
               ("factory accuracy, gpt-oss runs", [94.9, 93.2, 94.9], [acc(rows(f"{BIG}_t{t}")) for t in range(3)], pct),
+              ("factory accuracy, base 4B mean", [32.2], [sum(acc(rows(f"{BASE}_t{t}")) for t in range(3)) / 3], pct),
               ("safe automation, v3.1 runs", [0.0, 94.0, 92.3], [safe(f"{S31}_t{t}") for t in range(3)], pct),
               ("safe automation, gpt-oss runs", [89.7, 90.6, 88.9], [safe(f"{BIG}_t{t}") for t in range(3)], pct)]
     for split, want in (("manufacturing_ja", [26.2, 49.6, 50.4]), ("spider_dev_ja", [17.4, 71.0, 68.8]),
@@ -72,49 +70,58 @@ def check() -> None:
         small += [s[i] for i in sorted(b)]
     m = mcnemar_exact(big, small)
     checks.append(("factory, runs pooled: only v3.1 right, only gpt-oss right", [20, 10], [m["only_b"], m["only_a"]], 0))
-    serving = [json.loads((RESULTS / f"serving_{p}.json").read_text())["summary"]
-               for p in ("vllm-gpt-oss-120b", "vllm-qwen3-4b-sft")]
-    for key, want, tol in (("capacity_total_tokens_per_s", [13752, 84416], 0.5), ("capacity_e2e_p95_s", [6.4, 1.9], 0.05),
-                           ("selfhosted_usd_per_m_tokens_at_capacity", [0.109, 0.018], 0.0005),
-                           ("serverless_usd_per_m_tokens_same_mix", [0.054, 0.148], 0.0005)):
-        checks.append((f"serving {key}: gpt-oss, 4B", want, [s[key] for s in serving], tol))
-    bad = [(label, want, [round(g, 3) for g in got]) for label, want, got, tol in checks
+    sb, s31 = (json.loads((RESULTS / f"serving_{p}.json").read_text())
+               for p in ("vllm-gpt-oss-120b", "vllm-qwen3-4b-sft-v3-1"))
+    for key, want, tol in (("capacity_total_tokens_per_s", [13752, 104904], 0.5),
+                           ("capacity_e2e_p95_s", [6.4, 3.3], 0.05),
+                           ("selfhosted_usd_per_m_tokens_at_capacity", [0.109, 0.014], 0.0005),
+                           ("serverless_usd_per_m_tokens_same_mix", [0.054, 0.151], 0.0005),
+                           ("usd_per_question", [0.00075, 0.0021], 0.00005)):
+        checks.append((f"serving {key}: gpt-oss, v3.1", want, [sb["summary"][key], s31["summary"][key]], tol))
+    p95_64 = next(r["e2e_p95_s"] for r in s31["levels"] if r["concurrency"] == 64)
+    ratio = s31["summary"]["capacity_total_tokens_per_s"] / sb["summary"]["capacity_total_tokens_per_s"]
+    checks.append(("v3.1 p95 at 64 concurrent; throughput ratio", [1.8, 7.6], [p95_64, ratio], 0.05))
+    bad = [(label, want, [round(g, 4) for g in got]) for label, want, got, tol in checks
            if any(abs(g - w) > tol + 1e-9 for g, w in zip(got, want))]
     if bad:
-        raise SystemExit("the deck's numbers differ from the results:\n" + "\n".join(f"  {b}" for b in bad))
-    print(f"check: the deck's numbers match the logged results ({len(checks)} groups)")
+        raise SystemExit("the report's numbers differ from the results:\n" + "\n".join(f"  {b}" for b in bad))
+    print(f"check: the report's numbers match the logged results ({len(checks)} groups)")
 
 
-def render_figures(pdf: Path, out: Path, dpi: int = 200) -> list[Path]:
-    s = dpi / 72
-    for n, (x0, y0, x1, y1) in FIGURES.items():
-        subprocess.run(["pdftoppm", "-png", "-singlefile", "-r", str(dpi), "-f", str(n), "-l", str(n),
-                        "-x", str(round(x0 * s)), "-y", str(round(y0 * s)), "-W", str(round((x1 - x0) * s)),
-                        "-H", str(round((y1 - y0) * s)), str(pdf), str(out / f"fig_{n:02d}")], check=True)
-    return sorted(out.glob("fig_*.png"))
+def preset_name() -> str:
+    """The custom-chart preset's name, versioned by the spec, so a changed spec gets a new preset."""
+    from report_figures import spec
+    return "report-figure-" + hashlib.sha256(json.dumps(spec(), sort_keys=True).encode()).hexdigest()[:8]
 
 
-def log_figures(files: list[Path]) -> str:
+def ensure_preset(api) -> str:
+    from report_figures import spec
+    name = preset_name()
+    try:
+        return api.create_custom_chart(entity=ENTITY, name=name, display_name=f"Report figure ({name[-8:]})",
+                                       spec_type="vega2", access="public", spec=json.dumps(spec()))
+    except Exception as e:  # noqa: BLE001 - the same spec was saved before: reuse it
+        if "exist" not in str(e).lower() and "already" not in str(e).lower():
+            raise
+        return f"{ENTITY}/{name}"
+
+
+def log_figures(figs: dict, resume: str | None = None) -> str:
+    """Log each figure as a table in the run's summary, where the report's charts read it (summaryTable): logging
+    a table to the history doesn't put it in the summary. With resume, update that run instead of starting one."""
     import wandb
-    run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="report-media", name="deck-figures",
-                     config={"source": "the presentation deck (PDF)", "crop_boxes_pt": FIGURES})
-    run.log({f.stem: wandb.Image(str(f)) for f in files})
+    from report_figures import COLUMNS
+    run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="report-figures", name="report-figures",
+                     id=resume, resume="must" if resume else None,
+                     config={"figures": sorted(figs), "drawn_by": "scripts/report_figures.py", "preset": preset_name()})
+    run.summary.update({k: wandb.Table(columns=COLUMNS, data=f.table()) for k, f in figs.items()})
     run.finish()
     return run.id
 
 
-def figures_run() -> str:
-    import wandb
-    runs = wandb.Api(timeout=60).runs(f"{ENTITY}/{PROJECT}", filters={"display_name": "deck-figures"},
-                                      order="-created_at")
-    ids = [r.id for r in runs if r.state == "finished"]
-    if not ids:
-        raise SystemExit("no deck-figures run yet: run with --figures path/to/deck.pdf")
-    return ids[0]
-
-
-def blocks(fig_run: str) -> list:
+def blocks(fig_run: str, preset: str) -> list:
     import wandb_workspaces.reports.v2 as wr
+    from report_figures import COLUMNS, SIZES
     E, P = ENTITY, PROJECT
     h1, h2, p, callout = wr.H1, wr.H2, wr.P, wr.CalloutBlock
 
@@ -124,40 +131,23 @@ def blocks(fig_run: str) -> list:
     def note(text: str):  # the slide's footnote
         return md(f"*{text}*")
 
-    def grid(name: str, query: str, panels: list, groupby: list[str] | None = None, filters: str = "",
-             hide: bool = False):
-        return wr.PanelGrid(runsets=[wr.Runset(E, P, name, query=query, groupby=groupby or [], filters=filters)],
-                            panels=panels, hide_run_sets=hide)
+    def chart(key: str):
+        w, h = SIZES[key]
+        rows = math.ceil((PANEL_PX * h / w + CHROME_PX + 16) / ROW_PX)
+        panel = wr.CustomChart(query={"summaryTable": {"tableKey": key}}, chart_name=preset,
+                               chart_fields={c: c for c in COLUMNS}, chart_strings={},
+                               layout=wr.Layout(x=0, y=0, w=24, h=rows))
+        return wr.PanelGrid(runsets=[wr.Runset(E, P, "Report figures", query="",
+                                               filters=f"Metric('ID') == '{fig_run}'")],
+                            panels=[panel], hide_run_sets=True)
 
-    def figure(n: int):
-        x0, y0, x1, y1 = FIGURES[n]
-        h = math.ceil((PANEL_PX * (y1 - y0) / (x1 - x0) + CHROME_PX + 16) / ROW_PX)
-        return grid("Deck figures", "", [wr.MediaBrowser(title=f"Slide {n}", media_keys=[f"fig_{n:02d}"], num_columns=1,
-                                                         layout=wr.Layout(x=0, y=0, w=24, h=h))],
-                    filters=f"Metric('ID') == '{fig_run}'", hide=True)
+    def live(label: str, url: str):
+        return p(["Live in W&B: ", wr.Link(label, url), "."])
 
     def part(title: str, subtitle: str = "") -> list:  # the deck's dark section slides
         return [wr.HorizontalRule(), h1(title)] + ([p(subtitle)] if subtitle else [])
 
     return [
-        # 1 · cover
-        md("""> 「2025年度上期の仙台工場の不良数の合計は？」
-
-**fine-tuned Qwen3-4B (v3.1) + glossary** (3 of 3 samples agree)
-
-```sql
-SELECT SUM("不良数")
-FROM "生産実績" AS "T1"
-JOIN "工場" AS "T2" ON "T1"."工場ID" = "T2"."工場ID"
-WHERE "T2"."工場名" = '仙台工場'
-  AND "T1"."生産日" BETWEEN '2025-04-01' AND '2025-09-30'
-```
-
-**年度 guardrail: ok (Apr–Sep)**
-
-| 工場名 | 不良数 |
-|---|---|
-| 仙台工場 | 842 |"""),
         # 2
         h2("Agenda"),
         md("""1. **Project overview:** the business problem, why this project, what changed from the plan
@@ -170,12 +160,12 @@ WHERE "T2"."工場名" = '仙台工場'
         *part("Project overview"),
         # 3
         h2("A Japanese analytics assistant, built with W&B"),
-        md("""- **Build:** a tool-calling agent that answers Japanese questions by running SQL on SQLite; synthetic factory DB (evaluation only) and logistics DB (training only)
+        md("""- **Build:** a tool-calling agent that answers Japanese questions by running SQL on SQLite; a synthetic factory database (evaluation only) and a logistics database (training only)
 - **Evaluate:** Weave evaluations of 117 held-out questions, 3 runs each, scored by executing the SQL; measured as safe automation and monthly saving
 - **Guard:** escalate when the 3 samples disagree, or when they agree on the wrong 年度 period (the 年度 guardrail)
 - **Train:** LoRA on Qwen3-4B on one H200; MFU and GPU metrics in W&B Models, data and adapters as Artifacts
-- **Result:** the fine-tuned 4B (v3.1, 1/30 of the size) answers 97.2% of the factory questions right, against 94.3% for gpt-oss-120b, and serves 6× more tokens per GPU
-- **Harness:** glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 89.7% answered automatically and correctly, with 0 wrong
+- **Result:** the fine-tuned 4B (v3.1, 1/30 of the size) answers 97.2% of the factory questions right, against 94.3% for gpt-oss-120b, and serves 7.6× more tokens per GPU
+- **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 89.7% answered automatically and correctly, with 0 wrong
 - **Real data:** the fine-tuned 4B (v3.1), trained on Spider and BIRD in Japanese, ties gpt-oss-120b on unseen manufacturing databases (49.6% vs 50.4%)"""),
         # 4
         h2("Why this project: trust, time and cost"),
@@ -183,27 +173,17 @@ WHERE "T2"."工場名" = '仙台工場'
 - **Risk:** a wrong number in a management report: assumed ¥50,000 each; at most 1% of questions
 - **Why generic models fail:** 年度 = April to March, 上期/下期 halves, quarters, 令和 years, Japanese table names
 - **Execution gives the answer key:** text-to-SQL can be scored exactly by running the query, so the evaluation is trustworthy
-
-**Same question, misread period, wrong number**
-
-| Reading | Period | Defects |
-|---|---|---|
-| **Right (上期 = Apr–Sep)** | **2025-04 → 09** | **842** |
-| Calendar misread (Jan–Jun) | 2025-01 → 06 | 907 |
-
-The gap is 65 (8%). Both queries run without error and look plausible."""),
+- **Same question, misread period, wrong number:** 「2025年度上期」 read right (April to September) gives **842** defects; read as January to June, 907. The gap is 65 (8%), and both queries run without error and look plausible."""),
         callout("Off the shelf, gpt-oss-120b gets 43% of 年度 and 64% of 四半期 questions right."),
         # 5
         h2("What changed from the plan, and why"),
-        md("""| | Plan | What we ran (why) |
-|---|---|---|
-| **Inference** | W&B Inference (serverless) | **vLLM on one H200** (no credits: 402) |
-| **Training** | Serverless SFT | **LoRA on an H200** (GPU metrics and MFU) |
-| **Large model** | DeepSeek-V4.1-Flash | **gpt-oss-120b** (fits one H200) |
-| **Fine-tuned model** | Qwen3.6-35B-A3B | **Qwen3-4B + LoRA** (shares the GPU) |
-| **Training data** | sft-gold (synthetic) | **15,933 examples:** real public data + targeted (v3.1) |
-| **Safety** | 3-sample confidence | **+ 6-line glossary + 年度 guardrail** |
-| **Closed model** | in the comparison | **skipped** (no API credits) |"""),
+        md("""- **Inference:** planned W&B Inference (serverless); ran **vLLM on one H200** (no credits: 402)
+- **Training:** planned Serverless SFT; ran **LoRA on an H200** (GPU metrics and MFU)
+- **Large model:** planned DeepSeek-V4.1-Flash; ran **gpt-oss-120b** (fits one H200)
+- **Fine-tuned model:** planned Qwen3.6-35B-A3B; ran **Qwen3-4B + LoRA** (shares the GPU)
+- **Training data:** planned sft-gold (synthetic); used **15,933 examples:** real public data + targeted (v3.1)
+- **Safety:** planned 3-sample confidence; added **a 6-line glossary and the 年度 guardrail**
+- **Closed model:** planned for the comparison; **skipped** (no API credits)"""),
         # 6
         h2("The four parts"),
         md("""1. **Part 1:** The agent and the fine-tuned model
@@ -215,60 +195,39 @@ The gap is 65 (8%). Both queries run without error and look plausible."""),
         *part("Part 1: The agent and the fine-tuned model", "Weave traces the agent; W&B Models tracks the fine-tune"),
         # 8
         h2("Inference architecture: the agent, its harness and vLLM"),
-        figure(8),
+        chart("fig_inference"),
         note("scripts/demo_up.sh (vLLM flags), scripts/demo.sh (tunnel), src/ja_sql/agent.py, src/ja_sql/sqlcheck.py, "
              "src/ja_sql/calendar_guard.py. gpt-oss-120b sizes from OpenAI's model card."),
         # 9
         h2("Training architecture: a LoRA fine-tune on one H200"),
-        figure(9),
+        chart("fig_training"),
         note("scripts/pipeline_v31.sh, scripts/train_sft_local.py, scripts/watch_vm.sh, scripts/export_gpu_telemetry.py, "
              "requirements-local-gpu.txt."),
         # 10
         h2("Confidence = agreement of 3 samples"),
-        md("""**Answer only when all 3 samples agree**
+        p("Each question is answered 3 times. The answer goes out only when all 3 samples agree; otherwise an analyst "
+          "gets it."),
+        chart("fig_agreement"),
+        md("""**The threshold:** the most automation with wrong answers at most 1%. Every measure is a share of all questions:
 
-| Samples | Results | Decision |
-|---|---|---|
-| all 3 agree | 842 · 842 · 842 | **answer** |
-| they disagree | 842 · 907 · 842 | **「担当者に確認します」** |
+- **Safe automation:** answered automatically and correct
+- **Wrong-answer rate:** answered automatically but wrong
+- **Escalation rate:** handed to an analyst
+- **Cost per question:** the AI cost of the 3 samples
+- **Monthly saving:** today − (escalated + wrong + AI)
 
-Threshold: the most automation with wrong answers at most 1%.
-
-| Measure (share of all questions) | Meaning |
-|---|---|
-| Safe automation | answered automatically and correct |
-| Wrong-answer rate | answered automatically but wrong |
-| Escalation rate | handed to an analyst |
-| Cost per question | AI cost of the 3 samples |
-| Monthly saving | today − (escalated + wrong + AI) |
-
-- **Evaluation:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge)
-- **Fair comparison:** same questions, tools, step limit, concurrency and scorer; API errors counted separately; differences checked with McNemar's test
-- **LLM judge (likely-wrong tag):** precision 0.88, recall 0.93 against execution accuracy (mean of 3 runs)"""),
+**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge). Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with McNemar's test. The LLM judge's likely-wrong tag: precision 0.88, recall 0.93 against execution accuracy (mean of 3 runs)."""),
         # 11
         h2("年度 guardrail: agreeing on the wrong period escalates"),
-        md("""**The failure confidence can't stop:** read 「2025年度」 as Jan–Dec and all 3 samples agree on the same wrong range.
-
-```sql
-WHERE f."生産日" BETWEEN '2025-01-01' AND '2025-12-31'
-```
-
-**confidence 1.0 (3/3 agree) → would go out.** Guardrail: expected 2025-04-01 to 2026-03-31 → mismatch → escalate.
-
-| Question says | Expected range |
-|---|---|
-| 2025年度 | 2025-04-01 → 2026-03-31 |
-| 2025年度上期 / 下期 | 04-01 → 09-30 / 10-01 → 03-31 |
-| 2025年度第4四半期 | 2026-01-01 → 2026-03-31 |
-| 令和7年6月 | 2025-06-01 → 2025-06-30 |
-| 2025年 (no 年度) | 2025-01-01 → 2025-12-31 |
-
-- **Three verdicts:** ok: matches → no change; mismatch: clearly different → escalate; unverifiable: no readable dates → counted
-- **A Weave guardrail:** the draft runs as an op; call.apply_scorer scores it; the verdict is on every trace; a rule: zero cost per call
-- **Checked on the gold SQL:** 0 false alarms on all 390 gold queries; calendar misreads, strftime('%Y') and wrong quarters all mismatch"""),
+        p("The failure confidence can't stop: when all 3 samples read 「2025年度」 as January to December, they agree "
+          "on the same wrong range. The guardrail compares the SQL's dates with the period the question names."),
+        chart("fig_guardrail"),
+        md("""- **Three verdicts:** *ok* (the dates match: no change), *mismatch* (clearly different: escalate), *unverifiable* (no readable dates: counted)
+- **A Weave guardrail:** the draft runs as an op and call.apply_scorer scores it, so the verdict is on every trace; it's a rule, so it costs nothing per call
+- **Checked on the gold SQL:** 0 false alarms on all 390 gold queries; calendar misreads, strftime('%Y') and wrong quarters all come out as mismatches"""),
         # 12
         h2("What the v3.1 training run records"),
-        figure(12),
+        chart("fig_records"),
         note("Settings from scripts/pipeline_v31.sh (train_sft_local.py arguments). Mix counts from "
              "results/mix_v3_stats.json."),
         # 13
@@ -281,64 +240,69 @@ WHERE f."生産日" BETWEEN '2025-01-01' AND '2025-12-31'
         # 14
         h2("How v3.1's training data was built"),
         md("""1. **Sources:** Spider in MultiSpider's human Japanese; BIRD in English; our fiscal-calendar examples
-2. **Translate BIRD:** bake-off on Spider dev against human Japanese; value preservation decides
+2. **Translate BIRD:** a bake-off on Spider dev against human Japanese; value preservation decides (below)
 3. **Build the mix:** 15,723 tool-calling conversations, every gold query executed; two manufacturing databases held out for testing; Artifact sft-mix-v3
 4. **Add targeted examples:** 42 logistics questions where the measure named (不良数 defects, not 停止分 downtime) decides the table, every phrasing for every measure; × 5 → sft-mix-v3.1
-5. **Train and test:** LoRA rank 8, 1 epoch on one H200, then databases never seen in training. The whole job: ~1 GPU-hour, ~$6
-
-| Translator (WMT26 en→ja) | COMET | chrF | Values kept |
-|---|---|---|---|
-| **Qingqiu-MT-9B (chosen)** | **0.898** | **36.6** | **94.7%** |
-| gpt-oss-120b | 0.904 | 39.8 | 87.7% |
-| Lumen | 0.901 | 36.1 | 33.0% |"""),
+5. **Train and test:** LoRA rank 8, 1 epoch on one H200, then databases never seen in training. The whole job: ~1 GPU-hour, ~$6"""),
+        chart("fig_bakeoff"),
         callout("Why value preservation decides: quality was close (COMET and chrF are translation-quality scores). Lumen "
                 "translated database values ('France' → フランス), which breaks the gold SQL: the translated question no "
                 "longer matches the rows. All 10,962 BIRD questions translated in ~25 min on the H200; 97.1% pass every "
                 "check. Published as ronantakizawa/BIRD-SQL-Japanese on Hugging Face (CC BY-SA 4.0)."),
-        note("Bake-off scores from SUMMARY.md §7 (W&B run translation-bakeoff). Counts from results/mix_v3_stats.json and "
-             "data/sft_measure_v31.jsonl; job time and cost from SUMMARY.md §3."),
+        note("Bake-off scores from results/translate/bakeoff.json (W&B run translation-bakeoff, WMT26 en→ja method). "
+             "Counts from results/mix_v3_stats.json and data/sft_measure_v31.jsonl."),
         # 15
         h2("In W&B: the training runs compared"),
-        grid("Training", "local-", [
-            wr.LinePlot(title="Training loss", x="train/global_step", y=["train/loss"]),
-            wr.BarPlot(title="Best validation loss (held-out logistics questions)", metrics=["eval/best_loss"]),
-            wr.BarPlot(title="Training throughput (tokens/s per GPU)", metrics=["perf/tokens_per_s_per_gpu"]),
-            wr.BarPlot(title="MFU (median)", metrics=["perf/mfu_median"]),
-        ], groupby=["config.data", "config.lora_r", "config.no_grad_ckpt"],
-            filters="Tags() not in ['sandbox-superseded', 'smoke'] and State == 'finished'"),
-        note("W&B panels (live): loss, best validation loss, tokens/s and MFU per run. sft-mix-v3.1 is the v3.1 run; the "
-             "others are earlier runs, kept for the comparison: lower validation loss did not mean higher accuracy."),
+        chart("fig_training_runs"),
+        note("From the W&B training runs: best validation loss (held-out logistics questions), median tokens/s per GPU "
+             "and median MFU, averaged over the seeds where a setting has several. v3.1 is highlighted; the others are "
+             "earlier runs, kept for the comparison: lower validation loss did not mean higher accuracy."),
+        live("the training runs (loss, efficiency, GPU system metrics)", VIEWS["training"]),
 
         # 16
         *part("Part 2: Evaluations and results", "The fine-tuned 4B against gpt-oss-120b, on the same questions"),
         # 17
         h2("Benchmark: which configuration to deploy"),
-        figure(17),
-        note("117 questions × 3 runs (gpt-oss without glossary: 1 run). Thresholds are chosen on the same questions, so "
-             "automation is slightly optimistic."),
+        chart("fig_benchmark"),
+        callout("Deploy now: gpt-oss-120b + glossary + guardrail: 89.7% answered automatically and correctly (88.9%–90.6% "
+                "over 3 runs), 0 wrong, 10.3% to an analyst; $0.00075 a question, ¥2.69M a month saved (at W&B Inference "
+                "prices). The untrained 4B can't automate anything at the 1% limit. The fine-tuned 4B is the most accurate "
+                "(97.2%); its mean automation is lower because one run of 3 automates nothing (two sections on)."),
+        note("Share of all questions, mean of runs, guardrail on. 117 questions × 3 runs (gpt-oss without glossary: 1 run). "
+             "Thresholds are chosen on the same questions, so automation is slightly optimistic."),
         # 18
         h2("A fine-tuned 4B matches gpt-oss-120b at 1/30 of the size"),
-        figure(18),
+        chart("fig_factory_runs"),
+        md("""- **Ahead in every run, not yet significant:** 97.2% vs 94.3%. Over the 3 runs, the 4B alone was right on 20 questions and gpt-oss alone on 10: McNemar p = 0.099. 117 questions are too few to call it; 3× more would settle it.
+- **On databases it never saw:** a tie on manufacturing and Spider dev (p = 0.82, 0.18); gpt-oss is ahead on BIRD dev (−5.6 points for the 4B)
+- **At a fraction of the size:** 4B vs 117B parameters; 25% vs 60% of the H200's memory; 7.6× the tokens per second on the same GPU (Part 3)
+- **What made it work:** the harness (the glossary in every training example, the vote, the guardrail) and real public data: the same 4B untrained scores 32.2%"""),
         note("Paired McNemar test on the same questions, runs pooled (src/ja_sql/stats.py). Unseen databases: lenient "
              "scoring, one run each."),
         # 19
         h2("Unseen real databases: the 4B ties gpt-oss-120b on two of three"),
-        figure(19),
+        chart("fig_unseen"),
+        md("""- **v3.1 vs gpt-oss-120b (paired, lenient):** manufacturing −0.7 points (p = 0.82): a tie · Spider dev +2.2 points (p = 0.18): a tie · BIRD dev −5.6 points (p = 8e-5): gpt-oss ahead
+- **Why lenient scoring:** strict scoring counts extra columns as wrong. v3.1 learned the benchmarks' answer format; gpt-oss didn't. Strict, gpt-oss scores 32.0% on manufacturing; lenient (the gold rows appear in its answer), 50.4%."""),
+        callout("Fine-tuning roughly doubles the same 4B here (26.2% → 49.6% on manufacturing)."),
         note("One run per model per database (t0). Paired test = McNemar on the same questions (src/ja_sql/stats.py). "
              "Lenient = the answer's columns, in some order, reproduce the gold rows exactly (scripts/rescore_lenient.py). "
              "BIRD is machine-translated."),
         # 20
         h2("Safe automation: the fine-tuned 4B wins 2 runs of 3 and fails 1"),
-        figure(20),
+        chart("fig_safe_runs"),
+        md("""- **Why run 1 automates nothing:** for 「YYYY年の不良数」 the 4B sometimes sums downtime minutes (停止分) instead of defects, with all 3 samples agreeing. Its confidence is 1.0 and the date guardrail can't see a wrong column, so the only way to stay within the 1% limit in that run is to send every question to an analyst.
+- **How the training data already fights it:** 42 targeted examples where the measure named decides the table. On 27 new phrasings: 85.2% (mean of 3 runs).
+- **Next:** a measure check in the harness (the column summed must match the measure the question names), like the 年度 guardrail for dates."""),
         note("117 factory questions × 3 runs; the threshold is chosen per run on the same questions. Probe: "
              "data/factory_probe.jsonl."),
         # 21
         h2("The glossary is the biggest lever"),
-        figure(21),
+        chart("fig_glossary"),
         note("Glossary: 6 lines in the system prompt (年度, halves, quarters, 令和, calendar year, rates)."),
         # 22
         h2("What the guardrail did"),
-        figure(22),
+        chart("fig_guard_effect"),
         note("Totals over these configurations' factory runs that meet the 1% limit. Without the glossary gpt-oss misreads "
              "年度, and the guardrail is what makes it safe (0.0% → 53.0%). With the glossary, gpt-oss and v3.1 read the "
              "periods right, so the guardrail had nothing to block: it stays on as the safety net."),
@@ -346,44 +310,57 @@ WHERE f."生産日" BETWEEN '2025-01-01' AND '2025-12-31'
         # 23
         *part("Part 3: Business, cost and technical benefits"),
         # 24
-        h2("Technical benefits: the 4B serves 6× more per GPU"),
-        figure(24),
-        note("scripts/bench_serving.py on one H200, each model alone, agent-shaped requests, highest load with p95 ≤ 8 s "
-             "per call (the 4B's is a lower bound: it was still within 8 s at the top load tested). Measured with an "
-             "earlier adapter of the same 4B; GPU $5.40/h."),
+        h2("Technical benefits: the 4B serves 7.6× more per GPU"),
+        chart("fig_serving"),
+        callout("7.6× the throughput and 7.6× cheaper per token on the same GPU, with lower latency: p95 3.3 s vs 6.4 s at "
+                "each model's capacity, and 1.8 s vs 6.4 s at the same load of 64 requests. The 4B also fits a quarter of "
+                "the H200, so it can share a GPU, run on a smaller one, or run inside a customer's own network; the adapter "
+                "is a small LoRA file on an open model."),
+        note("scripts/bench_serving.py on one H200, each model alone, agent-shaped requests; capacity = the highest "
+             "throughput with p95 ≤ 8 s per call. The 4B with the v3.1 adapter, loads up to 1,024 concurrent requests; "
+             "GPU $5.40/h."),
         # 25
         h2("In W&B: the serving benchmark"),
-        grid("Serving", "serving-bench-", [
-            wr.BarPlot(title="Throughput at capacity (tokens/s)", metrics=["capacity_total_tokens_per_s"]),
-            wr.WeavePanelSummaryTable(table_name="levels"),
-        ]),
-        note("W&B panels (live): throughput at capacity per model, one benchmark run each, with every load level in "
-             "runs.summary[\"levels\"]."),
+        chart("fig_levels"),
+        note("One benchmark run per model, logged to W&B (serving-bench-<preset>), with every load level in "
+             "runs.summary[\"levels\"]. gpt-oss-120b was tested up to 128 concurrent requests, past its 8 s limit."),
+        live("the serving benchmark runs", VIEWS["serving"]),
         # 26
         h2("Serving cost: own GPU or per token"),
-        figure(26),
-        note("vLLM 0.34, agent-shaped requests, best throughput with p95 ≤ 8 s per call. GPU $5.40/hour (Nebius H200 "
-             "on-demand). The 4B's per-token price uses Qwen3.6-35B-A3B's rate as a stand-in."),
+        chart("fig_cost"),
+        md("""- **Per token (W&B Inference):** gpt-oss-120b + harness: $0.00075 a question, $0.75 a month for this customer's 1,000 questions: **the cheapest today**
+- **Data must stay in-house:** both models fit one H200; the 4B uses a quarter of it
+- **A dedicated GPU for the 4B:** $3,942 a month; it beats per-token gpt-oss above ~5.2M questions a month
+
+gpt-oss-120b serves 13,752 tokens/s on one H200 (p95 within 6.4 s), yet costs 2× the per-token price, so one GPU never pays. **A dedicated H200 is $3,942 a month; 1,000 questions cost under $1 per token.**"""),
+        note("vLLM 0.34, agent-shaped requests, best throughput with p95 ≤ 8 s per call. GPU $5.40/hour (an external GPU "
+             "vendor's on-demand H200 rate)."),
         # 27
         h2("Cost analysis: all the money is analyst time"),
-        figure(27),
+        callout("Monthly saving = today − (escalated work + wrong answers + AI cost). Today: 1,000 × 30 min × ¥6,000/h = "
+                "¥3,000,000 a month."),
+        chart("fig_cards"),
+        md("""- **So:** a wrong answer costs 17× an escalation: when unsure, escalate, and invest in what raises safe automation (the glossary, the guardrail, fine-tuning)
+- **GPU spend:** about 14 H200-hours at an external GPU vendor, ~$78, for the whole project (incl. 3 idle hours); the v3.1 job itself: ~1 GPU-hour, ~$6
+- **Assumptions:** all invented; measure the customer's volume and time first"""),
 
         # 28
         *part("Part 4: Benefits of CoreWeave Forge"),
         # 29
         h2("This project runs the CoreWeave Forge AI loop end to end"),
-        figure(29),
+        chart("fig_loop"),
+        callout("Forge's pitch is one connected loop instead of separate tools with a handoff at each step. Here the handoffs "
+                "were scripts I wrote: copying results back from the VM, re-scoring and rebuilding the Report. Every step "
+                "still landed in one Forge project, so each number links back to its data, run and traces."),
         note("Loop stages as CoreWeave describes them: coreweave.com/products/coreweave-forge and the Forge launch blog "
              "(Sept 30, 2026)."),
         # 30
         h2("How this project captured the benefits of CoreWeave Forge"),
-        md("""| Forge benefit (CoreWeave's claim) | What it means | Evidence from this project |
-|---|---|---|
-| **One system of record** | every dataset, run, evaluation and trace connected, so you can see what changed and whether it helped | sft-mix-v3.1 → the v3.1 run → its adapter → 50 evaluations → the Report; make report rebuilds every number from the logged results, byte for byte |
-| **Confidence on your own workload** | evaluate before shipping and keep checking while it runs | the factory test, a probe of new phrasings and 3 unseen databases; paired tests decide; 8 Automations watch for regressions and prompt ARIA |
-| **Production behavior feeds the next version** | flagged traces become training data and release-gate evaluations | the 4B's one repeated mistake, seen in the evaluation rows, became 42 targeted examples and the probe that checks the fix |
-| **Open to any model, framework and cloud** | connect workloads wherever they run, keep assets portable | open models served by vLLM on a Nebius H200, Transformers + PEFT training, all tracked in Forge; adapters are plain LoRA files |
-| **Guardrails and agents on the same data** | scorers that block outputs; agents that read your runs | the 年度 check runs as a Weave scorer on each draft (0 false alarms on 390 gold queries); Claude Code answered questions over the W&B MCP server |"""),
+        md("""- **One system of record:** every dataset, run, evaluation and trace connected, so you can see what changed and whether it helped. *Here:* sft-mix-v3.1 → the v3.1 run → its adapter → 50 evaluations → the Report; make report rebuilds every number from the logged results, byte for byte.
+- **Confidence on your own workload:** evaluate before shipping and keep checking while it runs. *Here:* the factory test, a probe of new phrasings and 3 unseen databases; paired tests decide; 8 Automations watch for regressions and prompt ARIA.
+- **Production behavior feeds the next version:** flagged traces become training data and release-gate evaluations. *Here:* the 4B's one repeated mistake, seen in the evaluation rows, became 42 targeted examples and the probe that checks the fix.
+- **Open to any model, framework and cloud:** connect workloads wherever they run, keep assets portable. *Here:* open models served by vLLM on an H200 at an external GPU vendor, Transformers + PEFT training, all tracked in Forge; adapters are plain LoRA files.
+- **Guardrails and agents on the same data:** scorers that block outputs; agents that read your runs. *Here:* the 年度 check runs as a Weave scorer on each draft (0 false alarms on 390 gold queries); Claude Code answered questions over the W&B MCP server."""),
         note("Benefits paraphrased from coreweave.com/products/coreweave-forge, the launch blog and press release (Sept 30, "
              "2026). My first W&B project, built and benchmarked for this demo (not run in production)."),
         # 31
@@ -437,26 +414,34 @@ def save(new_blocks: list) -> str:
 
 
 def main() -> None:
+    import report_figures as F
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true", help="check the numbers and build the blocks; no W&B calls")
-    ap.add_argument("--figures", type=Path, metavar="DECK_PDF", help="crop the deck's figures and log them first")
+    ap.add_argument("--dump", type=Path, help="write every figure's shapes to this JSON file (for a local preview)")
     args = ap.parse_args()
-    if (RESULTS / f"{S31}_t0.jsonl").exists():
+    have_results = (RESULTS / f"{S31}_t0.jsonl").exists()
+    if have_results:
         check()
-    elif args.dry_run:
-        print("check skipped: no results/ (make results)")
+    elif not args.dry_run:
+        raise SystemExit("no results/ to check the report's numbers against (make results)")
     else:
-        raise SystemExit("no results/ to check the deck's numbers against (make results)")
+        print("check skipped: no results/ (make results)")
     if args.dry_run:
-        print(f"dry run: {len(blocks('dry-run'))} blocks built; nothing saved")
+        print(f"dry run: {len(blocks('dry-run', 'entity/preset'))} blocks built; nothing saved")
+        if args.dump and have_results:
+            F.dump(F.draw_all(F.numbers()), args.dump)
+            print("wrote", args.dump)
         return
     require_entity()
-    if args.figures:
-        with tempfile.TemporaryDirectory() as tmp:
-            fig_run = log_figures(render_figures(args.figures, Path(tmp)))
-    else:
-        fig_run = figures_run()
-    print("report:", save(blocks(fig_run)))
+    import wandb
+    api = wandb.Api(timeout=120)
+    (RESULTS / "training_runs.json").write_text(json.dumps(F.training_runs(api, ENTITY, PROJECT), indent=1))
+    figs = F.draw_all(F.numbers())
+    if args.dump:
+        F.dump(figs, args.dump)
+    preset = ensure_preset(api)
+    print("preset:", preset)
+    print("report:", save(blocks(log_figures(figs), preset)))
 
 
 if __name__ == "__main__":

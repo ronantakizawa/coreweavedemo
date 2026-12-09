@@ -331,7 +331,8 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 ## 8. In W&B (Forge)
 
 - [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/A-Japanese-analytics-assistant-that-answers-safely-and-runs-cheaply--VmlldzoxODQyMjc4Mw==),
-  the presentation deck as a report (slides 1–35) with live W&B panels; the full analysis is `results/report.md`.
+  what the demo is presented from (agenda to the end), every diagram and chart drawn by W&B from logged tables
+  (`scripts/report_figures.py`); the full analysis is `results/report.md`.
 - Views: [deploy decision](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=v699ckl9v6u),
   [training](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf),
   [serving](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=z01j01ooj3j).
@@ -371,6 +372,6 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 | Deck charts (PNG + CSV) | `docs/figures/` |
 | Offline copy of the report | `results/report.md` |
 | Plan and pitfalls | `PLAN.md`, `PITFALLS.md` |
-| Main scripts | `scripts/run_eval.py`, `build_deck_report.py`, `build_report.py`, `business_report.py`, `cascade_report.py`, `gate_report.py`, `train_sft_local.py`, `make_sft_v2.py`, `build_mix.py`, `rescore_lenient.py`, `bench_serving.py`, `export_gpu_telemetry.py`, `make_gpu_figures.py`, `translate_questions.py`, `watch_vm.sh` |
+| Main scripts | `scripts/run_eval.py`, `build_deck_report.py`, `report_figures.py`, `build_report.py`, `business_report.py`, `cascade_report.py`, `gate_report.py`, `train_sft_local.py`, `make_sft_v2.py`, `build_mix.py`, `rescore_lenient.py`, `bench_serving.py`, `export_gpu_telemetry.py`, `make_gpu_figures.py`, `translate_questions.py`, `watch_vm.sh` |
 | v3 pipeline and analysis | `scripts/pipeline_v3.sh` (VM), `scripts/pipeline_v3_rerun.sh`, `scripts/analyze_v3.sh` (Mac; `V3DB=<test databases>` for lenient scoring and the gate) |
 | Task list and lessons (local, not in git) | `tasks/todo.md`, `tasks/lessons.md` |

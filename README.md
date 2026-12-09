@@ -39,7 +39,8 @@ that save per month, and what's the cheapest way to run it?**
 
 Run on one rented H200 with vLLM (the Forge account had no inference credits yet), logged to W&B on CoreWeave Forge.
 The [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/A-Japanese-analytics-assistant-that-answers-safely-and-runs-cheaply--VmlldzoxODQyMjc4Mw==)
-is the presentation deck with its live W&B panels; `results/report.md` is the full analysis behind it.
+is what the demo is presented from: the story from the agenda to the end, every diagram and chart drawn by W&B
+from logged tables; `results/report.md` is the full analysis behind it.
 
 - **Deploy gpt-oss-120b + glossary + 年度 guardrail:** 89.7% of 117 held-out questions answered automatically and
   correctly (88.9-90.6% over 3 runs), 0 wrong, 10.3% to an analyst, $0.00075 a question at W&B Inference prices.
@@ -233,11 +234,12 @@ python scripts/bench_serving.py --preset vllm-qwen3-4b-sft-v3-1 --levels 1,8,32,
 # 10. Why the student's SQL fails: tool errors from its Weave evaluation trace, classified -> results/tool_errors.json
 python scripts/tool_errors.py vllm-qwen3-4b-sft-n3-t0 vllm-gpt-oss-120b-glossary-n3-t0
 
-# 11. The W&B Report: the presentation deck, slides 1-35, updated in place (same report ID). --dry-run checks the
-#     deck's numbers against results/ without saving; --figures crops the deck's charts and diagrams (pdftoppm)
-#     and logs them to the run deck-figures. build_report.py writes the full analysis to results/report.md
+# 11. The W&B Report, updated in place (same report ID). --dry-run checks the text's numbers against results/
+#     without saving (--dump F also writes the figures' shapes; preview them with report_figures.py --render F,
+#     which needs vl-convert-python). Publishing draws every figure from the results (report_figures.py), logs
+#     them as tables to the run report-figures and saves the report; build_report.py writes results/report.md
 python scripts/build_deck_report.py --dry-run
-python scripts/build_deck_report.py --figures path/to/coreweavedemo.pdf
+python scripts/build_deck_report.py
 python scripts/build_report.py
 
 # 12. Optional, on a GPU: local LoRA with system metrics and MFU

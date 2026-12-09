@@ -186,30 +186,56 @@ def test_gate_section():
 
 
 def test_deck_report_follows_the_deck():
-    # the W&B Report is the deck, cover to "Thank you!": its sections in order, one per slide, figures from one run
+    # the W&B Report tells the deck's story from the agenda to "Thank you!", one section per slide; every figure is a
+    # W&B custom chart over the figures run; no screenshots, no markdown tables, no GPU vendor name
     import wandb_workspaces.reports.v2 as wr
-    blocks = D.blocks("abc123")
+    import report_figures as F
+    blocks = D.blocks("abc123", "ent/report-figure-x")
+    assert isinstance(blocks[0], wr.H2) and blocks[0].text == "Agenda"  # no cover block before the agenda
     parts = [b.text for b in blocks if isinstance(b, wr.H1)]
     assert parts == ["Project overview", "Part 1: The agent and the fine-tuned model", "Part 2: Evaluations and results",
                      "Part 3: Business, cost and technical benefits", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 28 and slides[0] == "Agenda" and slides[-1] == "What we'd do next", slides
-    assert not any("ascade" in s or "monitoring" in s for s in slides)  # the old report's extra sections are gone
-    figures = [g for g in blocks if isinstance(g, wr.PanelGrid) and isinstance(g.panels[0], wr.MediaBrowser)]
-    assert sorted(k for g in figures for k in g.panels[0].media_keys) == [f"fig_{n:02d}" for n in sorted(D.FIGURES)]
-    assert all(g.hide_run_sets and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in figures)
-    assert all(6 <= g.panels[0].layout.h <= 16 for g in figures)  # a full-width slide fits on one screen
-    text = "\n".join(b.text for b in blocks if isinstance(b, wr.MarkdownBlock))
-    assert "\\$5.40/h" in text and "\\~380" in text and "$" not in text.replace("\\$", "")  # no inline math
+    assert len(slides) == 28 and slides[-1] == "What we'd do next", slides
+    grids = [g for g in blocks if isinstance(g, wr.PanelGrid)]
+    assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
+    charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
+    assert sorted(g.panels[0].query["summaryTable"]["tableKey"] for g in charts) == sorted(F.SIZES)
+    assert all(g.panels[0].chart_name == "ent/report-figure-x" and g.hide_run_sets
+               and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in charts)
+    assert all(3 <= g.panels[0].layout.h <= 14 for g in charts)  # each figure fits on one screen
+    text = "\n".join(str(b.text) for b in blocks if hasattr(b, "text"))
+    assert "|---" not in text and "Nebius" not in text
+    md = "\n".join(b.text for b in blocks if isinstance(b, wr.MarkdownBlock))
+    assert "\\$5.40/h" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
+
+
+def test_figures():
+    # the diagrams draw at their registered sizes, inside their frames, and never name the GPU vendor
+    import report_figures as F
+    for key, (build, needs) in F.FIGURES.items():
+        if needs:
+            continue
+        fig = build()
+        assert (fig.w, fig.h) == F.SIZES[key], key
+        assert all(0 <= r["x"] <= fig.w and 0 <= r["y"] <= fig.h for r in fig.rows), key
+        assert not any("Nebius" in r["text"] for r in fig.rows), key
+        assert all(len(row) == len(F.COLUMNS) for row in fig.table())
+    s = F.spec()
+    assert s["data"] == {"name": "wandb"} and "${field:kind}" in str(s)  # W&B fills the fields from the table
 
 
 def test_deck_numbers():
-    # the deck's numbers (in its text and figures) match the logged results; needs results/ (make results)
+    # the report's numbers (its text and charts) match the logged results; needs results/ (make results)
     if not (D.RESULTS / f"{D.S31}_t0.jsonl").exists():
         print("skip test_deck_numbers: no results/ (make results)")
         return
     D.check()
+    import report_figures as F
+    figs = F.draw_all(F.numbers())
+    assert sorted(figs) == sorted(F.SIZES)
+    assert not any("Nebius" in r["text"] for f in figs.values() for r in f.rows)
 
 
 if __name__ == "__main__":
