@@ -22,6 +22,12 @@ V31, BIG, BASE = "#2a78d6", "#eb6834", "#1baf7a"  # fine-tuned 4B (v3.1), gpt-os
 OFF, ON = "#86b6ef", "#1c5cab"  # one model with a setting off / on (ordinal pair)
 WRONG, ESCALATED = "#e34948", "#d6d5d0"
 PANEL, EDGE, HILITE, NAVY, PALE = "#f1f5fc", "#b7d3f6", "#2a78d6", "#1d2733", "#cde2fb"
+SKY, ODD = "#7fd3f7", "#fdecec"  # numbers on dark tiles; a sample that disagrees
+# Every color a figure may use. The spec maps colors through this list one to one (no "scale": null, which the
+# report renderer doesn't honor), so a color outside it would be remapped: tests check that none is.
+PALETTE = sorted({INK, INK2, MUTED, RULE, GRID, WHITE, V31, BIG, BASE, OFF, ON, WRONG, ESCALATED, PANEL, EDGE, HILITE,
+                  NAVY, PALE, SKY, ODD, "transparent"})
+SHAPES = ["circle", "triangle-down", "triangle-left", "triangle-right", "triangle-up"]
 N31, NBIG, NBASE = "fine-tuned 4B (v3.1)", "gpt-oss-120b", "4B, not fine-tuned"
 
 
@@ -302,7 +308,7 @@ def fig_agreement() -> Fig:
         for j, v in enumerate(vals):
             x = 150 + j * 92
             odd = v != vals[0]
-            f.box(x, y, x + 80, y + 44, "#fdecec" if odd else WHITE, WRONG if odd else EDGE, 1.4)
+            f.box(x, y, x + 80, y + 44, ODD if odd else WHITE, WRONG if odd else EDGE, 1.4)
             f.text(x + 40, y + 22, v, size=16, weight="bold", align="center", color=WRONG if odd else INK)
         f.arrow([(434, y + 22), (488, y + 22)])
         f.box(494, y, 494 + 22 + tw(outcome, 14), y + 44, fill)
@@ -357,7 +363,7 @@ def fig_loop() -> Fig:
     for i, (stage, product, sub, body) in enumerate(stages):
         x = i * (w + gap)
         f.box(x, 0, x + w, 44, NAVY)
-        f.text(x + w / 2, 22, stage, size=17, weight="bold", color="#7fd3f7", align="center")
+        f.text(x + w / 2, 22, stage, size=17, weight="bold", color=SKY, align="center")
         f.box(x, 52, x + w, 104, HILITE)
         f.text(x + w / 2, 70, product, size=13.5, weight="bold", color=WHITE, align="center")
         f.text(x + w / 2, 90, sub, size=11, color=PALE, align="center")
@@ -480,7 +486,7 @@ def fig_glossary(d: dict) -> Fig:
           title="gpt-oss-120b accuracy by category (first run of each)")
     p = f"{g['p']:.0e}".replace("e-0", "e-")
     tile(f, 724, 16, 276, 110, f"{g['acc'][0]:.1f}% → {g['acc'][1]:.1f}%",
-         f"overall accuracy (+{g['acc'][1] - g['acc'][0]:.1f} points)\nMcNemar p = {p}", NAVY, "#7fd3f7")
+         f"overall accuracy (+{g['acc'][1] - g['acc'][0]:.1f} points)\nMcNemar p = {p}", NAVY, SKY)
     tile(f, 724, 138, 276, 110, f"{g['safe'][0]:.1f}% → {g['safe'][1]:.1f}%", "safe automation (guardrail on)",
          HILITE, WHITE)
     f.text(724, 268, "Most of the gain is 年度 and 四半期:\nwithout the glossary, 「2024年度」\nreads as the calendar year.",
@@ -581,7 +587,7 @@ def fig_cards(d: dict) -> Fig:
     for i, (big, cap, sub) in enumerate(cards):
         x = i * 340
         f.box(x, 0, x + 320, 160, NAVY)
-        f.text(x + 160, 56, big, size=36, weight="bold", color="#7fd3f7", align="center")
+        f.text(x + 160, 56, big, size=36, weight="bold", color=SKY, align="center")
         f.text(x + 160, 102, cap, size=14, weight="bold", color=WHITE, align="center")
         f.text(x + 160, 126, sub, size=12.5, color=PALE, align="center")
     return f
@@ -722,12 +728,20 @@ def spec(values: list[dict] | None = None, width=None, height=None, font: str = 
     def fld(n):
         return n if values is not None else "${field:%s}" % n
 
-    def raw(n, t="nominal"):
-        return {"field": fld(n), "type": t, "scale": None}
+    def raw(n, t="nominal"):  # the data value itself, through an identity scale; no legend
+        if n in ("fill", "stroke"):
+            scale = {"type": "ordinal", "domain": PALETTE, "range": PALETTE}
+        elif n == "shape":
+            scale = {"type": "ordinal", "domain": SHAPES, "range": SHAPES}
+        else:  # sizes and widths, in px
+            scale = {"type": "linear", "domain": [0, 1000], "range": [0, 1000], "zero": True, "nice": False}
+        return {"field": fld(n) if n != "font_px" else n, "type": t, "scale": scale, "legend": {"disable": True}}
 
-    pos = {"x": {"field": fld("x"), "type": "quantitative", "scale": {"nice": False, "zero": False}, "axis": None},
+    noaxis = {"labels": False, "ticks": False, "domain": False, "grid": False, "title": ""}
+
+    pos = {"x": {"field": fld("x"), "type": "quantitative", "scale": {"nice": False, "zero": False}, "axis": noaxis},
            "y": {"field": fld("y"), "type": "quantitative", "scale": {"nice": False, "zero": False, "reverse": True},
-                 "axis": None}}
+                 "axis": noaxis}}
     span = {"x2": {"field": fld("x2")}, "y2": {"field": fld("y2")}}
     tip = {"tooltip": {"field": fld("tip"), "type": "nominal"}}
 
@@ -759,14 +773,15 @@ def spec(values: list[dict] | None = None, width=None, height=None, font: str = 
             test = f"{kind('text')} && datum['{fld('align')}'] === '{align}' && datum['{fld('weight')}'] === '{weight}'"
             t = layer(test, {"type": "text", "align": align, "baseline": "middle", "fontWeight": weight},
                       {"text": {"field": fld("text"), "type": "nominal"},
-                       "size": {"field": "font_px", "type": "quantitative", "scale": None}, "color": raw("fill")})
+                       "size": raw("font_px", "quantitative"), "color": raw("fill")})
             t["transform"].append(scaled)
             layers.append(t)
     return {"$schema": "https://vega.github.io/schema/vega-lite/v5.json",
             "data": {"name": "wandb"} if values is None else {"values": values},
             "width": width or "container", "height": height or "container",
             "autosize": {"type": "fit", "contains": "padding"}, "padding": 6,
-            "config": {"view": {"stroke": None}, "font": font}, "layer": layers}
+            "config": {"view": {"stroke": "transparent"}, "font": font, "axis": {"disable": True},
+                       "legend": {"disable": True}}, "layer": layers}
 
 
 def dump(figs: dict[str, Fig], path: Path) -> None:

@@ -13,6 +13,7 @@ Usage:
   python scripts/build_deck_report.py --dry-run            # check the numbers, build the blocks; no W&B calls
   python scripts/build_deck_report.py --dry-run --dump F   # also write every figure's shapes to F for a preview
   python scripts/build_deck_report.py                      # fetch the training runs, log the figures, publish
+  python scripts/build_deck_report.py --figures-run ID     # the same, updating that figures run instead of a new one
 Preview a dump: report_figures.py --render F --out DIR (needs vl-convert-python; see report_figures.preview).
 Publishing updates the project's report in place (same report ID).
 """
@@ -418,6 +419,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true", help="check the numbers and build the blocks; no W&B calls")
     ap.add_argument("--dump", type=Path, help="write every figure's shapes to this JSON file (for a local preview)")
+    ap.add_argument("--figures-run", metavar="RUN_ID", help="update this report-figures run instead of starting one")
     args = ap.parse_args()
     have_results = (RESULTS / f"{S31}_t0.jsonl").exists()
     if have_results:
@@ -441,7 +443,7 @@ def main() -> None:
         F.dump(figs, args.dump)
     preset = ensure_preset(api)
     print("preset:", preset)
-    print("report:", save(blocks(log_figures(figs), preset)))
+    print("report:", save(blocks(log_figures(figs, resume=args.figures_run), preset)))
 
 
 if __name__ == "__main__":

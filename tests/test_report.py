@@ -222,8 +222,11 @@ def test_figures():
         assert all(0 <= r["x"] <= fig.w and 0 <= r["y"] <= fig.h for r in fig.rows), key
         assert not any("Nebius" in r["text"] for r in fig.rows), key
         assert all(len(row) == len(F.COLUMNS) for row in fig.table())
+        assert {r["fill"] for r in fig.rows} | {r["stroke"] for r in fig.rows} <= set(F.PALETTE), key
+        assert {r["shape"] for r in fig.rows} - {""} <= set(F.SHAPES), key
     s = F.spec()
     assert s["data"] == {"name": "wandb"} and "${field:kind}" in str(s)  # W&B fills the fields from the table
+    assert "null" not in json.dumps(s)  # the report renderer drops nulls: axes would reappear, colors remap
 
 
 def test_deck_numbers():
@@ -236,6 +239,8 @@ def test_deck_numbers():
     figs = F.draw_all(F.numbers())
     assert sorted(figs) == sorted(F.SIZES)
     assert not any("Nebius" in r["text"] for f in figs.values() for r in f.rows)
+    assert {r["fill"] for f in figs.values() for r in f.rows} | {r["stroke"] for f in figs.values() for r in f.rows} \
+        <= set(F.PALETTE)
 
 
 if __name__ == "__main__":
