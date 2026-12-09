@@ -44,12 +44,18 @@ def main() -> None:
             "scores": [round(float(s), 4) for s in pred.scores]}
         print(f"{model}: COMET {systems[model]['comet']}  chrF {systems[model]['chrf']}  values kept "
               f"{systems[model]['values_kept']:.1%}  still flagged {systems[model]['flagged']:.1%}")
+    # a value the SQL compares against must survive (else the gold SQL no longer answers the question), so value
+    # preservation comes first; COMET picks among the models that keep them
     ok = {m: s for m, s in systems.items() if s["values_kept"] >= 0.98}
-    winner = max(ok or systems, key=lambda m: (ok or systems)[m]["comet"])
-    print("winner:", winner)
+    if ok:
+        winner, rule = max(ok, key=lambda m: ok[m]["comet"]), "highest COMET among models keeping >= 98% of values"
+    else:
+        winner = max(systems, key=lambda m: (systems[m]["values_kept"], systems[m]["comet"]))
+        rule = "no model keeps 98% of values: the one keeping the most, then COMET"
+    print("winner:", winner, "|", rule)
     OUT.mkdir(parents=True, exist_ok=True)
     summary = {m: {k: v for k, v in s.items() if k not in ("rows", "scores")} for m, s in systems.items()}
-    (OUT / "bakeoff.json").write_text(json.dumps({"winner": winner, "systems": summary,
+    (OUT / "bakeoff.json").write_text(json.dumps({"winner": winner, "rule": rule, "systems": summary,
                                                   "metric": "Unbabel/wmt22-comet-da, chrF; references: MultiSpider ja"},
                                                  ensure_ascii=False, indent=1))
     if args.no_log:
