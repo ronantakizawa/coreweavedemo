@@ -12,6 +12,7 @@
   "qwen3-4b-sft-r8": [0.10, 0.89],
   "qwen3-4b-sft-v2": [0.10, 0.89],
   "qwen3-4b-sft-v3": [0.10, 0.89],
+  "qwen3-4b-sft-v3-1": [0.10, 0.89],
   "_selfhosted_note": "Self-hosted vLLM models are priced at W&B Inference rates so the business table answers 'what would this cost on W&B Inference': gpt-oss-120b at its own catalogue price; the 4B student (base and SFT) at the rate of the W&B student it stands in for (Qwen3.6-35B-A3B), which is conservative.",
   "qwen2.5:7b": [0.0, 0.0],
   "qwen2.5:3b": [0.0, 0.0],

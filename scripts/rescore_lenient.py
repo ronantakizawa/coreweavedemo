@@ -42,7 +42,7 @@ def rescore(job: tuple) -> bool:
 
 
 def split_of(stem: str) -> str:
-    for s in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja"):
+    for s in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja", "factory_probe"):
         if stem.rsplit("_t", 1)[0].endswith("-" + s):
             return s
     return "factory_eval"

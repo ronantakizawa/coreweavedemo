@@ -45,7 +45,8 @@ CATEGORY = {"fiscal_year": "年度 (fiscal year)", "half_year": "上期/下期 (
 
 # the v3 test sets on unseen databases (build_mix.py); their results carry the name, e.g. ...-n3-bird_dev_ja_t0
 SPLITS = {"manufacturing_ja": "Manufacturing (BIRD works_cycles, beer_factory)",
-          "spider_dev_ja": "Spider dev (human Japanese)", "bird_dev_ja": "BIRD dev (translated)"}
+          "spider_dev_ja": "Spider dev (human Japanese)", "bird_dev_ja": "BIRD dev (translated)",
+          "factory_probe": "Measure probe (factory, new phrasings)"}
 
 
 def split_of(stem: str) -> str:

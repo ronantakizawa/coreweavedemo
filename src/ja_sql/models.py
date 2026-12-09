@@ -61,6 +61,8 @@ def presets() -> dict[str, dict]:
         # Rank-8 LoRA trained on sft-mix-v3: Spider and BIRD in Japanese plus the fiscal-calendar examples, with the
         # glossary in the system prompt (run it with --glossary).
         "vllm-qwen3-4b-sft-v3": {"model_name": "qwen3-4b-sft-v3", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
+        # v3.1: the same, plus 42 logistics examples (x5) where the named measure, not the phrasing, decides the table
+        "vllm-qwen3-4b-sft-v3-1": {"model_name": "qwen3-4b-sft-v3-1", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
     }
     # Untracked extra presets for side experiments (e.g. another OpenAI-compatible provider), same fields.
     local = Path(__file__).resolve().parents[2] / "presets.local.json"
