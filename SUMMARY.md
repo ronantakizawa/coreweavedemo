@@ -83,6 +83,7 @@ rented on Nebius. The code is in the private repo
 | Dec 9, 15:45–16:30 | Lenient re-scoring, paired tests, cascades and the **agreement gate** (replay, live agent, console), all logged to W&B. |
 | Dec 9, 16:10–17:17 | **v3.1 run** (~1 h, ~$6): the targeted 不良数 fix, then evaluations. |
 | Dec 9, 17:20–18:30 | **Reproducibility.** Three-tier README, `Makefile`, `fetch_inputs.py`, CI. A fresh clone passes `make test` and rebuilds an identical report with `make report`. |
+| Dec 9, 23:40–23:50 | **v3.1 serving benchmark** (~10 min, ~$1), the 4B alone with its deployment flags (`--max-lora-rank 8`), loads up to 1,024 concurrent requests: 104,904 tokens/s at capacity (256 concurrent, p95 3.3 s), 7.6× gpt-oss-120b. The first benchmark (v1 adapter, up to 128 concurrent) had only a lower bound. |
 
 ## 4. Results (117 held-out factory questions, 3 runs each unless noted)
 
@@ -125,7 +126,8 @@ rented on Nebius. The code is in the private repo
 6. **Serving cost:**
    - Self-hosting gpt-oss-120b costs $0.109 per 1M tokens at capacity, against $0.054 on W&B Inference, so it never
      pays on one GPU.
-   - The 4B model costs $0.018 per 1M tokens.
+   - The fine-tuned 4B (v3.1) serves 104,904 tokens/s at capacity (256 concurrent, p95 3.3 s), 7.6× gpt-oss-120b,
+     so it costs $0.014 per 1M tokens on its own H200 ($0.018 in the first benchmark, v1 adapter, capacity not reached).
    - A dedicated H200 costs $3,942 a month.
 7. **GPU efficiency:** turning off gradient checkpointing raised MFU from 8.3% to 11.7% (1.4× throughput). Peak
    memory went from 17.5 to 50.4 GiB, with the tensor cores no busier (~14%, NVIDIA DCGM from Nebius). Charts are in
@@ -322,13 +324,14 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 - **Result:** all 10,962 public BIRD questions translated (9,428 train, 1,534 dev); 97.1% pass every check, and the
   rest are marked. The translation took about 25 minutes on the H200, ~$2.
 - **Published:** [ronantakizawa/BIRD-SQL-Japanese](https://huggingface.co/datasets/ronantakizawa/BIRD-SQL-Japanese)
+  (the dataset) and [ronantakizawa/Qwen3-4B-Japanese-Text2SQL](https://huggingface.co/ronantakizawa/Qwen3-4B-Japanese-Text2SQL) (the v3.1 LoRA adapter, with a model card)
   on Hugging Face (CC BY-SA 4.0, Parquet, card in your usual format; `scripts/publish_hf_dataset.py`).
 - **W&B lineage:** `text2sql-sources` → `translate-bird-ja` run → `translation-bakeoff` and `bird-ja`.
 
 ## 8. In W&B (Forge)
 
 - [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/A-Japanese-analytics-assistant-that-answers-safely-and-runs-cheaply--VmlldzoxODQyMjc4Mw==),
-  updated with v3 (section 6: unseen databases) and the agreement gate (section 7).
+  the presentation deck as a report (slides 1–35) with live W&B panels; the full analysis is `results/report.md`.
 - Views: [deploy decision](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=v699ckl9v6u),
   [training](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf),
   [serving](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=z01j01ooj3j).

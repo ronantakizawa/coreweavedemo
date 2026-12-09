@@ -20,7 +20,8 @@ that save per month, and what's the cheapest way to run it?**
   business decision.
 - **Where the results are:** the
   [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/A-Japanese-analytics-assistant-that-answers-safely-and-runs-cheaply--VmlldzoxODQyMjc4Mw==),
-  [SUMMARY.md](SUMMARY.md), and `results/report.md` (the full analysis, rebuilt with `make report`).
+  [SUMMARY.md](SUMMARY.md), and `results/report.md` (the full analysis, rebuilt with `make report`). The fine-tuned
+  model is on Hugging Face: [ronantakizawa/Qwen3-4B-Japanese-Text2SQL](https://huggingface.co/ronantakizawa/Qwen3-4B-Japanese-Text2SQL).
 
 ## What ran, and what didn't
 
@@ -225,6 +226,9 @@ python scripts/run_eval.py --models deepseek-v4.1-flash --glossary --judge gpt-o
 # 9. Serving benchmark (each model alone on the GPU): throughput, latency, capacity at an SLO, self-hosted vs
 #    serverless $ per 1M tokens -> W&B run serving-bench-<preset> and results/serving_<preset>.json
 python scripts/bench_serving.py --preset vllm-gpt-oss-120b
+#    the fine-tuned 4B alone: vllm serve Qwen/Qwen3-4B-Instruct-2507 --gpu-memory-utilization 0.85 --enable-lora
+#    --max-lora-rank 8 --lora-modules qwen3-4b-sft-v3-1=<adapter> (plus the flags in pipeline_v31.sh), then
+python scripts/bench_serving.py --preset vllm-qwen3-4b-sft-v3-1 --levels 1,8,32,64,128,256,512,1024
 
 # 10. Why the student's SQL fails: tool errors from its Weave evaluation trace, classified -> results/tool_errors.json
 python scripts/tool_errors.py vllm-qwen3-4b-sft-n3-t0 vllm-gpt-oss-120b-glossary-n3-t0
