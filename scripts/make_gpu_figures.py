@@ -93,7 +93,7 @@ def training_runs() -> list[dict]:
     api = wandb.Api(timeout=60)
     runs = []
     for r in api.runs(f"{ENTITY}/{PROJECT}", filters={"display_name": {"$regex": "^(local|smoke)-"}}):
-        if "sandbox-superseded" in r.tags or r.config.get("data", "").startswith("sft-gold-v2"):
+        if "sandbox-superseded" in r.tags or r.config.get("data", "").startswith(("sft-gold-v2", "sft-mix")):
             continue
         tps = [h["perf/tokens_per_s_per_gpu"] for h in r.scan_history(keys=["perf/tokens_per_s_per_gpu"], page_size=1000)
                if h.get("perf/tokens_per_s_per_gpu")]

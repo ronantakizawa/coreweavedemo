@@ -158,13 +158,30 @@ def test_v3_section():
     assert rows[0].startswith("| Accuracy: strict / lenient | Factory calendar (117 × 3) | Manufacturing"), rows[0]
     v3row = next(r for r in rows if r.startswith("| Student v3"))
     assert "85.0% / 85.0%" in v3row and "48.0% / 49.0%" in v3row and v3row.endswith("– |"), v3row
-    biz = t["biz_table"].splitlines()
-    assert biz[-1].startswith("| Cascade") and "45.0% · 0.5%" in biz[-1], biz[-1]
-    assert "| gpt-oss-120b | " in t["biz_table"] and "40.0% · 0.5%" in t["biz_table"]
     assert "Manufacturing (BIRD works_cycles, beer_factory) (lenient): v3 49.0% against 26.0%" in t["results"], t["results"]
     assert "gpt-oss-120b 50.4% (-1.4 points for v3, 95% CI -6.1 to +3.0, p = 0.58" in t["results"], t["results"]
-    assert "the large model took 60.0%" in t["results"] and "15,629 conversations" in t["intro"]
+    assert "15,629 conversations" in t["intro"] and "Cascade" not in t["results"]  # gates are section 7
     assert R.v3_text({"v3": None})["table"] == ""
+
+
+def test_gate_section():
+    # the gate table reads each policy x test set; the bottom line gains the gate only when it beats the large model
+    m = lambda a, w, ok=True: {"automation": a, "wrong": w, "all_meet": ok, "runs": 1}  # noqa: E731
+    summ = {"large-only": {"factory_eval": m(0.897, 0.0), "bird_dev_ja": m(0.0, 0.0)},
+            "agree, else large": {"factory_eval": m(0.943, 0.0), "bird_dev_ja": m(0.233, 0.028, False)},
+            "agree, both unanimous": {"factory_eval": m(0.766, 0.0), "bird_dev_ja": m(0.146, 0.0088),
+                                      "manufacturing_ja": m(0.125, 0.0179, False)}}
+    ev = {"gate": {"summary": summ, "max_wrong_rate": 0.01, "chosen": "agree, both unanimous", "choose_on": "bird_dev_ja"}}
+    t = R.gate_text(ev)
+    rows = t["table"].splitlines()
+    assert rows[0].startswith("| Safe automation · wrong | Factory calendar |"), rows[0]
+    assert any(r.startswith("| Same rows, else gpt-oss-120b alone when sure | 94.3% · 0.0%") for r in rows), rows
+    assert any("(chosen on BIRD dev)" in r and "14.6% · 0.9%" in r for r in rows), rows
+    assert "12.5% · 1.8% ✗" in t["table"]
+    assert "| gpt-oss-120b alone (its own samples agree) | 89.7% · 0.0% | – | 0% |" in t["table"], t["table"]
+    assert "94.3% of factory questions go out automatically" in t["bottom"]
+    assert "manufacturing 12.5% at 1.8% wrong" in t["results"], t["results"]
+    assert R.gate_text({"gate": None})["bottom"] == ""
 
 
 if __name__ == "__main__":

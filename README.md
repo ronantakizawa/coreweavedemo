@@ -32,11 +32,27 @@ has the panels and the full text; `results/report.md` is its offline copy.
 - **Cascade with the fixed student:** student first, gpt-oss-120b + glossary for what it declines, guardrail on:
   **98.0% automated (96.6-99.1%), 0 wrong in 3 replayed runs**, vs 89.7% for gpt-oss alone. It needs the student
   served per token (a W&B Inference LoRA); on a dedicated H200 it pays from ~2,500 questions a month.
+- **Real data (v3), tested on databases it never saw** (`build_mix.py`, `pipeline_v3.sh`, `analyze_v3.sh`): the same
+  4B student retrained on 15,629 real examples. That's Spider in MultiSpider's human Japanese, BIRD in our Japanese
+  translation ([BIRD-SQL-Japanese](https://huggingface.co/datasets/ronantakizawa/BIRD-SQL-Japanese)) and the calendar
+  examples. Lenient scoring (`rescore_lenient.py`) counts answers whose result contains the gold result; strict
+  execution accuracy rewards the benchmarks' answer format, which only the fine-tune learned.
+  - Against its base model: manufacturing 26.3% -> 48.9%, Spider dev 17.4% -> 72.0%, BIRD dev 22.7% -> 46.1%.
+  - Against gpt-oss-120b: a tie on manufacturing (50.4%, p = 0.58), +3.2 points on Spider (p = 0.053), -5.3 on BIRD
+    (p = 0.0002).
+  - Calendar test: 96.6% over 3 runs (v2: 82.6%, gpt-oss: 94.3%).
+- **Safety gate: a second opinion** (`agent.answer_agreement`, `gate_report.py`): answer when the student's and
+  gpt-oss's queries return the same rows, else when gpt-oss alone is sure.
+  - Factory test: **94.3% automated, 0 wrong in all 3 runs** (gpt-oss alone: 89.7%).
+  - Unfamiliar real databases: no model, alone or gated, stays under 1% wrong everywhere. Self-consistency alone
+    automates nothing there; agreement automates 12-46%, at 0.9-5.2% wrong. So a new database needs its gate tuned on
+    the customer's own questions.
 - **Self-hosting gpt-oss-120b doesn't pay:** $0.109 per 1M tokens on an H200 at capacity vs $0.054 on W&B Inference.
   A self-hosted student pays as a cascade tier through the automation it adds (from ~2,500 questions a month on an
   H200), not through cheaper tokens: replacing gpt-oss outright would need ~5.2M questions a month.
 - **GPU efficiency:** gradient checkpointing off trains 1.4x as fast (MFU 8.3% -> 11.7%) with the tensor cores no
-  busier (NVIDIA DCGM via Nebius monitoring: ~14% active either way). The Nebius GPU telemetry and VM logs are copied
+  busier (NVIDIA DCGM via Nebius monitoring: ~14% active either way). The v3 run, with examples grouped by length,
+  reached 13.1k tokens/s and MFU 23.5%, with the tensor cores 22% busy. The Nebius GPU telemetry and VM logs are copied
   to W&B (`export_gpu_telemetry.py`, run `gpu-telemetry-nebius`); deck charts in `docs/figures/` (`make_gpu_figures.py`).
 - **Operations:** 8 W&B Automations as regression gates (`setup_alerts.py`), 3 saved workspace views
   (`setup_workspaces.py`), the MCP loop rehearsed (`mcp_loop.py`). Demo: [docs/RUNBOOK.md](docs/RUNBOOK.md),

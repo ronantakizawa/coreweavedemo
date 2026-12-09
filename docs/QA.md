@@ -25,15 +25,15 @@ the first next step.
 wrong number reaching a manager); the rates are measured. The Business case page in the console recomputes everything
 when you move them, and the sensitivity run (`business_report.py --volume 500 --max-wrong 0.02`) is logged.
 
-**Isn't synthetic data a weakness?** For the absolute numbers, yes; for the method, no. It was a constraint (an
-invented customer, no company data) and a choice: Japanese fiscal-calendar questions (年度, 四半期, 令和) over a company
-database, with exact answers checked by execution, don't exist publicly. Spider and BIRD are English; MultiSpider
-translates Spider's generic questions into Japanese, with no business calendar. The limits are real: the 117 test
-questions come from 26 phrasings, training uses the same sentence patterns on another database, and the schemas are
-small and clean (one renamed column, カテゴリ vs 製品区分, broke the student on 10 of 11 questions). So the effects
-(glossary +22 points, the guardrail, the data fix +50, the cascade) are trustworthy as directions; 94%, 98% and "0
-wrong" are not a forecast for real users. Week one with a customer: 50-100 questions written by their staff, scored by
-execution, and the escalations their analysts correct become the training data.
+**Isn't synthetic data a weakness?** It was, so v3 retrained the student on real public data and tested it on
+databases it never saw. The training data: Spider in MultiSpider's human Japanese, BIRD in our Japanese translation
+(published as BIRD-SQL-Japanese) and the 166 calendar examples. The tests: two manufacturing databases held out of
+BIRD (560 questions), Spider dev and BIRD dev. The 4B went from 26% to 49% on the manufacturing databases (lenient
+scoring), tying gpt-oss-120b (50%, p = 0.58). The factory test is still synthetic: Japanese fiscal-calendar
+questions with exact answers don't exist publicly. Its effects (glossary +22 points, the guardrail, the data fix
++50) are trustworthy as directions; 94% or "0 wrong" are not a forecast for real users. Week one with a customer:
+50-100 questions written by their staff, scored by execution. They tune the gate on that database, and the analysts'
+corrections become training data.
 
 **Why 3 samples and agreement as confidence?** It needs no model internals, works on any API model, and turns into a
 threshold the customer can set. It triples the cost per question ($0.00075 is still under ¥0.12). The guardrail covers
@@ -54,6 +54,34 @@ another database, and different prompts (gpt-oss had the glossary). The fair fin
 base 16.0% -> first fine-tune 31.3% (p = 0.003) -> data-fixed fine-tune 82.6% (one variable, the data: +50.4 points,
 p = 4e-16). At the same prompt the picture is mixed: without the glossary the student beats gpt-oss (82.6% vs 72.6%,
 one gpt-oss run); with it gpt-oss leads (94.3% vs 57.8%), because the student was trained without the glossary.
+
+**Does the small model beat gpt-oss-120b?** On accuracy, it ties. The 4B fine-tuned on real data (v3):
+- calendar test: 96.6% vs 94.3% over 3 runs (no run significantly different);
+- unseen manufacturing databases: 48.9% vs 50.4% (p = 0.58);
+- Spider dev: +3.2 points (p = 0.053);
+- BIRD dev: −5.3 points (p = 0.0002).
+
+Those are lenient numbers. Under the benchmarks' strict scoring v3 appears 9–17 points ahead, but most of that is
+answer format (gpt-oss adds helpful extra columns), so I don't claim it. The real difference: they get different
+questions right, which the agreement gate uses.
+
+**What is the agreement gate, and why?** Both models answer every question in parallel. An answer goes out
+automatically when their queries return the same rows, or else when gpt-oss alone is unanimous; everything else goes
+to an analyst.
+- **Why it's needed:** on unfamiliar real databases, one model agreeing with itself is not enough evidence. At ~50%
+  accuracy, three samples that agree are still wrong too often, so neither model automates anything at a 1% limit.
+- **Factory test:** 94.3% automated with 0 wrong in all 3 runs, against 89.7% for gpt-oss alone. It also catches the
+  4B's two repeated confident mistakes (it sums downtime minutes for 不良数), because gpt-oss disagrees.
+- **Cost:** about $0.002 more per question.
+- **Honest limit:** on the public databases no rule stays under 1% wrong everywhere. The rule chosen on BIRD dev
+  (14.6% automated, 0.9% wrong) goes over the limit on manufacturing (1.8%). A gate is tuned per customer database on
+  their own questions; until then the assistant drafts for the analyst.
+
+**Should you fine-tune a bigger model?** Not as the next step. The blocker on real databases is knowing when an
+answer is wrong, not accuracy. A bigger student would probably add a few points (an estimate), but would likely still
+automate nothing at a 1% limit with self-consistency as the gate. If we want a scaling point, the right "bigger" is
+Qwen3-30B-A3B. It has 3B active parameters, so it serves at about the 4B's cost; a dense 14B or 27B costs more per
+token than gpt-oss on W&B Inference.
 
 **Is it worth fine-tuning gpt-oss-120b?** Not for this customer now. It already answers 94.3% correctly and automates
 89.7% with 0 wrong; a fine-tune could at most win back the 10.3% it escalates, worth about ¥0.3M a month here. A custom

@@ -1,6 +1,6 @@
 # Project summary
 
-Status as of **Wednesday, December 9, 2026, 11:00 JST**. Interview: Thursday, December 17 (assumed).
+Status as of **Wednesday, December 9, 2026, 16:30 JST**. Interview: Thursday, December 17 (assumed).
 
 A demo for a CoreWeave ASA interview: an assistant that answers Japanese data questions for an invented manufacturer
 (5 plants). It writes SQL against the plant database, and it hands the question to an analyst when it isn't sure.
@@ -9,11 +9,21 @@ The work runs on W&B Weave and W&B Models on CoreWeave Forge (project
 rented on Nebius. The code is in the private repo
 [ronantakizawa/coreweavedemo](https://github.com/ronantakizawa/coreweavedemo).
 
-**Bottom line so far.** Deploy gpt-oss-120b with the 年度 glossary and the date guardrail. It answers 89.7% of
-held-out questions automatically and correctly, with 0 wrong in 3 runs. That saves an estimated ¥2.69M a month for
-under $1 a month of AI cost. Our fine-tuned 4B model, placed in front of it after a training-data fix, raises
-automation to 98.0% (¥2.94M a month). That only pays if the model can be hosted per token or shares a GPU the customer
-already needs.
+**Bottom line so far.**
+- **Deploy now:** gpt-oss-120b with the 年度 glossary and the date guardrail. It answers 89.7% of held-out factory
+  questions automatically and correctly, with 0 wrong in 3 runs. That saves an estimated ¥2.69M a month for under $1
+  a month of AI cost.
+- **Add a second opinion:** the 4B model fine-tuned on real public data (v3). An answer goes out when both models'
+  queries return the same rows, or else when gpt-oss alone is sure. That reaches **94.3% automated, 0 wrong in all 3
+  runs** (about ¥2.85M a month). The 4B's two repeated confident mistakes never go out, because gpt-oss disagrees.
+- **The small model holds its own:** v3 matches gpt-oss-120b on the calendar test (96.6% vs 94.3% over 3 runs, not
+  significant) and on unseen real manufacturing databases (48.9% vs 50.4%, p = 0.58). It is 5 points behind on BIRD
+  dev and 3 ahead on Spider dev.
+- **On unfamiliar real databases, no model or gate is safe for full automation at ≤ 1% wrong.** The bottleneck is
+  knowing when an answer is wrong, not model size. A new customer database needs its gate tuned on the customer's own
+  questions, and the assistant starts as a draft for the analyst there.
+- A student fine-tuned only on our generated data (v2) reached 98.0% in a cascade on the factory test, but it doesn't
+  transfer: 36.4% on the manufacturing databases, against v3's 48.9%.
 
 ## 1. Goal and decisions
 
@@ -37,13 +47,16 @@ already needs.
   - A **glossary** (6 lines of Japanese calendar rules) explains fiscal years (年度) and the other calendar terms.
   - A **年度 guardrail** blocks SQL whose date range doesn't match the period in the question.
   - It escalates to an analyst below a confidence threshold, chosen per run so wrong answers stay ≤ 1%.
+  - **Agreement gate** (new): the fine-tuned student and gpt-oss answer in parallel; an answer goes out when their
+    queries return the same rows, else when gpt-oss alone is sure (`agent.answer_agreement`, console route).
 - **Evaluation:**
   - 117 held-out questions on the factory database, run through a Weave EvaluationLogger with 5 scorers and nested
     agent traces.
   - Paired McNemar tests and repeated runs back every "better" claim.
   - A business model (analyst time saved, cost of wrong answers, AI cost) and a cascade replay.
 - **Training:**
-  - LoRA fine-tuning of Qwen3-4B on one H200.
+  - LoRA fine-tuning of Qwen3-4B on one H200: v1/v2 on our generated data, v3 on 15,629 real public examples
+    (Spider in human Japanese, BIRD in our Japanese translation, plus the calendar examples).
   - Each run logs loss, MFU, tokens/s and memory to W&B. Datasets and adapters are versioned as Artifacts with lineage.
 - **Serving:** a vLLM benchmark measures capacity, p95 latency and $/1M tokens, self-hosted against serverless.
 - **Demo surfaces:**
@@ -66,6 +79,8 @@ already needs.
 | Dec 9, 08:38–08:55 | **v2 retrain** (17 min, ~$1.50): student 33% → 83%. |
 | Dec 9, 09:00–10:15 | Cascade with v2 reaches 98%. GPU telemetry forwarded from Nebius to W&B, deck charts made, report and docs updated, a real-data plan, translation model chosen from WMT26. |
 | Dec 9, 10:19–10:45 | **Translation job** (section 7): bake-off, then all of BIRD translated. Published as [ronantakizawa/BIRD-SQL-Japanese](https://huggingface.co/datasets/ronantakizawa/BIRD-SQL-Japanese). |
+| Dec 9, 12:47–15:44 | **v3 run** on `ja-sql-gpu-cu13` (~3 h, ~$16): databases, the real-data mix, training (third attempt, 34 min at 13k tokens/s), 13 evaluations. Incidents in section 6. |
+| Dec 9, 15:45–16:30 | Lenient re-scoring, paired tests, cascades and the **agreement gate** (replay, live agent, console), all logged to W&B. |
 
 ## 4. Results (117 held-out factory questions, 3 runs each unless noted)
 
@@ -79,6 +94,8 @@ already needs.
 | **Student v2** (training-data fix) | **82.6%** | **82.6%** | 0% | 17.4% | $0.0018 | ¥2.48M |
 | Student v2 + glossary | 57.8% | 57.8% | 0% | 42.2% | $0.0021 | ¥1.73M |
 | **Cascade: v2 first, then gpt-oss + glossary** | – | **98.0%** | 0% | 2.0% | $0.0020 | **¥2.94M** |
+| Student v3 (real data) + glossary | **96.6%** | 0% (2 confident wrong answers per run) | – | 100% | $0.0021 | ¥0 |
+| **Agreement gate: v3 and gpt-oss + glossary** | – | **94.3%** | 0% | 5.7% | $0.0028 | **¥2.83M** |
 
 **What we learned:**
 
@@ -113,6 +130,54 @@ already needs.
    `docs/figures/`.
 8. **The LLM judge** behind the "likely wrong" tag: precision 0.88, recall 0.93.
 
+### Databases never seen in training (v3, one run each)
+
+v3 is the same 4B model and settings as v2, retrained on real public data (section 7). It was tested on databases
+it never saw:
+- two manufacturing databases held out of BIRD: a bicycle maker and a beer factory (560 questions);
+- Spider dev (981, human Japanese);
+- BIRD dev (1,480, our translation).
+
+Strict execution accuracy, the benchmarks' own measure, counts an answer with extra columns as wrong (the year and its
+count, when the question asks for the year). v3 learned the benchmarks' answer format; gpt-oss didn't. So each cell
+also shows **lenient** accuracy: the answer's result contains the gold result exactly (`scripts/rescore_lenient.py`).
+
+| Accuracy: strict / lenient | Manufacturing | Spider dev | BIRD dev |
+|---|---|---|---|
+| Qwen3-4B, not fine-tuned (+ glossary) | 18.2% / 26.3% | 13.6% / 17.4% | 19.0% / 22.7% |
+| Student v2 (our generated data) | 31.2% / 36.4% | – | – |
+| **Student v3 (real data)** | **47.9% / 48.9%** | **71.2% / 72.0%** | **45.8% / 46.1%** |
+| gpt-oss-120b + glossary | 32.0% / 50.4% | 54.6% / 68.8% | 36.6% / 51.4% |
+
+- **Fine-tuning on real data roughly doubles the small model** on databases it never saw. Lenient: +22.7 points on
+  manufacturing, +54.5 on Spider and +23.4 on BIRD (all p < 1e-20). The base model often never runs a query (642 of
+  981 Spider questions).
+- **Against gpt-oss-120b, lenient:** a tie on manufacturing (−1.4 points, 95% CI −6.1 to +3.0, p = 0.58), +3.2 on
+  Spider (p = 0.053) and −5.3 on BIRD dev (p = 0.0002). Under strict scoring v3 "wins" by 9–17 points, but most of
+  that is answer format. Quote the lenient numbers.
+- **The two models get different questions right:** on manufacturing, 76 questions only v3 answers and 84 only
+  gpt-oss answers. That is what the agreement gate uses.
+- **Calendar test:** v3 96.6% over 3 runs, against v2 82.6% (+11.1 points in run 0, p = 0.019) and gpt-oss 94.3%
+  (no run significantly different). But it repeats 2 confident mistakes in every run: for 「2025年の不良数」 it sums
+  downtime minutes (停止分) instead of defects. The date guardrail can't see that, so v3 alone fails the 1% limit.
+
+### The safety gate (`scripts/gate_report.py`, replayed from the evaluations, no new model calls)
+
+At the 1% wrong-answer limit, neither model automates anything on the real databases: at ~50% accuracy, three
+samples that agree are still wrong too often. A second opinion from a different model is stronger evidence.
+
+| Safe automation · wrong | Factory (3 runs) | Manufacturing | Spider dev | BIRD dev |
+|---|---|---|---|---|
+| gpt-oss alone (today) | 89.7% · 0% | 0% | 0% | 0% |
+| **Same rows, else gpt-oss alone when sure** | **94.3% · 0%** | 23.2% · 5.2% ✗ | 46.3% · 3.5% ✗ | 23.3% · 2.8% ✗ |
+| Same rows and both unanimous (chosen on BIRD dev) | 76.6% · 0% | 12.5% · 1.8% ✗ | 34.6% · 2.2% ✗ | 14.6% · 0.9% ✓ |
+
+✗ means over the 1% limit. Lenient scoring is used for the real databases.
+
+- **On the factory database** the gate beats gpt-oss alone with 0 wrong in every run.
+- **On unfamiliar real databases** the rule that works differs by database. The rule picked on BIRD dev exceeds the
+  limit when applied unchanged to manufacturing and Spider. So a gate has to be tuned on the customer's own questions.
+
 ## 5. Business view
 
 All the money is in analyst time: about ¥3,000 saved per question answered safely, and ¥50,000 lost per wrong number
@@ -124,19 +189,24 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 | Data must stay in-house (one GPU anyway) | +¥0.25M a month: gpt-oss and the 4B model fit on the same H200 |
 | A GPU bought only for the student | −¥0.36M a month at 1,000 questions; pays from about 2,500 questions a month |
 
-**Recommendation:** deploy gpt-oss-120b + glossary + guardrail now, and add the student when it can be hosted per
-token, when the data must stay in-house, or at higher volume.
+**Recommendation:**
+- Deploy gpt-oss-120b + glossary + guardrail now.
+- Add the real-data student as a second opinion (the agreement gate: 94.3%, 0 wrong, about +¥0.14M a month).
+  Running both models on every question adds about $0.002 per question.
+- On a customer database the models don't know, start in "draft for the analyst" mode, and tune the gate on the
+  customer's own questions before automating.
 
 **Caveats:**
-- The data and the customer are synthetic: the test's 117 questions come from 26 phrasings over clean, small schemas.
+- The customer and the factory test are synthetic: the 117 questions come from 26 phrasings over clean, small
+  schemas. v3's tests use public databases (Spider, BIRD) in Japanese; BIRD's is machine-translated.
 - "0 wrong" on 117 questions only bounds the wrong-answer rate below about 3%. Showing it is under 1% needs about 300
   more questions with no errors.
 - The confidence thresholds are chosen on the same questions they are reported on.
 
 ## 6. Infrastructure, cost and incidents
 
-- **Compute:** about 10 H200-hours so far in coreweavedemo-6bw (~$55 at $5.40/h), including the 3-hour idle
-  incident.
+- **Compute:** about 13 H200-hours so far in coreweavedemo-6bw (~$71 at $5.40/h), including the 3-hour idle
+  incident and the 3-hour v3 run.
 - **Two VMs:**
   - `ja-sql-gpu-dev` (training): stopped. To be deleted by you; its setup logs exist only on its disk.
   - `ja-sql-gpu-cu13` (serving, pipelines, translation): stopped.
@@ -154,21 +224,33 @@ token, when the data must stay in-house, or at higher volume.
   - a 1.5× speed-up figure from a noisy statistic (corrected to 1.4×);
   - Weave links pointing at wandb.ai (now Forge);
   - Agents-view spans without messages (fixed).
+  - **v3 run** (all fixed, with lessons recorded):
+    - The first training attempt ran out of memory on step 1: length grouping puts the four longest examples
+      (~4k tokens) together. The fix was batch 4 with examples up to 3,072 tokens; 94 of 15,723 were left out.
+    - Two restarts came from judging speed during warm-up. Throughput rose from 4.9k to 13k tokens/s after step 250.
+    - A W&B 503 at start-up stopped one evaluation. It was re-run after the pipeline.
+    - The pipeline's `wait` also waited for the model servers, which never exit, so the VM sat idle about 30 min.
+      It now waits for its two evaluation chains only.
+    - A watcher ssh call hung on a dropped connection, past its time cap. The watcher now uses keepalives.
 - **Out of credit:** W&B Inference (Forge), OpenAI and Nebius Token Factory. Only Nebius GPU compute works.
 
-## 7. Data: from synthetic to real (in progress)
+## 7. Data: from synthetic to real (done)
 
 - **Why:** synthetic data is fine for controlled comparisons. But one renamed column broke the student on 10 of 11
-  questions, so real phrasing and real schemas are the main risk to its value.
-- **Plan:**
-  - **Training (~18,000 questions):**
-    - Spider with human Japanese from MultiSpider: 8,659 questions over 146 databases;
-    - BIRD, machine-translated: 9,428 questions over 69 databases;
-    - our fiscal-calendar data.
-  - **Testing, on databases unseen in training:**
-    - Spider dev: 1,034 questions, human Japanese, ±2.4 points;
-    - BIRD dev (2025-11 corrected release): 1,534 questions, ±2.0 points;
-    - our factory set.
+  questions, so real phrasing and real schemas were the main risk to its value.
+- **Training mix `sft-mix-v3`** (`scripts/build_mix.py`, W&B Artifact with lineage from `bird-ja`, `sft-gold-v2` and
+  `text2sql-sources`): 15,723 tool-calling conversations, with the glossary in every system prompt:
+  - 6,997 Spider questions in MultiSpider's human Japanese (19% dropped because the gold query returns nothing);
+  - 7,896 BIRD questions in our translation, excluding the two held-out manufacturing databases (4% dropped because
+    the gold SQL is broken);
+  - the 166 calendar examples, 5 times over.
+
+  Every gold query is executed. Identifiers are double-quoted and Spider's `"France"`-style values become `'France'`,
+  only when the rows stay identical.
+- **Test sets `text2sql-tests-ja`** (databases never seen in training): manufacturing (560), Spider dev (981) and BIRD
+  dev (1,480).
+- **Training:** 1 epoch on one H200, rank 8, batch 4, examples grouped by length, final weights kept. It took 34
+  minutes at 13.1k tokens/s, MFU 23.5% (v1: 11.7%), with the tensor cores 22% busy (v1: ~14%).
 - **Translation model chosen from the WMT26 human evaluation** (English→Japanese):
 
   | System | Score | Notes |
@@ -197,15 +279,19 @@ token, when the data must stay in-house, or at higher volume.
 ## 8. In W&B (Forge)
 
 - [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/Japanese-analytics-assistant:-benchmark-experiments-report--VmlldzoxODQyMjc4Mw==),
-  37 blocks, updated with v2 and the cascade.
+  updated with v3 (section 6: unseen databases) and the agreement gate (section 7).
 - Views: [deploy decision](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=v699ckl9v6u),
   [training](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf),
   [serving](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=z01j01ooj3j).
 - [GPU telemetry run](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/runs/nebius-gpu-telemetry):
   Nebius DCGM counters for both VMs, every ~20 s. Each training run carries its own averages under `nebius/*`, next to
   its MFU.
-- Artifacts: `sft-gold`, `sft-gold-v2`, the adapters, `pipeline-results`, `nebius-gpu-telemetry`, `vm-logs` and
-  `text2sql-sources`, plus Weave evaluations and traces, the Agents view, and 8 Automations.
+- Artifacts: `sft-gold`, `sft-gold-v2`, `sft-mix-v3`, `text2sql-tests-ja`, the adapters, `pipeline-results`,
+  `lenient-rescore`, `gate-report`, `nebius-gpu-telemetry`, `vm-logs` and `text2sql-sources`, plus Weave evaluations
+  and traces, the Agents view, and 8 Automations.
+- v3 runs: training [`h8kyecl6`](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/runs/h8kyecl6);
+  evaluations `eval-*-{manufacturing,spider_dev,bird_dev}_ja-t0`; paired tests `paired-*` and `paired-lenient-*`;
+  cascades `cascade-v3-*`; the gate replay `gate-report`.
 
 ## 9. Open items
 
@@ -216,14 +302,14 @@ token, when the data must stay in-house, or at higher volume.
 - add credits to W&B Inference, OpenAI or Token Factory, if you want serverless.
 
 **Next work:**
-1. Build the mixed training set: Spider (MultiSpider, human Japanese) plus BIRD-SQL-Japanese plus the calendar data,
-   converted into the agent's tool-calling format and checked by running the SQL. The BIRD databases (33 GB for
-   train) are still to download.
-2. Fix v2's two known gaps: column-name variety, empty-result recovery and the glossary in the training prompt.
-3. Add about 300 more fiscal-calendar test questions in new phrasings, and real human-written questions.
-4. The proposed model-size comparison: Qwen3-4B vs 14B × v2 vs v3 data (~$8). The full 18,000-question training run
-   is the larger version.
-5. Replace the invented business assumptions with the customer's numbers.
+1. Fix v3's repeated confident mistake (it sums downtime minutes for 不良数) with a few targeted examples, about 1
+   GPU-hour. If v3 then passes the limit alone, the v2-style cascade (98%) could work with it too.
+2. Add about 300 more fiscal-calendar test questions in new phrasings, plus real human-written questions. With 117
+   questions, "0 wrong" only bounds the wrong-answer rate below about 3%.
+3. Optional scaling point for the deck: Qwen3-30B-A3B-Instruct-2507 fine-tuned on the same mix (about 3–4 h, ~$20).
+   It has 3B active parameters, so it serves at about the 4B's cost. A dense 14B or 27B would cost more per token
+   than gpt-oss on W&B Inference, so even a win wouldn't change the recommendation.
+4. Replace the invented business assumptions with the customer's numbers.
 
 ## 10. Where things are
 
@@ -233,5 +319,6 @@ token, when the data must stay in-house, or at higher volume.
 | Deck charts (PNG + CSV) | `docs/figures/` |
 | Offline copy of the report | `results/report.md` |
 | Plan and pitfalls | `PLAN.md`, `PITFALLS.md` |
-| Main scripts | `scripts/run_eval.py`, `build_report.py`, `business_report.py`, `cascade_report.py`, `train_sft_local.py`, `make_sft_v2.py`, `bench_serving.py`, `export_gpu_telemetry.py`, `make_gpu_figures.py`, `translate_questions.py`, `watch_vm.sh` |
+| Main scripts | `scripts/run_eval.py`, `build_report.py`, `business_report.py`, `cascade_report.py`, `gate_report.py`, `train_sft_local.py`, `make_sft_v2.py`, `build_mix.py`, `rescore_lenient.py`, `bench_serving.py`, `export_gpu_telemetry.py`, `make_gpu_figures.py`, `translate_questions.py`, `watch_vm.sh` |
+| v3 pipeline and analysis | `scripts/pipeline_v3.sh` (VM), `scripts/pipeline_v3_rerun.sh`, `scripts/analyze_v3.sh` (Mac; `V3DB=<test databases>` for lenient scoring and the gate) |
 | Task list and lessons (local, not in git) | `tasks/todo.md`, `tasks/lessons.md` |

@@ -253,6 +253,8 @@ def evidence(a: dict, api=None) -> dict:
     if api is not None:
         ev["training"] = training_runs(api)
     ev["v3"] = v3_evidence(a)
+    gate = RESULTS / "gate" / "gate-report.json"
+    ev["gate"] = json.loads(gate.read_text()) if gate.exists() else None
     if ev["v3"] and api is not None:
         runs = [r for r in api.runs(f"{ENTITY}/{PROJECT}", filters={"jobType": "train", "state": "finished"})
                 if str(r.config.get("data", "")).startswith("sft-mix-v3")]
@@ -543,6 +545,9 @@ def findings(ev: dict, a: dict) -> dict[str, str]:
     # 5. Fine-tuning the student
     t["training"] = training_text(ev, ro)
     t["v3"] = v3_text(ev)
+    t["gate"] = gate_text(ev)
+    if t.get("bottom") and t["gate"]["bottom"]:
+        t["bottom"] += t["gate"]["bottom"]
     t["failures"] = failure_text(ev, ro)
     if ev["mined"]:
         t["mined"] = (f"{ev['mined']['failures']} simulated production turns failed or escalated "
@@ -668,11 +673,9 @@ def v3_text(ev: dict) -> dict[str, str]:
     """The v3 section: what changed, accuracy (strict and lenient) and business tables, paired and cascade results."""
     e3 = ev.get("v3")
     if not e3:
-        return {"intro": "Running: scripts/pipeline_v3.sh, then scripts/analyze_v3.sh.", "table": "", "biz_table": "",
-                "results": ""}
+        return {"intro": "Running: scripts/pipeline_v3.sh, then scripts/analyze_v3.sh.", "table": "", "results": ""}
     g, mix = e3["groups"], e3["mix"] or {}
     lg = e3.get("lenient_groups") or {}
-    lc = e3.get("lenient_cascades") or e3["cascades"]
     lp = e3.get("lenient_paired") or []
     tr = e3.get("training") or {}
     student, base, big = V3_ROWS[2][0], V3_ROWS[0][0], V3_ROWS[3][0]
@@ -690,7 +693,7 @@ def v3_text(ev: dict) -> dict[str, str]:
               "measure, counts an answer with extra columns as wrong (the year and its count, when the question asks "
               "for the year). A reader gets the answer either way, and a model fine-tuned on these benchmarks learns "
               "their answer format, so each cell also shows lenient accuracy: the answer's result contains the gold "
-              "result exactly (scripts/rescore_lenient.py). The business numbers use lenient scoring.")
+              "result exactly (scripts/rescore_lenient.py). Section 7 turns these into business numbers.")
 
     def size(split: str) -> str:
         x = next((v for (n, s_), v in g.items() if s_ == split), None)
@@ -702,18 +705,9 @@ def v3_text(ev: dict) -> dict[str, str]:
             return "–"
         return f"{pct(mean(x['accuracy']))}" + (f" / {pct(mean(y['accuracy']))}" if y else "")
 
-    def biz_cell(model: str, split: str) -> str:
-        x = lg.get((v3_config(model, split), split)) or g.get((v3_config(model, split), split))
-        return f"{pct(mean(x['automation']))} · {pct(mean(x['wrong']))}" if x else "–"
-
     heads = " | ".join(V3_SPLITS[s_] + size(s_) for s_ in V3_SPLITS)
     acc = [f"| Accuracy: strict / lenient | {heads} |", "|---|" + "---|" * len(V3_SPLITS)]
     acc += [f"| {lab} | " + " | ".join(acc_cell(m, s_) for s_ in V3_SPLITS) + " |" for m, lab in V3_ROWS]
-    biz = [f"| Safe automation · wrong (lenient) | {heads} |", "|---|" + "---|" * len(V3_SPLITS)]
-    biz += [f"| {lab} | " + " | ".join(biz_cell(m, s_) for s_ in V3_SPLITS) + " |" for m, lab in V3_ROWS]
-    biz.append("| Cascade: v3 first, then gpt-oss-120b | " + " | ".join(
-        f"{pct(lc[s_]['automation']['mean'])} · {pct(lc[s_]['wrong']['mean'])}" if s_ in lc else "–"
-        for s_ in V3_SPLITS) + " |")
 
     def pair(a_model: str, split: str, pool: list) -> dict | None:
         a_name, b_name = f"{v3_config(a_model, split)}_t0", f"{v3_config(student, split)}_t0"
@@ -739,14 +733,82 @@ def v3_text(ev: dict) -> dict[str, str]:
         out.append(f"Factory calendar: v3 {pct(mean(fv3['accuracy']))} over {fv3['trials']} runs against v2's "
                    f"{pct(mean(fv2['accuracy']))}" + (f" and gpt-oss-120b's {pct(mean(fbig['accuracy']))}" if fbig else "")
                    + " (lenient scoring changes nothing here).")
-    for split, c in lc.items():
-        single = (lg or g).get((v3_config(big, split), split))
-        if single:
-            out.append(f"Cascade on {V3_SPLITS[split].lower()}: {pct(c['automation']['mean'])} answered "
-                       f"automatically and correctly ({pct(c['wrong']['mean'])} wrong), against "
-                       f"{pct(mean(single['automation']))} for gpt-oss-120b alone; the large model took "
-                       f"{pct(c['large_model_share']['mean'])} of the questions.")
-    return {"intro": intro, "table": "\n".join(acc), "biz_table": "\n".join(biz), "results": " ".join(out)}
+    return {"intro": intro, "table": "\n".join(acc), "results": " ".join(out)}
+
+
+GATE_LABELS = {"large-only": "gpt-oss-120b alone (its own samples agree)",
+               "student-only": "Student v3 alone (its own samples agree)",
+               "cascade": "Cascade: v3, then gpt-oss-120b",
+               "agree": "Both models return the same rows",
+               "agree, both unanimous": "Same rows, and each model's samples all agree",
+               "agree, else large": "Same rows, else gpt-oss-120b alone when sure",
+               "agree (unanimous), else large": "Same rows and unanimous, else gpt-oss-120b when sure"}
+
+
+def gate_text(ev: dict) -> dict[str, str]:
+    """Section 7: one model agreeing with itself vs two models agreeing (gate_report.py)."""
+    gr = ev.get("gate")
+    if not gr:
+        return {"intro": "Not run yet: scripts/gate_report.py (in scripts/analyze_v3.sh).", "table": "", "results": "",
+                "bottom": ""}
+    summ, sets = gr["summary"], list(V3_SPLITS)
+    sets = [x for x in sets if any(x in summ[p] for p in summ)]
+    lim = gr["max_wrong_rate"]
+    intro = ("Today an answer goes out when the model's own three samples agree and the 年度 guardrail passes. That "
+             "is not enough evidence on databases the models don't know: at the wrong-answer limit neither the "
+             "student nor gpt-oss-120b automates anything on the manufacturing, Spider or BIRD tests, because three "
+             "samples that agree are still wrong too often. The student also repeats two confident mistakes on the "
+             "factory test that the guardrail can't see (it sums downtime minutes for 不良数, defects). A second "
+             "opinion from a different model is stronger evidence, because the two models' mistakes differ. Every "
+             "rule below is replayed from the evaluations above, with no new model calls; agreement means the two "
+             "final queries return the same rows. Both models answer every question, which adds the student's cost "
+             "(about $0.002 a question).")
+    head = "| Safe automation · wrong | " + " | ".join(V3_SPLITS[x] for x in sets) + " |"
+    md = [head, "|---|" + "---|" * len(sets)]
+    for pol, label in GATE_LABELS.items():
+        if pol not in summ:
+            continue
+        cells = []
+        for x in sets:
+            m = summ[pol].get(x)
+            if not m:
+                cells.append("–")
+            elif m["automation"] == 0 and m["wrong"] == 0:
+                cells.append("0%")
+            else:
+                cells.append(f"{pct(m['automation'])} · {pct(m['wrong'])}" + ("" if m["all_meet"] else " ✗"))
+        mark = " (chosen on BIRD dev)" if pol == gr.get("chosen") else ""
+        md.append(f"| {label}{mark} | " + " | ".join(cells) + " |")
+    md.append(f"\n0%: nothing qualifies within the {pct(lim)} wrong-answer limit, so every question goes to an analyst. "
+              f"✗: over the limit (factory: in at least one of its runs). Factory: mean of 3 runs; the other sets: "
+              "lenient scoring, one run.")
+    out = []
+    f_large, f_best = summ.get("large-only", {}).get("factory_eval"), summ.get("agree, else large", {}).get("factory_eval")
+    if f_large and f_best and f_best["all_meet"]:
+        out.append(f"On the factory test, agreement or else gpt-oss-120b alone when sure answers "
+                   f"{pct(f_best['automation'])} automatically with {pct(f_best['wrong'])} wrong in every run, against "
+                   f"{pct(f_large['automation'])} for gpt-oss-120b alone: the student's agreement adds answers the "
+                   "large model wasn't sure of, and its two confident mistakes never go out, because gpt-oss disagrees.")
+    ch = gr.get("chosen")
+    if ch:
+        tr = summ[ch]
+        others = [f"{V3_SPLITS[x].split(' (')[0].lower()} {pct(tr[x]['automation'])} at {pct(tr[x]['wrong'])} wrong"
+                  for x in sets if x != gr["choose_on"] and x in tr]
+        out.append(f"Chosen without looking at the other sets, the best rule within the limit on BIRD dev is "
+                   f"'{GATE_LABELS[ch].lower()}': {pct(tr[gr['choose_on']]['automation'])} automated at "
+                   f"{pct(tr[gr['choose_on']]['wrong'])} wrong there. Applied unchanged elsewhere: " + "; ".join(others)
+                   + ". On unfamiliar real databases even two models agreeing are wrong too often for a 1% limit, and "
+                   "the right rule differs by database, so for a new customer database the gate is chosen on a set of "
+                   "the customer's own questions, and the assistant starts as a draft for the analyst on the rest.")
+    bottom = ""
+    if f_large and f_best and f_best["all_meet"] and f_best["automation"] > f_large["automation"]:
+        bottom = (f" With the real-data student as a second opinion (answer when both models return the same rows, else "
+                  f"gpt-oss-120b alone when sure), {pct(f_best['automation'])} of factory questions go out automatically "
+                  f"with {pct(f_best['wrong'])} wrong in all 3 runs; unlike v2, that student also holds up on databases "
+                  "it never saw (section 6). On public databases neither model, nor any gate tried, stays within the "
+                  "limit everywhere: a new database needs its gate tuned on the customer's own questions first "
+                  "(section 7).")
+    return {"intro": intro, "table": "\n".join(md), "results": " ".join(out), "bottom": bottom}
 
 
 def failure_text(ev: dict, ro: dict) -> str:
@@ -937,6 +999,14 @@ def next_steps(ev: dict, a: dict) -> list[str]:
                    "own GPUs. Then: teach it to recover (add examples where a first query fails and the next one "
                    "fixes it), vary table aliases and schemas so it can't memorize one SQL style, and pick "
                    "checkpoints on task accuracy instead of validation loss.")
+    if ev.get("gate"):
+        out.append("Add the agreement gate to production: the student and the large model answer in parallel and an "
+                   "answer goes out when they return the same rows (agent.answer_agreement, console route). For a new "
+                   "customer database, tune the gate on 100-200 of the customer's own questions first, and run the "
+                   "assistant as a draft for the analyst until a rule stays within the limit there.")
+        out.append("Fix the real-data student's repeated confident mistake (it sums downtime minutes for 不良数, "
+                   "defects) with a few targeted training examples. If it then meets the limit alone, the student-first "
+                   "cascade that reached 98% with v2 becomes available with a student that also handles new databases.")
     out += ["More evaluation questions: with ~117 questions, 0 wrong answers only proves the wrong-answer rate is "
             "below about 3% (95% Wilson bound). Showing it is below 1% needs about 380 questions with no errors.",
             "Replace the invented business assumptions with the customer's numbers and re-run business_report.py.",
@@ -945,7 +1015,11 @@ def next_steps(ev: dict, a: dict) -> list[str]:
     return out
 
 
-CAVEATS = ["Synthetic data and an invented customer; no real company data.",
+CAVEATS = ["The customer and the factory test are synthetic (no real company data). v3's tests use public databases "
+           "(Spider, BIRD) in Japanese: Spider's questions are human translations (MultiSpider), BIRD's are ours "
+           "(machine translation, checked automatically).",
+           "On the Spider and BIRD sets, strict execution accuracy is reported next to lenient accuracy (the answer's "
+           "result contains the gold result); gates and business numbers there use lenient scoring.",
            "One variable changes per run; evaluations are repeated and paired tests (compare.py) back any 'better' "
            "claim.",
            "The models ran on our own H200 with vLLM. Cost columns use W&B Inference list prices (prices.json); the 4B "
@@ -954,6 +1028,8 @@ CAVEATS = ["Synthetic data and an invented customer; no real company data.",
            "Self-hosted cost uses the on-demand GPU price in gpu_prices.json and vLLM's default settings, one model per "
            "GPU; reserved prices and tuning would lower it.",
            "The cascade is replayed from logged evaluations; live cascade traffic is in the production section.",
+           "The agreement gate's rule was chosen on BIRD dev and applied unchanged to the other sets; its factory "
+           "variant (same rows, else the large model when sure) was chosen on the factory runs themselves.",
            "Confidence thresholds are chosen on the same questions they are reported on, for every row and cascade "
            "tier alike, so automation is optimistic until checked on new questions. The self-hosted 4B student stands "
            "in for a W&B-hosted one, whose accuracy after the same data fix is not measured here."]
@@ -1035,21 +1111,24 @@ def build_blocks(ev: dict, a: dict, t: dict):
         wr.H1("6. Real data: does the student hold up on databases it never saw?"),
         wr.P(t["v3"]["intro"]),
         wr.MarkdownBlock(t["v3"]["table"] or "_No v3 results yet._"),
-        wr.MarkdownBlock(t["v3"]["biz_table"] or "_No v3 results yet._"),
         wr.P(t["v3"]["results"]),
         grid("Tests on unseen databases", "eval-", [
             wr.BarPlot(title="Execution accuracy by test set", metrics=["accuracy"]),
-            wr.BarPlot(title="Safe automation / wrong / escalated", metrics=biz),
         ], groupby=["config.split", "config.preset"], filters="Config('split') != 'factory_eval'"),
         wr.WeaveBlockArtifact(E, P, "sft-mix-v3", tab="lineage"),
-        wr.H1("7. Serving cost: self-hosted vs serverless"),
+        wr.H1("7. A second opinion as the safety gate"),
+        wr.P(t["gate"]["intro"]),
+        wr.MarkdownBlock(t["gate"]["table"] or "_No gate replay yet._"),
+        wr.P(t["gate"]["results"]),
+        grid("Gate replay", "gate-report", [wr.WeavePanelSummaryTable(table_name="policies")]),
+        wr.H1("8. Serving cost: self-hosted vs serverless"),
         grid("Serving", "serving-bench-", [
             wr.BarPlot(title="Throughput at capacity (tokens/s)", metrics=["capacity_total_tokens_per_s"]),
             wr.WeavePanelSummaryTable(table_name="levels"),
         ]),
         wr.P(t["serving"]),
         wr.MarkdownBlock(t["serving_table"] or "_No serving benchmark yet._"),
-        wr.H1("8. Production monitoring"),
+        wr.H1("9. Production monitoring"),
         wr.P(t["prod"]),
         wr.UnorderedList([
             "Weave Signals / Agent Lens AI tags: likely-wrong (the LLM judge above) and escalated.",
@@ -1075,9 +1154,11 @@ def markdown(ev: dict, a: dict, t: dict) -> str:
           "## 3. The 年度 guardrail", "", t["guard"], "", "## 4. Cascade", "", t["cascade"], "", t["cascade_table"], "",
           "## 5. Fine-tuning a 4B student", "", t["training"], "", t["failures"], "", t["mined"], "",
           "## 6. Real data: does the student hold up on databases it never saw?", "", t["v3"]["intro"], "",
-          t["v3"]["table"], "", t["v3"]["biz_table"], "", t["v3"]["results"], "",
-          "## 7. Serving cost: self-hosted vs serverless", "", t["serving"], "", t["serving_table"], "",
-          "## 8. Production monitoring", "", t["prod"], "", "## What we'd do next", ""] + \
+          t["v3"]["table"], "", t["v3"]["results"], "",
+          "## 7. A second opinion as the safety gate", "", t["gate"]["intro"], "", t["gate"]["table"], "",
+          t["gate"]["results"], "",
+          "## 8. Serving cost: self-hosted vs serverless", "", t["serving"], "", t["serving_table"], "",
+          "## 9. Production monitoring", "", t["prod"], "", "## What we'd do next", ""] + \
          [f"- {x}" for x in next_steps(ev, a)] + ["", "## Method notes and caveats", ""] + [f"- {x}" for x in CAVEATS]
     return "\n".join(md) + "\n"
 
