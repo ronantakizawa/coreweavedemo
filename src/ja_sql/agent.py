@@ -18,7 +18,7 @@ from openai import AsyncOpenAI
 from weave.conversation import Message, ToolCallPart
 
 from .calendar_guard import CalendarGuardrail, calendar_check, guard_blocks
-from .sqlcheck import nontrivial, run_sql
+from .sqlcheck import nontrivial, results_agree, run_sql
 
 DATA_DIR = Path(os.environ.get("JA_SQL_DATA", Path(__file__).resolve().parents[2] / "data"))
 
@@ -301,6 +301,7 @@ async def run_voted(client: AsyncOpenAI, model: str, question: str, db: str, n: 
 
 ESCALATION = "この質問は自動回答の確信度が低いため、担当者に確認します。"
 GUARD_ESCALATION = "質問の期間（年度・上期・四半期など）と集計した期間が一致しない可能性があるため、担当者に確認します。"
+DISAGREE_ESCALATION = "2つのモデルの集計結果が一致しないため、担当者に確認します。"
 
 
 async def sample_answers(client: AsyncOpenAI, model: str, question: str, db: str, *, n: int = 3, **kw) -> dict:
@@ -365,6 +366,41 @@ async def answer_cascade(tiers: list[tuple[str, dict]], question: str, db: str, 
         if not out["escalated"]:
             return out | {"tier": name, "usage_by_model": usage}
     return out | {"tier": "analyst", "usage_by_model": usage}
+
+
+async def answer_agreement(student: dict, large: dict, question: str, db: str, *, unanimous: bool = False,
+                           large_threshold: float | None = 1.0, guard: str = "mismatch", **draft_kw) -> dict:
+    """Cross-model safety gate: the student and the large model answer in parallel, each with its own samples and the
+    年度 guardrail. Answer automatically when both final queries return the same rows (with unanimous: and each
+    model's own samples all agreed); else when the large model alone is confident at large_threshold (None: never);
+    else hand the question to an analyst. Two different models agreeing is stronger evidence than one model agreeing
+    with itself, because their mistakes differ. gate_report.py replays the same rule on logged evaluations.
+
+    student, large: draft_answer model arguments (model_name, base_url, project, api_key_env). The answer shown is
+    the large model's; cost counts both models.
+    """
+    (s, _), (b, _) = await asyncio.gather(
+        guarded_answer(question, db, threshold=1.0, guard=guard, **student, **draft_kw),
+        guarded_answer(question, db, threshold=1.0 if large_threshold is None else large_threshold, guard=guard,
+                       **large, **draft_kw))
+    usage: dict[str, list[int]] = {}
+    for r in (s, b):
+        for m, (i, o) in r["usage_by_model"].items():
+            u = usage.setdefault(m, [0, 0])
+            u[0] += i
+            u[1] += o
+    sure = not unanimous or (s.get("confidence", 0.0) >= 1 - 1e-3 and b.get("confidence", 0.0) >= 1 - 1e-3)
+    agreed = bool(s.get("sql") and b.get("sql")) and not (s["guard_blocked"] or b["guard_blocked"]) and sure \
+        and results_agree(s.get("rows"), b.get("rows"))
+    extra = {"usage_by_model": usage, "agreed": agreed, "student_sql": s.get("sql"),
+             "student_confidence": s.get("confidence", 0.0), "student_guard_verdict": s.get("guard_verdict")}
+    if agreed:
+        return b | extra | {"tier": "agree", "escalated": False, "answer": b["auto_answer"], "escalation_reason": None}
+    if large_threshold is not None and not b["escalated"]:
+        return b | extra | {"tier": "large"}
+    reason = "calendar_guard" if b["guard_blocked"] else "models_disagree"
+    return b | extra | {"tier": "analyst", "escalated": True, "escalation_reason": reason,
+                        "answer": GUARD_ESCALATION if reason == "calendar_guard" else DISAGREE_ESCALATION}
 
 
 @weave.op

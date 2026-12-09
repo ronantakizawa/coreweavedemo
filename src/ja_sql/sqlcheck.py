@@ -68,6 +68,41 @@ def same_result_lenient(gold_rows, pred_rows, ordered: bool, category: str = "")
     return False
 
 
+def result_contains(gold, pred, ordered: bool) -> bool:
+    """True when some columns of pred, in some order, reproduce gold exactly: the same rows (in the same order when
+    ordered). An answer with extra columns (the year and its count, for "which year?") still holds the answer."""
+    from itertools import product
+    if not gold or not pred or len(gold) != len(pred) or len(pred[0]) < len(gold[0]):
+        return False
+    g = [tuple(_norm(v) for v in r) for r in gold]
+    p = [tuple(_norm(v) for v in r) for r in pred]
+    k, j = len(g[0]), len(p[0])
+    gcols = [Counter(r[c] for r in g) for c in range(k)]
+    pcols = [Counter(r[c] for r in p) for c in range(j)]
+    cands = [[pc for pc in range(j) if pcols[pc] == gcols[gc]] for gc in range(k)]
+    if not all(cands):
+        return False
+    for n, combo in enumerate(product(*cands)):
+        if n >= 5000:  # many identical columns: give up rather than enumerate
+            break
+        if len(set(combo)) < k:
+            continue
+        proj = [tuple(r[c] for c in combo) for r in p]
+        if (proj == g) if ordered else (Counter(proj) == Counter(g)):
+            return True
+    return False
+
+
+def results_agree(a, b) -> bool:
+    """Two answers' results agree: the same rows, in any column and row order. Used for the cross-model safety gate,
+    so it is deliberately strict: an answer that only shares some columns with the other doesn't count (allowing
+    that let 8.9% wrong answers through on the manufacturing test, against 5.2% for the same rows). Empty or missing
+    results never agree."""
+    if not nontrivial(a) or not nontrivial(b):
+        return False
+    return same_result_lenient(a, b, False)
+
+
 def nontrivial(rows) -> bool:
     """A result is informative if it has at least one non-NULL value."""
     return bool(rows) and any(v is not None for r in rows for v in r)

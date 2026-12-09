@@ -127,6 +127,36 @@ def cascade_records(tiers: list[tuple], threshold: float = 1.0, guard: str = "mi
     return out
 
 
+def agreement_records(student: list[dict], large: list[dict], agree: dict[str, bool], *, unanimous: bool = False,
+                      large_threshold: float | None = None, guard: str = "mismatch") -> list[dict]:
+    """Replay the agreement gate from logged evaluations: both models answer every question (in parallel).
+
+    A question is answered automatically when the two models' final queries return the same result and neither
+    answer is blocked by the 年度 guardrail (with unanimous: also each model's own samples all agreed); otherwise
+    by the large model alone when it is confident at large_threshold (None: never); otherwise by an analyst.
+    Two different models agreeing is stronger evidence than one model agreeing with itself, because their
+    mistakes differ. The answer shown is the large model's. Cost counts both models on every question.
+
+    agree: question id -> the two final queries return the same result (gate_report.py runs both on the database).
+    """
+    big = {r["id"]: r for r in large}
+    out = []
+    for s in student:
+        b = big[s["id"]]
+        cost = None if s.get("cost_usd") is None or b.get("cost_usd") is None else s["cost_usd"] + b["cost_usd"]
+        both_ok = not (guard_blocks(s.get("guard_verdict", "n/a"), guard) or guard_blocks(b.get("guard_verdict", "n/a"), guard))
+        sure = not unanimous or (s.get("confidence", 0.0) >= 1 - 1e-3 and b.get("confidence", 0.0) >= 1 - 1e-3)
+        if agree.get(s["id"]) and s.get("sql") and b.get("sql") and both_ok and sure:
+            tier = "agree"
+        elif large_threshold is not None and answers(b, large_threshold, guard):
+            tier = "large"
+        else:
+            tier = "analyst"
+        out.append({**b, "tier": tier, "cost_usd": cost, "guard_verdict": "n/a", "escalated": tier == "analyst",
+                    "confidence": 0.0 if tier == "analyst" else 1.0, "sql": None if tier == "analyst" else b.get("sql")})
+    return out
+
+
 def decided_measures(records: list[dict], max_wrong_rate: float) -> dict:
     """Business measures for records whose answer/escalate decision is already made (a cascade).
 

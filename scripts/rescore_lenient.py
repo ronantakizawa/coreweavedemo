@@ -16,39 +16,16 @@ Usage (the test databases copied from the VM, where the result files point to /h
 import argparse
 import json
 import multiprocessing as mp
-from collections import Counter
-from itertools import product
 from pathlib import Path
 
 from _common import DATA, ENTITY, PROJECT, RESULTS, read_jsonl
 from ja_sql.agent import db_path
-from ja_sql.sqlcheck import _norm, run_sql
+from ja_sql.sqlcheck import result_contains, run_sql
 
 VM_ROOT = "/home/demo/v3db"
-MAX_COMBOS = 5000
 
 
-def contains(gold: list, pred: list, ordered: bool) -> bool:
-    """True when some columns of pred, in some order, equal gold (same rows; same order if ordered)."""
-    if not gold or not pred or len(gold) != len(pred) or len(pred[0]) < len(gold[0]):
-        return False
-    g = [tuple(_norm(v) for v in r) for r in gold]
-    p = [tuple(_norm(v) for v in r) for r in pred]
-    k, j = len(g[0]), len(p[0])
-    gcols = [Counter(r[c] for r in g) for c in range(k)]
-    pcols = [Counter(r[c] for r in p) for c in range(j)]
-    cands = [[pc for pc in range(j) if pcols[pc] == gcols[gc]] for gc in range(k)]
-    if not all(cands):
-        return False
-    for n, combo in enumerate(product(*cands)):
-        if n >= MAX_COMBOS:
-            break
-        if len(set(combo)) < k:
-            continue
-        proj = [tuple(r[c] for c in combo) for r in p]
-        if (proj == g) if ordered else (Counter(proj) == Counter(g)):
-            return True
-    return False
+contains = result_contains  # (kept under its old name)
 
 
 def rescore(job: tuple) -> bool:

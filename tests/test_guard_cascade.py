@@ -117,6 +117,49 @@ async def test_cascade():
         A.make_client = orig
 
 
+async def test_agreement():
+    """Live cross-model gate: same rows -> answered; different rows -> the large model alone or an analyst."""
+    s_cfg, l_cfg = {"model_name": "s", "base_url": "http://student"}, {"model_name": "t", "base_url": "http://large"}
+    other = ROW["gold_sql"].replace("SELECT SUM(", "SELECT COUNT(", 1)  # same period, a different number
+    assert other != ROW["gold_sql"]
+    orig = A.make_client
+    try:
+        patch_clients({"http://student": ROW["gold_sql"], "http://large": ROW["gold_sql"]})
+        res = await A.answer_agreement(s_cfg, l_cfg, ROW["question"], ROW["db"], n=3, large_threshold=None)
+        assert res["tier"] == "agree" and res["agreed"] and not res["escalated"] and set(res["usage_by_model"]) == {"s", "t"}
+        patch_clients({"http://student": other, "http://large": ROW["gold_sql"]})
+        res = await A.answer_agreement(s_cfg, l_cfg, ROW["question"], ROW["db"], n=3, large_threshold=1.0)
+        assert res["tier"] == "large" and not res["agreed"] and not res["escalated"]
+        res = await A.answer_agreement(s_cfg, l_cfg, ROW["question"], ROW["db"], n=3, large_threshold=None)
+        assert res["tier"] == "analyst" and res["escalation_reason"] == "models_disagree" and res["escalated"]
+        assert res["answer"] == A.DISAGREE_ESCALATION
+        # both make the same 年度 mistake: they agree, but the guardrail blocks it
+        patch_clients({"http://student": WRONG_SQL, "http://large": WRONG_SQL})
+        res = await A.answer_agreement(s_cfg, l_cfg, ROW["question"], ROW["db"], n=3, large_threshold=1.0)
+        assert res["tier"] == "analyst" and res["escalation_reason"] == "calendar_guard" and not res["agreed"]
+        print("agreement gate: agree / large alone / disagree -> analyst / shared 年度 mistake blocked")
+    finally:
+        A.make_client = orig
+
+
+def test_agreement_records():
+    """Offline replay of the gate: tiers, correctness of the shown (large) answer, and cost of both models."""
+    from ja_sql.business import agreement_records, decided_measures
+    def rec(i, correct, conf=1.0, sql="SELECT 1", cost=0.001, verdict="ok"):
+        return {"id": i, "correct": correct, "confidence": conf, "sql": sql, "cost_usd": cost, "guard_verdict": verdict}
+    student = [rec("a", True), rec("b", False), rec("c", True, conf=2 / 3), rec("d", True), rec("e", False)]
+    large = [rec("a", True), rec("b", True), rec("c", True), rec("d", False, verdict="mismatch"), rec("e", False, conf=1 / 3)]
+    agree = {"a": True, "b": False, "c": True, "d": True, "e": False}
+    r = {x["id"]: x for x in agreement_records(student, large, agree, large_threshold=1.0)}
+    assert [r[k]["tier"] for k in "abcde"] == ["agree", "large", "agree", "analyst", "analyst"]
+    assert r["a"]["cost_usd"] == 0.002 and r["d"]["escalated"]
+    u = {x["id"]: x["tier"] for x in agreement_records(student, large, agree, unanimous=True)}
+    assert u == {"a": "agree", "b": "analyst", "c": "analyst", "d": "analyst", "e": "analyst"}
+    m = decided_measures(list(r.values()), 0.01)
+    assert m["automation_rate"] == 3 / 5 and m["wrong_rate"] == 0 and m["escalation_rate"] == 2 / 5
+    print("agreement_records: tiers, unanimous rule, decided measures")
+
+
 async def test_weave_paths():
     """The Weave guardrail pattern (op.call + apply_scorer) and SqlAgent.predict, without weave.init."""
     orig = A.make_client
@@ -183,6 +226,8 @@ async def main():
     test_span_messages_and_provider()
     await test_confident_but_wrong()
     await test_cascade()
+    await test_agreement()
+    test_agreement_records()
     await test_weave_paths()
     print("ALL OFFLINE TESTS PASSED")
 

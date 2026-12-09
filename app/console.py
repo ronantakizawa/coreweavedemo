@@ -127,7 +127,11 @@ async def ask(question: str, route: dict) -> tuple[dict, object]:
         with weave.start_turn(user_message=question, model=route["label"], agent_name=AGENT,
                               system_instructions=[A.SYSTEM]) as turn:
             try:
-                if route["cascade"]:
+                if route.get("agreement"):
+                    kw.pop("threshold")
+                    result = await A.answer_agreement(*(cfg for _, cfg in route["tiers"]), question, DB,
+                                                      large_threshold=route["threshold"], **kw)
+                elif route["cascade"]:
                     result = await A.answer_cascade(route["tiers"], question, DB, **kw)
                 else:
                     result, call = await A.guarded_answer(question, DB, **kw, **model_args(route["cfg"]))
@@ -220,7 +224,9 @@ def sidebar_route() -> dict:
     names = list(ps)
     sb = st.sidebar
     sb.header("Route")
-    cascade = sb.radio("Who answers?", ["One model", "Cascade: student → large → analyst"]) != "One model"
+    who = sb.radio("Who answers?", ["One model", "Cascade: student → large → analyst",
+                                    "Agreement gate: both models answer; automate when they agree"])
+    cascade, agreement = who != "One model", who.startswith("Agreement")
 
     def pick(label, env, fallback):
         want = os.environ.get(env, fallback)
@@ -235,8 +241,9 @@ def sidebar_route() -> dict:
         student, large = pick("Student (answers first)", "CONSOLE_STUDENT", "qwen3.6-35b-a3b"), \
             pick("Large model (fallback)", "CONSOLE_LARGE", "deepseek-v4.1-flash")
         tiers = [("student", model_args(ps[student])), ("large", model_args(ps[large]))]
-        return {"cascade": True, "tiers": tiers, "label": f"{student} → {large}", "n": n, "threshold": threshold,
-                "guard": guard, "glossary": glossary}
+        label = f"{student} + {large} (agree)" if agreement else f"{student} → {large}"
+        return {"cascade": True, "agreement": agreement, "tiers": tiers, "label": label, "n": n,
+                "threshold": threshold, "guard": guard, "glossary": glossary}
     model = pick("Model", "CONSOLE_MODEL", "deepseek-v4.1-flash")
     return {"cascade": False, "cfg": ps[model], "label": model, "n": n, "threshold": threshold, "guard": guard,
             "glossary": glossary}

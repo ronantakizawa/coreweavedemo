@@ -69,3 +69,15 @@ if [ -n "${V3DB:-}" ]; then
   done
   run_if $PY scripts/compare.py "$L/$V2-manufacturing_ja_t0.jsonl" "$L/$V3-manufacturing_ja_t0.jsonl" --log --tag lenient
 fi
+
+# safety gates (gate_report.py): one model agreeing with itself vs the two models agreeing, replayed from the same
+# evaluations; the rule is chosen on BIRD dev and applied unchanged to the other sets. Lenient scoring for the
+# Spider/BIRD sets (the factory scores are the same either way).
+if [ -n "${V3DB:-}" ]; then
+  pairs=()
+  for t in 0 1 2; do pairs+=(--pair "factory_eval:t$t" "$(f $V3 $t)" "$(f $BIG $t)"); done
+  for s in manufacturing_ja spider_dev_ja bird_dev_ja; do
+    pairs+=(--pair "$s" "$L/$V3-${s}_t0.jsonl" "$L/$BIG-${s}_t0.jsonl")
+  done
+  step $PY scripts/gate_report.py "${pairs[@]}" --db-root "$V3DB" --choose-on bird_dev_ja --name gate-report --log
+fi
