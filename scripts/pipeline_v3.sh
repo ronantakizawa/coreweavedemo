@@ -24,6 +24,7 @@
 #   ssh demo@<ip> 'nohup bash ~/ja/repo/scripts/pipeline_v3.sh > ~/v3.log 2>&1 < /dev/null &'
 #   scripts/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'V3_DONE' 5 '~/v3.log' '~/v3-student.log' '~/v3-large.log'
 # Ends with V3_DONE in every case (trap), so the watcher can stop the VM.
+# FROM=3 bash pipeline_v3.sh resumes at training (steps 1-2 done: databases on disk, sft-mix-v3 logged).
 set -uo pipefail
 trap 'echo V3_DONE' EXIT
 cd ~/ja/repo
@@ -34,6 +35,7 @@ SRC=~/v3src
 DB=~/v3db
 NAME=local-Qwen3-4B-Instruct-2507-r8-nockpt-mix-v3-s0
 V2=~/adapters/local-Qwen3-4B-Instruct-2507-r8-nockpt-v2-s0
+FROM=${FROM:-1}
 # (the exit status is saved first: a $(date) in the same echo would reset $? to 0)
 step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; echo "===== $(date +%T) exit=$rc $*"; return $rc; }
 fail() { echo "V3 FAILED: $*"; exit 1; }
@@ -51,6 +53,7 @@ done
 nvidia-smi --query-gpu=name,memory.used --format=csv,noheader
 
 # --- 1. databases
+if [ "$FROM" -le 2 ]; then
 mkdir -p "$DB" "$SRC/multispider"
 cp "$SRC/train_ja.json" "$SRC/dev_ja.json" "$SRC/multispider/"
 step unzip -q -o "$SRC/spider_data.zip" 'spider_data/database/*' -d "$DB" || fail "Spider unzip"
@@ -66,11 +69,13 @@ echo "Spider databases: $(ls "$DB"/spider_data/database/*/*.sqlite | wc -l) | BI
 step "$PY" scripts/build_mix.py --spider-db "$DB/spider_data/database" --multispider "$SRC/multispider" \
   --bird-train-db "$DB/bird/train/train_databases" --bird-dev-db "$DB/bird/validation/dev_databases" \
   --bird-ja results/translate --bird-dev-json "$SRC/dev.json" --log || fail "build_mix"
+fi
 for s in manufacturing_ja spider_dev_ja bird_dev_ja; do [ -s "data/$s.jsonl" ] || fail "no test set $s"; done
 
-# --- 3. train
-step "$TRAIN_PY" scripts/train_sft_local.py --data sft-mix-v3:latest --lora-r 8 --no-grad-ckpt --seed 0 \
-  --epochs 1 --eval-steps 250 --group-by-length --keep-last || fail "training"
+# --- 3. train. Micro-batches of 2, two per optimizer step (effective batch 4, as v1 and v2): length grouping puts
+# the longest examples (~4k tokens) together, and 4 of them need more than 140 GB without gradient checkpointing
+step env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True "$TRAIN_PY" scripts/train_sft_local.py --data sft-mix-v3:latest --lora-r 8 --no-grad-ckpt --seed 0 \
+  --batch 2 --grad-accum 2 --epochs 1 --eval-steps 250 --group-by-length --keep-last || fail "training"
 V3=$("$PY" - "$NAME" <<'PYEOF'
 import sys
 from pathlib import Path

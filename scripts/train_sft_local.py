@@ -159,6 +159,9 @@ def main() -> None:
     ap.add_argument("--eval-steps", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-grad-ckpt", action="store_true")
+    ap.add_argument("--grad-accum", type=int, default=1,
+                    help="micro-batches per optimizer step (effective batch = batch x grad-accum): the same "
+                         "training with less memory, e.g. --batch 2 --grad-accum 2 for long examples without checkpointing")
     ap.add_argument("--group-by-length", action="store_true",
                     help="batch examples of similar length (less padding; v3, whose lengths vary more)")
     ap.add_argument("--keep-last", action="store_true",
@@ -229,9 +232,9 @@ def main() -> None:
     gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
     peak = args.peak_tflops or peak_for(gpu)
     world = int(os.environ.get("WORLD_SIZE", "1"))
-    steps_per_epoch = math.ceil(len(train_enc) / (args.batch * world))
+    steps_per_epoch = math.ceil(len(train_enc) / (args.batch * args.grad_accum * world))
     total_steps = args.max_steps if smoke else math.ceil(steps_per_epoch * args.epochs)
-    run.config.update({"gpu": gpu, "peak_tflops": peak, "world_size": world, "global_batch": args.batch * world,
+    run.config.update({"gpu": gpu, "peak_tflops": peak, "world_size": world, "global_batch": args.batch * args.grad_accum * world,
                        "train_conversations": len(train_enc), "val_conversations": len(val_enc),
                        "truncated_examples": truncated, "dropped_long_examples": dropped_long,
                        "mean_seq_len": sum(lens) / len(lens),
@@ -245,7 +248,7 @@ def main() -> None:
             output_dir=f"runs/{name}", num_train_epochs=args.epochs, max_steps=args.max_steps,
             learning_rate=args.lr, lr_scheduler_type="cosine", warmup_steps=max(1, int(0.1 * total_steps)),
             per_device_train_batch_size=args.batch, per_device_eval_batch_size=args.batch,
-            gradient_accumulation_steps=1, bf16=True, gradient_checkpointing=not args.no_grad_ckpt,
+            gradient_accumulation_steps=args.grad_accum, bf16=True, gradient_checkpointing=not args.no_grad_ckpt,
             train_sampling_strategy="group_by_length" if args.group_by_length else "random",
             gradient_checkpointing_kwargs={"use_reentrant": False}, logging_steps=5,
             eval_strategy="steps", eval_steps=args.eval_steps, save_strategy="steps", save_steps=args.eval_steps,

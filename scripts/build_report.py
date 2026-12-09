@@ -43,8 +43,18 @@ CATEGORY = {"fiscal_year": "年度 (fiscal year)", "half_year": "上期/下期 (
 
 # ---------- evidence from results/ (and W&B for training) ----------
 
-def eval_files() -> list[Path]:
-    return sorted(p for p in RESULTS.glob("*_t*.jsonl") if TRIAL.search(p.stem))
+# the v3 test sets on unseen databases (build_mix.py); their results carry the name, e.g. ...-n3-bird_dev_ja_t0
+SPLITS = {"manufacturing_ja": "Manufacturing (BIRD works_cycles, beer_factory)",
+          "spider_dev_ja": "Spider dev (human Japanese)", "bird_dev_ja": "BIRD dev (translated)"}
+
+
+def split_of(stem: str) -> str:
+    """The test set of a result file: factory_eval, or one of SPLITS."""
+    return next((s for s in SPLITS if config_of(stem).endswith("-" + s)), "factory_eval")
+
+
+def eval_files(split: str = "factory_eval") -> list[Path]:
+    return sorted(p for p in RESULTS.glob("*_t*.jsonl") if TRIAL.search(p.stem) and split_of(p.stem) == split)
 
 
 def config_of(stem: str) -> str:
@@ -816,6 +826,7 @@ def build_blocks(ev: dict, a: dict, t: dict):
     biz = ["biz/automation_rate", "biz/wrong_rate", "biz/escalation_rate"]
     casc = [f"{c}/mismatch/{m}" for m in ("automation", "wrong") for c in ("student-only", "large-only", "cascade")]
     training_filter = "Tags() not in ['sandbox-superseded', 'smoke']"
+    factory_filter = "Config('split') == 'factory_eval'"  # the v3 tests on other databases have their own section
     return [
         wr.P("This report was created from metrics logged to W&B over the course of evaluation, training, serving "
              "benchmarks and simulated production. Scroll to explore the benchmark runs, panels and commentary. Panels "
@@ -838,7 +849,7 @@ def build_blocks(ev: dict, a: dict, t: dict):
                            y="biz/automation_rate"),
             wr.BarPlot(title="Execution accuracy", metrics=["accuracy"]),
             wr.WeavePanelSummaryTable(table_name="policy_curve"),
-        ], groupby=by_config),
+        ], groupby=by_config, filters=factory_filter),
         wr.P(t["bench"]),
         wr.MarkdownBlock(t["bench_table"] or "_No evaluation results yet._"),
         wr.H1("3. The 年度 guardrail: catching confidently wrong answers"),
@@ -852,7 +863,7 @@ def build_blocks(ev: dict, a: dict, t: dict):
             wr.BarPlot(title="What the guardrail did", metrics=["guard/prevented", "guard/false_alarms", "guard/missed"]),
             wr.BarPlot(title="Safe automation: confidence only vs with guardrail",
                        metrics=["biz_noguard/automation_rate", "biz/automation_rate"]),
-        ], groupby=by_config),
+        ], groupby=by_config, filters=factory_filter),
         wr.P(t["guard"]),
         wr.H1("4. Cascade: does a cheaper first tier pay?"),
         grid("Cascade", "cascade-report", [
