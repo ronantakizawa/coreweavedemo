@@ -58,6 +58,9 @@ def presets() -> dict[str, dict]:
         "vllm-qwen3-4b-sft-r8": {"model_name": "qwen3-4b-sft-r8", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
         # The same rank-8 LoRA trained on sft-gold-v2 (varied aliases + failed-query recoveries): the data fix.
         "vllm-qwen3-4b-sft-v2": {"model_name": "qwen3-4b-sft-v2", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
+        # Rank-8 LoRA trained on sft-mix-v3: Spider and BIRD in Japanese plus the fiscal-calendar examples, with the
+        # glossary in the system prompt (run it with --glossary).
+        "vllm-qwen3-4b-sft-v3": {"model_name": "qwen3-4b-sft-v3", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
     }
     # Untracked extra presets for side experiments (e.g. another OpenAI-compatible provider), same fields.
     local = Path(__file__).resolve().parents[2] / "presets.local.json"

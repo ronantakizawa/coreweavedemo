@@ -75,7 +75,13 @@ async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, tri
                            "error": repr(e)[:300]}
                 pred.output = out
                 with pred.log_score("execution_accuracy") as s:
-                    s.value = acc = execution_accuracy(out, r["gold_sql"], r["ordered"], r["db"], r["category"])
+                    try:  # in a thread (the gold and predicted queries can be slow on large databases)
+                        acc = await asyncio.to_thread(execution_accuracy, out, r["gold_sql"], r["ordered"],
+                                                      r["db"], r["category"])
+                    except Exception as e:  # noqa: BLE001 - e.g. the gold query timed out under load
+                        print(f"scorer error on {r['id']}: {e!r}"[:300])
+                        acc = {"correct": False, "failure_type": "scorer_error"}
+                    s.value = acc
                 with pred.log_score("answer_grounded") as s:
                     s.value = grd = answer_grounded(out)
                 with pred.log_score("efficiency") as s:
@@ -152,7 +158,10 @@ def main() -> None:
         agent = SqlAgent(project=WEAVE_PROJECT if "wandb.ai" in cfg["base_url"] else None,
                          glossary=args.glossary, vote_n=args.vote, escalate_threshold=args.threshold,
                          guard=args.guard, **cfg)
-        name = f"{key}{'-glossary' if args.glossary else ''}-n{args.vote}"
+        # other test sets (build_mix.py: spider_dev_ja, bird_dev_ja, manufacturing_ja) carry their name, so they can't
+        # overwrite the factory results, whose names stay as they were
+        name = (f"{key}{'-glossary' if args.glossary else ''}-n{args.vote}"
+                + ("" if args.split == "factory_eval" else f"-{args.split}"))
         assumptions = load_assumptions(ROOT / "business_assumptions.json")
         if not price_for(cfg["model_name"], PRICES):
             print(f"WARNING: no price for {cfg['model_name']} in prices.json; cost and savings will be incomplete")

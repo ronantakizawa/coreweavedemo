@@ -159,6 +159,11 @@ def main() -> None:
     ap.add_argument("--eval-steps", type=int, default=10)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--no-grad-ckpt", action="store_true")
+    ap.add_argument("--group-by-length", action="store_true",
+                    help="batch examples of similar length (less padding; v3, whose lengths vary more)")
+    ap.add_argument("--keep-last", action="store_true",
+                    help="keep the final weights instead of the lowest-validation-loss checkpoint (the validation "
+                         "set is the logistics domain only; on a mix of other data it would favour early checkpoints)")
     ap.add_argument("--max-steps", type=int, default=-1, help="smoke test: stop after N optimizer steps")
     ap.add_argument("--peak-tflops", type=float)
     ap.add_argument("--show-example", action="store_true", help="print one rendered training example and exit")
@@ -180,7 +185,7 @@ def main() -> None:
     # runs the (traced) tools, which would log build-time tool calls into the project's Traces.
     val_src = read_jsonl(DATA / "logistics_val.jsonl")
     val_rows = [gold_trajectory(r) for r in val_src]
-    data_tag = args.data.split(":")[0].removeprefix("sft-gold").lstrip("-")  # "" for sft-gold, "v2" for sft-gold-v2
+    data_tag = args.data.split(":")[0].removeprefix("sft-gold").removeprefix("sft-").lstrip("-")  # "", "v2", "mix-v3"
     name = (f"{'smoke-' if smoke else ''}local-{args.model.split('/')[-1]}-r{args.lora_r}"
             f"{'-nockpt' if args.no_grad_ckpt else ''}{'-' + data_tag if data_tag else ''}-s{args.seed}")
     run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="train", name=name,
@@ -192,11 +197,16 @@ def main() -> None:
     train_rows = read_jsonl(next(train_dir.glob("*.jsonl")))
     train_qs = {r["messages"][1]["content"] for r in train_rows}
     assert not train_qs & {r["question"] for r in val_src}, "validation question also in training data"
+    if train_rows[0]["messages"][0].get("role") == "system":  # validate under the training system prompt
+        for v in val_rows:  # (v3 trains with the glossary in it; sft-gold and v2 without, so no change there)
+            v["messages"][0] = dict(train_rows[0]["messages"][0])
 
     train_enc = [encode(tok, r, args.max_len) for r in train_rows]
+    dropped_long = sum(e["n_tokens"] > args.max_len for e in train_enc)
+    train_enc = [e for e in train_enc if e["n_tokens"] <= args.max_len]  # a cut-off example teaches a cut-off answer
     val_enc = [encode(tok, r, args.max_len) for r in val_rows]
     lens = [e["n_tokens"] for e in train_enc]
-    truncated = sum(n > args.max_len for n in lens) + sum(e["n_tokens"] > args.max_len for e in val_enc)
+    truncated = sum(e["n_tokens"] > args.max_len for e in val_enc)
     attn_t = sum(n * n for n in lens) / sum(lens)  # token-weighted mean length (attention cost grows with T^2)
 
     def as_ds(rows):
@@ -223,7 +233,8 @@ def main() -> None:
     total_steps = args.max_steps if smoke else math.ceil(steps_per_epoch * args.epochs)
     run.config.update({"gpu": gpu, "peak_tflops": peak, "world_size": world, "global_batch": args.batch * world,
                        "train_conversations": len(train_enc), "val_conversations": len(val_enc),
-                       "truncated_examples": truncated, "mean_seq_len": sum(lens) / len(lens),
+                       "truncated_examples": truncated, "dropped_long_examples": dropped_long,
+                       "mean_seq_len": sum(lens) / len(lens),
                        "attn_weighted_seq_len": attn_t, "matmul_params": n_matmul, "lora_params": n_lora,
                        "trainable_dtypes": trainable_dtypes, "flops_per_token": flops_per_token,
                        "total_steps": total_steps}, allow_val_change=True)
@@ -235,9 +246,10 @@ def main() -> None:
             learning_rate=args.lr, lr_scheduler_type="cosine", warmup_steps=max(1, int(0.1 * total_steps)),
             per_device_train_batch_size=args.batch, per_device_eval_batch_size=args.batch,
             gradient_accumulation_steps=1, bf16=True, gradient_checkpointing=not args.no_grad_ckpt,
+            train_sampling_strategy="group_by_length" if args.group_by_length else "random",
             gradient_checkpointing_kwargs={"use_reentrant": False}, logging_steps=5,
             eval_strategy="steps", eval_steps=args.eval_steps, save_strategy="steps", save_steps=args.eval_steps,
-            load_best_model_at_end=True, metric_for_best_model="eval_loss", greater_is_better=False,
+            load_best_model_at_end=not args.keep_last, metric_for_best_model="eval_loss", greater_is_better=False,
             save_total_limit=2, seed=args.seed, data_seed=args.seed, report_to="wandb", run_name=name),
         train_dataset=as_ds(train_enc), eval_dataset=as_ds(val_enc),
         data_collator=DataCollatorForSeq2Seq(tokenizer=tok, padding=True, label_pad_token_id=-100, pad_to_multiple_of=8),
@@ -249,11 +261,14 @@ def main() -> None:
     run.summary["eval/base_loss"] = base["eval_loss"]
     t0 = time.perf_counter()
     out = trainer.train()
-    best_dir = f"runs/{name}/best"
+    best_dir = f"runs/{name}/{'final' if args.keep_last else 'best'}"
     trainer.save_model(best_dir)
     best = trainer.state.best_metric
     run.summary.update({"eval/best_loss": best, "eval/best_vs_base": best - base["eval_loss"] if best else None,
                         "best_checkpoint": trainer.state.best_model_checkpoint,
+                        "eval/final_loss": next((h["eval_loss"] for h in reversed(trainer.state.log_history)
+                                                 if "eval_loss" in h), None),
+                        "adapter_weights": "final" if args.keep_last else "best",
                         "perf/mfu_mean": sum(perf.mfu) / len(perf.mfu) if perf.mfu else None,
                         "perf/mfu_median": sorted(perf.mfu)[len(perf.mfu) // 2] if perf.mfu else None,
                         "perf/train_wall_s": time.perf_counter() - t0, "train_loss_final": out.training_loss})
@@ -262,9 +277,10 @@ def main() -> None:
                                  metadata={"base_model": args.model, "lora_r": args.lora_r, "seed": args.seed,
                                            "grad_ckpt": not args.no_grad_ckpt, "best_eval_loss": best,
                                            "base_eval_loss": base["eval_loss"],
-                                           "best_checkpoint": trainer.state.best_model_checkpoint})
+                                           "best_checkpoint": trainer.state.best_model_checkpoint,
+                                           "weights": "final" if args.keep_last else "best"})
         adapter.add_dir(best_dir)
-        run.log_artifact(adapter, aliases=["best"])
+        run.log_artifact(adapter, aliases=["final" if args.keep_last else "best"])
     run.finish()
 
 

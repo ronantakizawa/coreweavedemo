@@ -5,6 +5,7 @@ One function, run_episode(), drives the agent. It is shared by:
   - scripts/simulate_traffic.py (Agents view / Agent Lens: conversation -> turn -> chat/tool spans),
   - scripts/train_sft_serverless.py (validation of each trained checkpoint).
 """
+import asyncio
 import contextlib
 import json
 import os
@@ -53,7 +54,25 @@ TOOLS = [
 
 
 def db_path(db: str) -> str:
+    """A database name under DATA_DIR (factory, logistics), or the path of any SQLite file (Spider, BIRD)."""
+    if db.endswith((".sqlite", ".db")) or os.sep in db:
+        return db
     return str(DATA_DIR / f"{db}.db")
+
+
+def json_default(v):
+    """JSON for values sqlite returns that JSON can't hold (BLOBs)."""
+    return f"<{len(v)} bytes>" if isinstance(v, (bytes, bytearray, memoryview)) else str(v)
+
+
+def _short(v):
+    """A sample-row value as the model sees it: long text cut at 60 characters, binary as its size. Real-world
+    tables (BIRD) hold long descriptions and blobs that would flood the context; the factory tables are unaffected."""
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return json_default(v)
+    if isinstance(v, str) and len(v) > 60:
+        return v[:60] + "…"
+    return v
 
 
 def _list_tables(path: str) -> str:
@@ -72,7 +91,7 @@ def _get_schema(path: str, table: str) -> str:
         if not row:
             return f"ERROR: テーブル {table} は存在しません。list_tables で確認してください。"
         sample = con.execute(f'SELECT * FROM "{table.replace(chr(34), chr(34) * 2)}" LIMIT 3').fetchall()
-        return row[0] + "\n-- sample rows: " + json.dumps(sample, ensure_ascii=False)
+        return row[0] + "\n-- sample rows: " + json.dumps([[_short(v) for v in r] for r in sample], ensure_ascii=False)
     finally:
         con.close()
 
@@ -97,8 +116,8 @@ def execute_tool(path: str, name: str, args_json: str) -> tuple[str, dict]:
         rows, cols, err = run_sql(path, sql)
         if err:
             return f"ERROR: {err}", {"sql": sql, "error": True}
-        return json.dumps({"columns": cols, "rows": rows[:20], "row_count": len(rows)}, ensure_ascii=False), \
-            {"sql": sql, "rows": rows, "error": False}
+        return json.dumps({"columns": cols, "rows": rows[:20], "row_count": len(rows)}, ensure_ascii=False,
+                          default=json_default), {"sql": sql, "rows": rows, "error": False}
     return f"ERROR: unknown tool {name}", {"error": True}
 
 
@@ -221,7 +240,8 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
         for call_id, name, arguments in calls:
             tool_calls += 1
             with _span(agent_spans, weave.start_tool, name=name, arguments=arguments, tool_call_id=call_id) as tool:
-                text, info = execute_tool(path, name, arguments)
+                # in a thread: a slow query on a large database must not stall the other episodes in flight
+                text, info = await asyncio.to_thread(execute_tool, path, name, arguments)
                 if agent_spans:
                     tool.result = text
             if info.get("error"):
@@ -263,7 +283,6 @@ async def run_voted(client: AsyncOpenAI, model: str, question: str, db: str, n: 
     This is the strongest cheap baseline in the earlier text-to-SQL lab (it beat fine-tuning on
     accuracy at 7.8x the cost), so every comparison here reports it, with its cost.
     """
-    import asyncio
     kw.pop("temperature", None)
     results = await asyncio.gather(*(run_episode(client, model, question, db, temperature=0.7, **kw)
                                      for _ in range(n)))
