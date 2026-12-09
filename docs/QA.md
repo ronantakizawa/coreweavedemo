@@ -25,6 +25,16 @@ the first next step.
 wrong number reaching a manager); the rates are measured. The Business case page in the console recomputes everything
 when you move them, and the sensitivity run (`business_report.py --volume 500 --max-wrong 0.02`) is logged.
 
+**Isn't synthetic data a weakness?** For the absolute numbers, yes; for the method, no. It was a constraint (an
+invented customer, no company data) and a choice: Japanese fiscal-calendar questions (年度, 四半期, 令和) over a company
+database, with exact answers checked by execution, don't exist publicly. Spider and BIRD are English; MultiSpider
+translates Spider's generic questions into Japanese, with no business calendar. The limits are real: the 117 test
+questions come from 26 phrasings, training uses the same sentence patterns on another database, and the schemas are
+small and clean (one renamed column, カテゴリ vs 製品区分, broke the student on 10 of 11 questions). So the effects
+(glossary +22 points, the guardrail, the data fix +50, the cascade) are trustworthy as directions; 94%, 98% and "0
+wrong" are not a forecast for real users. Week one with a customer: 50-100 questions written by their staff, scored by
+execution, and the escalations their analysts correct become the training data.
+
 **Why 3 samples and agreement as confidence?** It needs no model internals, works on any API model, and turns into a
 threshold the customer can set. It triples the cost per question ($0.00075 is still under ¥0.12). The guardrail covers
 its blind spot: three samples that share a misreading agree.
