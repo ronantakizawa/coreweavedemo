@@ -1,6 +1,6 @@
 # Project summary
 
-Status as of **Wednesday, December 9, 2026, 10:35 JST**. Interview: Thursday, December 17 (assumed).
+Status as of **Wednesday, December 9, 2026, 11:00 JST**. Interview: Thursday, December 17 (assumed).
 
 A demo for a CoreWeave ASA interview: an assistant that answers Japanese data questions for an invented manufacturer
 (5 plants). It writes SQL against the plant database, and it hands the question to an analyst when it isn't sure.
@@ -65,7 +65,7 @@ already needs.
 | Dec 9, 03:30–08:00 | Report fixes (GPU price verified at $5.40/h), failure analysis, Agents view and Forge link fixes, automations, views, MCP loop, the v2 training-data fix, CFO page, docs. |
 | Dec 9, 08:38–08:55 | **v2 retrain** (17 min, ~$1.50): student 33% → 83%. |
 | Dec 9, 09:00–10:15 | Cascade with v2 reaches 98%. GPU telemetry forwarded from Nebius to W&B, deck charts made, report and docs updated, a real-data plan, translation model chosen from WMT26. |
-| Dec 9, 10:19– | **Translation job running** (section 7). |
+| Dec 9, 10:19–10:45 | **Translation job** (section 7): bake-off, then all of BIRD translated. Published as [ronantakizawa/BIRD-SQL-Japanese](https://huggingface.co/datasets/ronantakizawa/BIRD-SQL-Japanese). |
 
 ## 4. Results (117 held-out factory questions, 3 runs each unless noted)
 
@@ -139,7 +139,7 @@ token, when the data must stay in-house, or at higher volume.
   incident.
 - **Two VMs:**
   - `ja-sql-gpu-dev` (training): stopped. To be deleted by you; its setup logs exist only on its disk.
-  - `ja-sql-gpu-cu13` (serving and pipelines): running the translation job.
+  - `ja-sql-gpu-cu13` (serving, pipelines, translation): stopped.
 - **Safety net:** unattended jobs run under `scripts/watch_vm.sh`. It shows a heartbeat, makes errors visible,
   refuses to start if the Nebius login (12 hours) expires before its time limit, and stops the VM through the API.
   Afterwards it forwards the GPU telemetry and VM logs to W&B.
@@ -178,13 +178,21 @@ token, when the data must stay in-house, or at higher volume.
   | DeepSeek-V4-Pro | 83.2 plain, 90.4 as a draft-review-refine agent | needs 8 GPUs |
   | gpt-oss-120b | 78.2 | open |
 
-- **Running now:** a bake-off on Spider dev against MultiSpider's human Japanese (COMET, chrF, values kept). The
-  winner then translates BIRD.
-- **First finding:** Lumen translates database values ('France' → フランス), which breaks the gold SQL. It lost them
-  in 213 of the 318 questions with values. Qingqiu lost them in 17.
-- **Change made:** the selection rule now puts value preservation first. If Lumen's quality is still needed, the next
-  step is to swap values for placeholders before translation and restore them after.
-- **W&B lineage:** `text2sql-sources` (logged) → translation run → `translation-bakeoff`, `bird-ja` (pending).
+- **Bake-off** on Spider dev (1,034 questions) against MultiSpider's human Japanese:
+
+  | Model | COMET | chrF | Database values kept |
+  |---|---|---|---|
+  | **Qingqiu-MT-9B (chosen)** | 0.898 | 36.6 | **94.7%** |
+  | gpt-oss-120b | 0.904 | 39.8 | 87.7% |
+  | Lumen | 0.901 | 36.1 | 33.0% |
+
+  Quality was close, so value preservation decided it. Lumen translates database values ('France' → フランス), which
+  breaks the gold SQL. The selection rule was changed to put values first before the job reached that step.
+- **Result:** all 10,962 public BIRD questions translated (9,428 train, 1,534 dev); 97.1% pass every check, and the
+  rest are marked. The translation took about 25 minutes on the H200, ~$2.
+- **Published:** [ronantakizawa/BIRD-SQL-Japanese](https://huggingface.co/datasets/ronantakizawa/BIRD-SQL-Japanese)
+  on Hugging Face (CC BY-SA 4.0, Parquet, card in your usual format; `scripts/publish_hf_dataset.py`).
+- **W&B lineage:** `text2sql-sources` → `translate-bird-ja` run → `translation-bakeoff` and `bird-ja`.
 
 ## 8. In W&B (Forge)
 
@@ -208,7 +216,9 @@ token, when the data must stay in-house, or at higher volume.
 - add credits to W&B Inference, OpenAI or Token Factory, if you want serverless.
 
 **Next work:**
-1. Finish the translation (bake-off result, then BIRD in Japanese).
+1. Build the mixed training set: Spider (MultiSpider, human Japanese) plus BIRD-SQL-Japanese plus the calendar data,
+   converted into the agent's tool-calling format and checked by running the SQL. The BIRD databases (33 GB for
+   train) are still to download.
 2. Fix v2's two known gaps: column-name variety, empty-result recovery and the glossary in the training prompt.
 3. Add about 300 more fiscal-calendar test questions in new phrasings, and real human-written questions.
 4. The proposed model-size comparison: Qwen3-4B vs 14B × v2 vs v3 data (~$8). The full 18,000-question training run
