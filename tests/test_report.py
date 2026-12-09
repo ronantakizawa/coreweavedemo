@@ -132,31 +132,37 @@ def test_realias_keeps_meaning():
 
 
 def test_v3_section():
-    # every model x test set cell comes from the right group; paired tests and the cascade read in the right order
-    def g(acc, auto, n=100, trials=1):
+    # every model x test set cell comes from the right group; lenient numbers, paired tests and the cascade read
+    # in the right order
+    def g(acc, auto, n=100, trials=1, wrong=0.0):
         st = lambda x: {"mean": x, "min": x, "max": x}  # noqa: E731
-        return {"accuracy": st(acc), "automation": st(auto), "n": n, "trials": trials}
+        return {"accuracy": st(acc), "automation": st(auto), "wrong": st(wrong), "n": n, "trials": trials}
     student, base, big = R.V3_ROWS[2][0], R.V3_ROWS[0][0], R.V3_ROWS[3][0]
+    m = "manufacturing_ja"
     groups = {(student, "factory_eval"): g(0.85, 0.80, 117, 3), (R.V3_ROWS[1][0], "factory_eval"): g(0.826, 0.826, 117, 3),
-              (f"{student}-manufacturing_ja", "manufacturing_ja"): g(0.50, 0.30, 560),
-              (f"{base}-manufacturing_ja", "manufacturing_ja"): g(0.30, 0.0, 560),
-              (f"{big}-manufacturing_ja", "manufacturing_ja"): g(0.60, 0.40, 560)}
-    casc = {"manufacturing_ja": {"automation": {"mean": 0.45}, "wrong": {"mean": 0.005},
-                                 "large_model_share": {"mean": 0.6}, "all_meet": True, "runs": 1}}
-    paired = [{"a": f"{base}-manufacturing_ja_t0", "b": f"{student}-manufacturing_ja_t0", "acc_a": 0.30,
-               "acc_b": 0.50, "diff_b_minus_a": 0.20, "mcnemar_p": 1e-9},
-              {"a": f"{big}-manufacturing_ja_t0", "b": f"{student}-manufacturing_ja_t0", "acc_a": 0.60,
-               "acc_b": 0.50, "diff_b_minus_a": -0.10, "mcnemar_p": 0.001}]
-    ev = {"v3": {"groups": groups, "cascades": casc, "mix": {"spider/kept": 6997, "bird/kept": 7896},
-                 "training": {"train_conversations": 15629, "dropped_long_examples": 94}}, "paired": paired}
+              (f"{student}-{m}", m): g(0.48, 0.30, 560), (f"{base}-{m}", m): g(0.18, 0.0, 560),
+              (f"{big}-{m}", m): g(0.32, 0.20, 560)}
+    lenient = dict(groups) | {(f"{student}-{m}", m): g(0.49, 0.31, 560, wrong=0.01),
+                              (f"{big}-{m}", m): g(0.50, 0.40, 560, wrong=0.005)}
+    casc = {m: {"automation": {"mean": 0.45}, "wrong": {"mean": 0.005}, "large_model_share": {"mean": 0.6},
+                "all_meet": True, "runs": 1}}
+    lp = [{"a": f"{base}-{m}_t0", "b": f"{student}-{m}_t0", "acc_a": 0.26, "acc_b": 0.49, "diff_b_minus_a": 0.23,
+           "mcnemar_p": 1e-9, "bootstrap_ci": [0.2, 0.26], "only_a_right": 5, "only_b_right": 130},
+          {"a": f"{big}-{m}_t0", "b": f"{student}-{m}_t0", "acc_a": 0.504, "acc_b": 0.489, "diff_b_minus_a": -0.014,
+           "mcnemar_p": 0.58, "bootstrap_ci": [-0.061, 0.030], "only_a_right": 84, "only_b_right": 76}]
+    ev = {"v3": {"groups": groups, "lenient_groups": lenient, "cascades": casc, "lenient_cascades": casc,
+                 "lenient_paired": lp, "mix": {"spider/kept": 6997, "bird/kept": 7896},
+                 "training": {"train_conversations": 15629, "dropped_long_examples": 94}}, "paired": []}
     t = R.v3_text(ev)
     rows = t["table"].splitlines()
-    assert rows[0].startswith("| Accuracy · safe automation | Factory calendar (117 × 3) | Manufacturing"), rows[0]
+    assert rows[0].startswith("| Accuracy: strict / lenient | Factory calendar (117 × 3) | Manufacturing"), rows[0]
     v3row = next(r for r in rows if r.startswith("| Student v3"))
-    assert "85.0% · 80.0%" in v3row and "50.0% · 30.0%" in v3row and v3row.endswith("– |"), v3row
-    assert rows[-1].startswith("| Cascade") and "– · 45.0%" in rows[-1], rows[-1]
-    assert "against 30.0% before fine-tuning (+20.0 points" in t["results"], t["results"]
-    assert "gpt-oss-120b 60.0% (+10.0 points above v3)" in t["results"], t["results"]
+    assert "85.0% / 85.0%" in v3row and "48.0% / 49.0%" in v3row and v3row.endswith("– |"), v3row
+    biz = t["biz_table"].splitlines()
+    assert biz[-1].startswith("| Cascade") and "45.0% · 0.5%" in biz[-1], biz[-1]
+    assert "| gpt-oss-120b | " in t["biz_table"] and "40.0% · 0.5%" in t["biz_table"]
+    assert "Manufacturing (BIRD works_cycles, beer_factory) (lenient): v3 49.0% against 26.0%" in t["results"], t["results"]
+    assert "gpt-oss-120b 50.4% (-1.4 points for v3, 95% CI -6.1 to +3.0, p = 0.58" in t["results"], t["results"]
     assert "the large model took 60.0%" in t["results"] and "15,629 conversations" in t["intro"]
     assert R.v3_text({"v3": None})["table"] == ""
 

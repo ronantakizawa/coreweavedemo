@@ -52,3 +52,20 @@ for s in "" -manufacturing_ja -spider_dev_ja -bird_dev_ja; do
   files=$(ls $R/*-n3"$s"_t0.jsonl 2>/dev/null | grep -E "(sft-v3|qwen3-4b-glossary|gpt-oss-120b-glossary|sft-v2-n3)" )
   [ -n "$files" ] && step $PY scripts/business_report.py $files
 done
+
+# lenient scoring: an answer whose result contains the gold result also counts (extra columns allowed), because
+# strict execution accuracy rewards the benchmark's answer format, which the fine-tune learned. Needs the test
+# databases copied from the VM: V3DB=<copy of ~/v3db> scripts/analyze_v3.sh
+if [ -n "${V3DB:-}" ]; then
+  L=$R/lenient
+  step $PY scripts/rescore_lenient.py $R/vllm-*-n3-manufacturing_ja_t0.jsonl $R/vllm-*-n3-spider_dev_ja_t0.jsonl \
+    $R/vllm-*-n3-bird_dev_ja_t0.jsonl $R/$BASE"_t"*.jsonl $R/$V2"_t"*.jsonl $R/$V3"_t"*.jsonl $R/$BIG"_t"*.jsonl \
+    --db-root "$V3DB" --log
+  for s in manufacturing_ja spider_dev_ja bird_dev_ja; do
+    run_if $PY scripts/compare.py "$L/$BASE-${s}_t0.jsonl" "$L/$V3-${s}_t0.jsonl" --log --tag lenient
+    run_if $PY scripts/compare.py "$L/$BIG-${s}_t0.jsonl" "$L/$V3-${s}_t0.jsonl" --log --tag lenient
+    run_if $PY scripts/cascade_report.py --student "$L/$V3-${s}_t0.jsonl" --large "$L/$BIG-${s}_t0.jsonl" \
+      --out "$L/cascade_v3_$s.json" --name "cascade-v3-$s-lenient" --log
+  done
+  run_if $PY scripts/compare.py "$L/$V2-manufacturing_ja_t0.jsonl" "$L/$V3-manufacturing_ja_t0.jsonl" --log --tag lenient
+fi

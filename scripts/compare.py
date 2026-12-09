@@ -1,7 +1,9 @@
 """Paired comparison of two evaluation result files on the same questions.
 
-Usage: python scripts/compare.py results/A_t0.jsonl results/B_t0.jsonl [--log]
+Usage: python scripts/compare.py results/A_t0.jsonl results/B_t0.jsonl [--log] [--tag lenient]
   --log  also logs a W&B run (job_type paired-test) and writes results/paired_<A>_vs_<B>.json
+  --tag  a variant of the scoring (e.g. lenient, from rescore_lenient.py): writes results/<tag>/paired_... and
+         names the run paired-<tag>-..., so it doesn't replace the strict comparison of the same files
 """
 import json
 import sys
@@ -12,7 +14,7 @@ from _common import ENTITY, PROJECT, RESULTS, read_jsonl
 from ja_sql.stats import bootstrap_diff, mcnemar_exact, wilson
 
 
-def main(a_path: str, b_path: str, log: bool = False) -> None:
+def main(a_path: str, b_path: str, log: bool = False, tag: str = "") -> None:
     a = {r["id"]: r for r in read_jsonl(a_path)}
     b = {r["id"]: r for r in read_jsonl(b_path)}
     ids = sorted(set(a) & set(b))
@@ -45,10 +47,13 @@ def main(a_path: str, b_path: str, log: bool = False) -> None:
                "diff_b_minus_a": (sum(cb) - sum(ca)) / n, "bootstrap_ci": [lo, hi], "mcnemar_p": m["p_value"],
                "only_a_right": m["only_a"], "only_b_right": m["only_b"], "failure_types_a": fa, "failure_types_b": fb,
                "by_category": {c: {"n": k, "acc_a": x / k, "acc_b": y / k} for c, (k, x, y) in cats.items()}}
-        (RESULTS / f"paired_{na}_vs_{nb}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
+        out_dir = RESULTS / tag if tag else RESULTS
+        out_dir.mkdir(exist_ok=True)
+        (out_dir / f"paired_{na}_vs_{nb}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
         import wandb
-        run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="paired-test", name=f"paired-{na}-vs-{nb}",
-                         config={"a": na, "b": nb})
+        run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="paired-test",
+                         name=f"paired-{tag + '-' if tag else ''}{na}-vs-{nb}",
+                         config={"a": na, "b": nb, "scoring": tag or "strict"})
         run.summary.update({k: v for k, v in out.items() if isinstance(v, (int, float))} |
                            {"bootstrap_ci_low": lo, "bootstrap_ci_high": hi})
         run.log({"by_category": wandb.Table(columns=["category", "n", "acc_a", "acc_b"],
@@ -57,4 +62,5 @@ def main(a_path: str, b_path: str, log: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2], "--log" in sys.argv[3:])
+    rest = sys.argv[3:]
+    main(sys.argv[1], sys.argv[2], "--log" in rest, rest[rest.index("--tag") + 1] if "--tag" in rest else "")

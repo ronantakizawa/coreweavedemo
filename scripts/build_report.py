@@ -190,27 +190,41 @@ def v3_config(model: str, split: str) -> str:
 
 
 def v3_evidence(a: dict) -> dict | None:
-    """Each model's measures on each test set (mean over runs), and the cascade v3 -> gpt-oss-120b (guardrail on).
-    None until the v3 student has results."""
+    """Each model's measures on each test set (mean over runs) and the cascade v3 -> gpt-oss-120b (guardrail on),
+    under strict scoring (results/) and lenient scoring (results/lenient/, rescore_lenient.py: an answer whose
+    result contains the gold result also counts). None until the v3 student has results."""
     if not any(RESULTS.glob(f"{V3_ROWS[2][0]}*_t0.jsonl")):
         return None
-    groups = {}
-    for split in V3_SPLITS:
-        for g in group_trials([config_entry(p, a) for p in eval_files(split)]):
-            groups[(g["name"], split)] = g
-    cascades = {}
-    for split in V3_SPLITS:
-        files = (sorted(RESULTS.glob("cascade_v3_t*.json")) if split == "factory_eval"
-                 else [RESULTS / f"cascade_v3_{split}.json"])
-        rows = [r for f in files if f.exists() for r in json.loads(f.read_text())["rows"]
-                if r["config"] == "cascade" and r["guard"] == "mismatch"]
-        if rows:
-            cascades[split] = {k: stats([r[k] for r in rows]) for k in
-                               ("automation", "wrong", "escalated", "usd_per_question", "monthly_saving_yen",
-                                "large_model_share")} | {"all_meet": all(r["meets_target"] for r in rows),
-                                                         "runs": len(rows)}
+
+    def collect(root: Path) -> tuple[dict, dict, list]:
+        groups, cascades = {}, {}
+        for split in V3_SPLITS:
+            files = [p for p in sorted(root.glob("*_t*.jsonl")) if TRIAL.search(p.stem) and split_of(p.stem) == split]
+            for g in group_trials([config_entry(p, a) for p in files]):
+                groups[(g["name"], split)] = g
+            reps = (sorted(root.glob("cascade_v3_t*.json")) if split == "factory_eval"
+                    else [root / f"cascade_v3_{split}.json"])
+            rows = [r for f in reps if f.exists() for r in json.loads(f.read_text())["rows"]
+                    if r["config"] == "cascade" and r["guard"] == "mismatch"]
+            if rows:
+                cascades[split] = {k: stats([r[k] for r in rows]) for k in
+                                   ("automation", "wrong", "escalated", "usd_per_question", "monthly_saving_yen",
+                                    "large_model_share")} | {"all_meet": all(r["meets_target"] for r in rows),
+                                                             "runs": len(rows)}
+        paired = [json.loads(p.read_text()) for p in sorted(root.glob("paired_*.json"))]
+        return groups, cascades, paired
+
+    out = {}
+    out["groups"], out["cascades"], _ = collect(RESULTS)
+    lenient = RESULTS / "lenient"
+    if lenient.is_dir():
+        out["lenient_groups"], out["lenient_cascades"], out["lenient_paired"] = collect(lenient)
+        # the factory scores don't change under lenient scoring (checked: identical), so its cascades come from strict
+        for k, v in out["cascades"].items():
+            out["lenient_cascades"].setdefault(k, v)
     mix = RESULTS / "mix_v3_stats.json"
-    return {"groups": groups, "cascades": cascades, "mix": json.loads(mix.read_text()) if mix.exists() else None}
+    out["mix"] = json.loads(mix.read_text()) if mix.exists() else None
+    return out
 
 
 def evidence(a: dict, api=None) -> dict:
@@ -651,11 +665,15 @@ def training_text(ev: dict, ro: dict) -> str:
 
 
 def v3_text(ev: dict) -> dict[str, str]:
-    """The v3 section: what changed, a model x test-set table, and the paired and cascade results."""
+    """The v3 section: what changed, accuracy (strict and lenient) and business tables, paired and cascade results."""
     e3 = ev.get("v3")
     if not e3:
-        return {"intro": "Running: scripts/pipeline_v3.sh, then scripts/analyze_v3.sh.", "table": "", "results": ""}
+        return {"intro": "Running: scripts/pipeline_v3.sh, then scripts/analyze_v3.sh.", "table": "", "biz_table": "",
+                "results": ""}
     g, mix = e3["groups"], e3["mix"] or {}
+    lg = e3.get("lenient_groups") or {}
+    lc = e3.get("lenient_cascades") or e3["cascades"]
+    lp = e3.get("lenient_paired") or []
     tr = e3.get("training") or {}
     student, base, big = V3_ROWS[2][0], V3_ROWS[0][0], V3_ROWS[3][0]
     intro = ("v1 and v2 learned from our own generator: 166 questions on one logistics database. v3 keeps the model "
@@ -668,50 +686,67 @@ def v3_text(ev: dict) -> dict[str, str]:
                   f"returns nothing and the {tr.get('dropped_long_examples', 0)} longest, one epoch")
     intro += (", with the glossary in every system prompt. It is tested on databases it never saw: two manufacturing "
               "databases held out of BIRD (a bicycle maker and a beer factory), Spider dev (human Japanese) and BIRD "
-              "dev (translated), plus the factory calendar test.")
-
-    def cell(model: str, split: str) -> str:
-        x = g.get((v3_config(model, split), split))
-        return f"{pct(mean(x['accuracy']))} · {pct(mean(x['automation']))}" if x else "–"
+              "dev (translated), plus the factory calendar test. Strict execution accuracy, the benchmarks' own "
+              "measure, counts an answer with extra columns as wrong (the year and its count, when the question asks "
+              "for the year). A reader gets the answer either way, and a model fine-tuned on these benchmarks learns "
+              "their answer format, so each cell also shows lenient accuracy: the answer's result contains the gold "
+              "result exactly (scripts/rescore_lenient.py). The business numbers use lenient scoring.")
 
     def size(split: str) -> str:
-        x = next((v for (n, s), v in g.items() if s == split), None)
+        x = next((v for (n, s_), v in g.items() if s_ == split), None)
         return "" if not x else f" ({x['n']:,}" + (f" × {x['trials']}" if x["trials"] > 1 else "") + ")"
 
-    head = "| Accuracy · safe automation | " + " | ".join(V3_SPLITS[s] + size(s) for s in V3_SPLITS) + " |"
-    md = [head, "|---|" + "---|" * len(V3_SPLITS)]
-    md += [f"| {lab} | " + " | ".join(cell(m, s) for s in V3_SPLITS) + " |" for m, lab in V3_ROWS]
-    cs = e3["cascades"]
-    md.append("| Cascade: v3 first, then gpt-oss-120b | " + " | ".join(
-        f"– · {pct(cs[s]['automation']['mean'])}" if s in cs else "–" for s in V3_SPLITS) + " |")
+    def acc_cell(model: str, split: str) -> str:
+        x, y = g.get((v3_config(model, split), split)), lg.get((v3_config(model, split), split))
+        if not x:
+            return "–"
+        return f"{pct(mean(x['accuracy']))}" + (f" / {pct(mean(y['accuracy']))}" if y else "")
+
+    def biz_cell(model: str, split: str) -> str:
+        x = lg.get((v3_config(model, split), split)) or g.get((v3_config(model, split), split))
+        return f"{pct(mean(x['automation']))} · {pct(mean(x['wrong']))}" if x else "–"
+
+    heads = " | ".join(V3_SPLITS[s_] + size(s_) for s_ in V3_SPLITS)
+    acc = [f"| Accuracy: strict / lenient | {heads} |", "|---|" + "---|" * len(V3_SPLITS)]
+    acc += [f"| {lab} | " + " | ".join(acc_cell(m, s_) for s_ in V3_SPLITS) + " |" for m, lab in V3_ROWS]
+    biz = [f"| Safe automation · wrong (lenient) | {heads} |", "|---|" + "---|" * len(V3_SPLITS)]
+    biz += [f"| {lab} | " + " | ".join(biz_cell(m, s_) for s_ in V3_SPLITS) + " |" for m, lab in V3_ROWS]
+    biz.append("| Cascade: v3 first, then gpt-oss-120b | " + " | ".join(
+        f"{pct(lc[s_]['automation']['mean'])} · {pct(lc[s_]['wrong']['mean'])}" if s_ in lc else "–"
+        for s_ in V3_SPLITS) + " |")
+
+    def pair(a_model: str, split: str, pool: list) -> dict | None:
+        a_name, b_name = f"{v3_config(a_model, split)}_t0", f"{v3_config(student, split)}_t0"
+        return next((p_ for p_ in pool if p_["a"] == a_name and p_["b"] == b_name), None)
 
     out = []
     for split in SPLITS:
-        st, bs, bg = (g.get((v3_config(m, split), split)) for m in (student, base, big))
-        if not st:
+        pb, pg = pair(base, split, lp or ev["paired"]), pair(big, split, lp or ev["paired"])
+        if not (pb or pg):
             continue
-        pb = paired(ev, f"{v3_config(base, split)}_t0", f"{v3_config(student, split)}_t0")
-        pg = paired(ev, f"{v3_config(big, split)}_t0", f"{v3_config(student, split)}_t0")
-        line = f"{V3_SPLITS[split]}: v3 answers {pct(mean(st['accuracy']))} correctly"
+        line = f"{V3_SPLITS[split]} ({'lenient' if lp else 'strict'}):"
         if pb:
-            line += (f", against {pct(pb['acc_a'])} before fine-tuning ({pb['diff_b_minus_a'] * 100:+.1f} points, "
-                     f"McNemar p = {pb['mcnemar_p']:.2g})")
+            line += (f" v3 {pct(pb['acc_b'])} against {pct(pb['acc_a'])} before fine-tuning "
+                     f"({pb['diff_b_minus_a'] * 100:+.1f} points, McNemar p = {pb['mcnemar_p']:.2g})")
         if pg:
-            line += f"; gpt-oss-120b {pct(pg['acc_a'])} ({-pg['diff_b_minus_a'] * 100:+.1f} points above v3)"
+            line += (f"; gpt-oss-120b {pct(pg['acc_a'])} ({pg['diff_b_minus_a'] * 100:+.1f} points for v3, 95% CI "
+                     f"{pg['bootstrap_ci'][0] * 100:+.1f} to {pg['bootstrap_ci'][1] * 100:+.1f}, p = "
+                     f"{pg['mcnemar_p']:.2g}; v3 alone right on {pg['only_b_right']}, gpt-oss alone on "
+                     f"{pg['only_a_right']})")
         out.append(line + ".")
-    fv3, fv2 = g.get((student, "factory_eval")), g.get((V3_ROWS[1][0], "factory_eval"))
+    fv3, fv2, fbig = (g.get((m, "factory_eval")) for m in (student, V3_ROWS[1][0], big))
     if fv3 and fv2:
-        out.append(f"Factory calendar: v3 {pct(mean(fv3['accuracy']))} (safe automation "
-                   f"{pct(mean(fv3['automation']))}) against v2's {pct(mean(fv2['accuracy']))}, now with the glossary "
-                   "it was trained with.")
-    for split, c in cs.items():
-        single = g.get((v3_config(big, split), split))
+        out.append(f"Factory calendar: v3 {pct(mean(fv3['accuracy']))} over {fv3['trials']} runs against v2's "
+                   f"{pct(mean(fv2['accuracy']))}" + (f" and gpt-oss-120b's {pct(mean(fbig['accuracy']))}" if fbig else "")
+                   + " (lenient scoring changes nothing here).")
+    for split, c in lc.items():
+        single = (lg or g).get((v3_config(big, split), split))
         if single:
             out.append(f"Cascade on {V3_SPLITS[split].lower()}: {pct(c['automation']['mean'])} answered "
                        f"automatically and correctly ({pct(c['wrong']['mean'])} wrong), against "
                        f"{pct(mean(single['automation']))} for gpt-oss-120b alone; the large model took "
                        f"{pct(c['large_model_share']['mean'])} of the questions.")
-    return {"intro": intro, "table": "\n".join(md), "results": " ".join(out)}
+    return {"intro": intro, "table": "\n".join(acc), "biz_table": "\n".join(biz), "results": " ".join(out)}
 
 
 def failure_text(ev: dict, ro: dict) -> str:
@@ -1000,6 +1035,7 @@ def build_blocks(ev: dict, a: dict, t: dict):
         wr.H1("6. Real data: does the student hold up on databases it never saw?"),
         wr.P(t["v3"]["intro"]),
         wr.MarkdownBlock(t["v3"]["table"] or "_No v3 results yet._"),
+        wr.MarkdownBlock(t["v3"]["biz_table"] or "_No v3 results yet._"),
         wr.P(t["v3"]["results"]),
         grid("Tests on unseen databases", "eval-", [
             wr.BarPlot(title="Execution accuracy by test set", metrics=["accuracy"]),
@@ -1039,7 +1075,7 @@ def markdown(ev: dict, a: dict, t: dict) -> str:
           "## 3. The 年度 guardrail", "", t["guard"], "", "## 4. Cascade", "", t["cascade"], "", t["cascade_table"], "",
           "## 5. Fine-tuning a 4B student", "", t["training"], "", t["failures"], "", t["mined"], "",
           "## 6. Real data: does the student hold up on databases it never saw?", "", t["v3"]["intro"], "",
-          t["v3"]["table"], "", t["v3"]["results"], "",
+          t["v3"]["table"], "", t["v3"]["biz_table"], "", t["v3"]["results"], "",
           "## 7. Serving cost: self-hosted vs serverless", "", t["serving"], "", t["serving_table"], "",
           "## 8. Production monitoring", "", t["prod"], "", "## What we'd do next", ""] + \
          [f"- {x}" for x in next_steps(ev, a)] + ["", "## Method notes and caveats", ""] + [f"- {x}" for x in CAVEATS]
