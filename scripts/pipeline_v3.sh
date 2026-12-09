@@ -107,6 +107,7 @@ nohup "$VLLM" serve Qwen/Qwen3-4B-Instruct-2507 --port 8002 --gpu-memory-utiliza
 wait_healthy 8002 || { tail -n 30 ~/vllm-small-v3.log; fail "student server"; }
 
 # --- 5. evaluations: two chains in parallel; a failed evaluation is logged and the chain goes on
+# (wait for the two chains by pid: a bare `wait` also waits for the model servers started above, which never exit)
 (
   step "$PY" scripts/run_eval.py --models vllm-qwen3-4b-sft-v3 --glossary --trials 3 --concurrency 16
   for s in manufacturing_ja spider_dev_ja bird_dev_ja; do
@@ -114,12 +115,14 @@ wait_healthy 8002 || { tail -n 30 ~/vllm-small-v3.log; fail "student server"; }
   done
   step "$PY" scripts/run_eval.py --models vllm-qwen3-4b-sft-v2 --split manufacturing_ja --concurrency 24
 ) > ~/v3-student.log 2>&1 &
+STUDENT_CHAIN=$!
 (
   for s in manufacturing_ja spider_dev_ja bird_dev_ja; do
     step "$PY" scripts/run_eval.py --models vllm-gpt-oss-120b --glossary --split "$s" --concurrency 16
   done
 ) > ~/v3-large.log 2>&1 &
-wait
+LARGE_CHAIN=$!
+wait "$STUDENT_CHAIN" "$LARGE_CHAIN"
 grep -h "exit=" ~/v3-student.log ~/v3-large.log
 pkill -f "vllm serve"
 

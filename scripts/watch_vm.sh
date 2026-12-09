@@ -31,10 +31,13 @@ elif [ "$exp" -lt $(( deadline + 600 )) ]; then
 fi
 echo "Nebius login valid until $(date -r "$exp" '+%a %H:%M' 2>/dev/null || echo '?'); cap ends $(date -r "$deadline" '+%a %H:%M')"
 
+# keepalives: a dropped connection fails the poll within ~45 s instead of hanging it (a hung ssh froze an earlier
+# watcher for over an hour, past its time cap; 2026-12-09)
+SSH_OPTS=(-o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o BatchMode=yes)
 poll() {  # prints the last lines of each log; non-zero if any ssh failed
   local rc=0
   for f in "${LOGS[@]}"; do
-    ssh -o ConnectTimeout=15 -o BatchMode=yes "$HOST" "tail -n 5 $f" < /dev/null || rc=1
+    ssh "${SSH_OPTS[@]}" "$HOST" "tail -n 5 $f" < /dev/null || rc=1
   done
   return $rc
 }
@@ -49,8 +52,8 @@ while :; do
 done
 
 mkdir -p "$ROOT/results/logs"
-rsync -az -e "ssh -o BatchMode=yes" "$HOST:~/ja/repo/results/" "$ROOT/results/" < /dev/null && echo "results copied"
-for f in "${LOGS[@]}"; do scp -q -o BatchMode=yes "$HOST:$f" "$ROOT/results/logs/" < /dev/null; done
+rsync -az -e "ssh ${SSH_OPTS[*]}" "$HOST:~/ja/repo/results/" "$ROOT/results/" < /dev/null && echo "results copied"
+for f in "${LOGS[@]}"; do scp -q "${SSH_OPTS[@]}" "$HOST:$f" "$ROOT/results/logs/" < /dev/null; done
 "$NEBIUS" --no-browser --auth-timeout 120s compute instance stop --id "$ID" 2>&1 | tail -n 2
 for _ in 1 2 3 4 5 6; do
   state=$("$NEBIUS" --no-browser --auth-timeout 30s compute instance get --id "$ID" --format json 2>/dev/null |
