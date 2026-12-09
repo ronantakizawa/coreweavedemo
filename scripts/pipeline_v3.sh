@@ -72,10 +72,11 @@ step "$PY" scripts/build_mix.py --spider-db "$DB/spider_data/database" --multisp
 fi
 for s in manufacturing_ja spider_dev_ja bird_dev_ja; do [ -s "data/$s.jsonl" ] || fail "no test set $s"; done
 
-# --- 3. train. Micro-batches of 2, two per optimizer step (effective batch 4, as v1 and v2): length grouping puts
-# the longest examples (~4k tokens) together, and 4 of them need more than 140 GB without gradient checkpointing
+# --- 3. train, batch 4 as v1 and v2. Examples over 3,072 tokens (94, 0.6%) are left out: length grouping puts the
+# longest together, and 4 of ~4k tokens need more than the 140 GB without gradient checkpointing. (Micro-batches of
+# 2 with accumulation fit but ran at half the speed: the step is CPU-bound, so the cost is per micro-batch.)
 step env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True "$TRAIN_PY" scripts/train_sft_local.py --data sft-mix-v3:latest --lora-r 8 --no-grad-ckpt --seed 0 \
-  --batch 2 --grad-accum 2 --epochs 1 --eval-steps 250 --group-by-length --keep-last || fail "training"
+  --batch 4 --max-len 3072 --epochs 1 --eval-steps 250 --group-by-length --keep-last || fail "training"
 V3=$("$PY" - "$NAME" <<'PYEOF'
 import sys
 from pathlib import Path
