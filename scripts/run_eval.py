@@ -102,6 +102,12 @@ async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, tri
     return await asyncio.gather(*(one(r) for r in rows))
 
 
+# The dataset Artifact behind each test set (log_data.py, build_mix.py, make_measure_examples.py --log)
+SPLIT_ARTIFACTS = {"factory_eval": "factory-eval:latest", "factory_traffic": "factory-traffic:latest",
+                   "factory_probe": "factory-probe:latest", "manufacturing_ja": "text2sql-tests-ja:latest",
+                   "spider_dev_ja": "text2sql-tests-ja:latest", "bird_dev_ja": "text2sql-tests-ja:latest"}
+
+
 def stratified_sample(rows: list[dict], n: int, seed: int = 0) -> list[dict]:
     """n questions taken round-robin across categories (seeded), so a small smoke run covers every category."""
     rng = random.Random(seed)
@@ -181,6 +187,7 @@ def main() -> None:
                                 "grounded": grd["grounded"], "sql": out.get("sql"), "cost_usd": c,
                                 "api_error": bool(out.get("error")), "judge_flagged": flag,
                                 "confidence": out.get("confidence", 0.0), "escalated": out.get("escalated", True),
+                                "finished": bool(out.get("finished", False)),
                                 "guard_verdict": out.get("guard_verdict", "n/a"),
                                 "escalation_reason": out.get("escalation_reason"),
                                 **{k: out.get(k, 0) for k in ("steps", "tool_calls", "tool_errors", "truncated",
@@ -238,7 +245,10 @@ def main() -> None:
                                      "limit": args.limit or 0, "sample": args.sample or 0,
                                      "concurrency": args.concurrency, "git": git_rev(),
                                      "price_usd_per_m": price_for(cfg["model_name"], PRICES)}, reinit=True)
-            run.use_artifact("factory-eval:latest")
+            if SPLIT_ARTIFACTS.get(args.split):  # lineage: the test set this evaluation read
+                run.use_artifact(SPLIT_ARTIFACTS[args.split])
+            else:
+                print(f"WARNING: no dataset Artifact for split {args.split}; the run gets no lineage input")
             table = wandb.Table(columns=list(records[0].keys()), data=[list(x.values()) for x in records])
             curve = wandb.Table(columns=list(biz["curve"][0].keys()), data=[list(p.values()) for p in biz["curve"]])
             run.log({"per_question": table, "policy_curve": curve,

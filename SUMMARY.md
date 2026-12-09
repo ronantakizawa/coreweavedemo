@@ -171,8 +171,24 @@ samples that agree are still wrong too often. A second opinion from a different 
 | Safe automation · wrong | Factory (3 runs) | Manufacturing | Spider dev | BIRD dev |
 |---|---|---|---|---|
 | gpt-oss alone (today) | 89.7% · 0% | 0% | 0% | 0% |
-| **Same rows, else gpt-oss alone when sure** | **94.3% · 0%** | 23.2% · 5.2% ✗ | 46.3% · 3.5% ✗ | 23.3% · 2.8% ✗ |
-| Same rows and both unanimous (chosen on BIRD dev) | 76.6% · 0% | 12.5% · 1.8% ✗ | 34.6% · 2.2% ✗ | 14.6% · 0.9% ✓ |
+| **Same rows, else gpt-oss alone when sure** | **94.3% · 0%** | 22.9% · 4.8% ✗ | 45.9% · 3.7% ✗ | 24.4% · 3.1% ✗ |
+| Same rows and both unanimous (chosen on BIRD dev) | 83.2% · 0% | 12.3% · 1.8% ✗ | 34.7% · 2.0% ✗ | 15.1% · 0.95% ✓ |
+
+The student here is v3.1, and the guardrail is the corrected one (see the note below). With v3 as the student, the
+BIRD-dev rule lands at 1.01% wrong, just over the limit.
+
+**Guardrail correction (2026-12-09).** A review found two faults in the date check:
+- **It passed a range that silently drops March.** `BETWEEN '2025-04' AND '2026-03'` excludes March, because
+  '2026-03-15' sorts after '2026-03'.
+- **It raised false alarms on public databases.** It read any 「YYYY年」 as a whole calendar year, including months,
+  days, ranges, 「以降」 and BIRD's hints.
+
+The fixed guard reads each bound's operator and checks only one period named in the question's own words:
+- **Factory test:** unchanged, with 0 false alarms and the same 225 catches. No logged factory answer used the
+  March-dropping pattern.
+- **Spider/BIRD sets:** false alarms fall from 94 to 0. Its accidental "catches" there go too.
+
+`scripts/reguard.py` re-applied it to every logged answer and corrected the W&B run summaries.
 
 ✗ means over the 1% limit. Lenient scoring is used for the real databases.
 
@@ -254,6 +270,17 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
     - The pipeline's `wait` also waited for the model servers, which never exit, so the VM sat idle about 30 min.
       It now waits for its two evaluation chains only.
     - A watcher ssh call hung on a dropped connection, past its time cap. The watcher now uses keepalives.
+- **Fixes from a code review (2026-12-09):**
+  - **Guardrail:** month bounds and question parsing (above), re-applied to all logged answers.
+  - **Threshold choice:** ties now go to fewer wrong answers, then the stricter threshold. No logged number changed:
+    21 tied choices moved to a stricter threshold with the same automation and wrong rate.
+  - **Agent:** a failed sample (API error, or tool arguments that aren't a JSON object) costs a vote, not the
+    question. A run that stops without an answer is escalated. Votes compare results the same way the agreement gate
+    does, so column order doesn't matter. These apply to new runs.
+  - **Lineage:** evaluations declare the test set they read (`factory-eval`, `factory-probe` or `text2sql-tests-ja`).
+    `fix_eval_lineage.py` added the right input to the 19 earlier runs. Their stale `factory-eval` edge can't be
+    removed through the API; each of those runs carries a `lineage_note`.
+  - **Live demo:** `scripts/demo.sh up|down` replaces the runbook's broken commands.
 - **Out of credit:** W&B Inference (Forge), OpenAI and Nebius Token Factory. Only Nebius GPU compute works.
 
 ## 7. Data: from synthetic to real (done)

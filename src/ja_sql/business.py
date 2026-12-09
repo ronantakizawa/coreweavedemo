@@ -26,7 +26,7 @@ def load_assumptions(path: Path) -> dict:
 
 def answers(r: dict, t: float, guard: str = "mismatch") -> bool:
     """Would the agent answer this question automatically at threshold t with this guard mode?"""
-    return bool(r.get("sql")) and r.get("confidence", 0.0) >= t - 1e-3 and \
+    return bool(r.get("sql")) and r.get("confidence", 0.0) >= t - 1e-3 and r.get("finished", True) and \
         not guard_blocks(r.get("guard_verdict", "n/a"), guard)
 
 
@@ -52,7 +52,8 @@ def choose(curve: list[dict], max_wrong_rate: float) -> dict:
     if not ok:  # nothing meets the bar: escalate everything
         return {"threshold": None, "automation_rate": 0.0, "wrong_rate": 0.0, "escalation_rate": 1.0,
                 "precision_of_auto_answers": 0.0, "meets_target": False}
-    best = max(ok, key=lambda p: (p["automation_rate"], -p["threshold"]))
+    # same automation: fewer wrong answers first, then the stricter threshold
+    best = max(ok, key=lambda p: (p["automation_rate"], -p["wrong_rate"], p["threshold"]))
     return best | {"meets_target": True}
 
 
@@ -146,7 +147,8 @@ def agreement_records(student: list[dict], large: list[dict], agree: dict[str, b
         cost = None if s.get("cost_usd") is None or b.get("cost_usd") is None else s["cost_usd"] + b["cost_usd"]
         both_ok = not (guard_blocks(s.get("guard_verdict", "n/a"), guard) or guard_blocks(b.get("guard_verdict", "n/a"), guard))
         sure = not unanimous or (s.get("confidence", 0.0) >= 1 - 1e-3 and b.get("confidence", 0.0) >= 1 - 1e-3)
-        if agree.get(s["id"]) and s.get("sql") and b.get("sql") and both_ok and sure:
+        done = s.get("finished", True) and b.get("finished", True)  # (older records don't have the field)
+        if agree.get(s["id"]) and s.get("sql") and b.get("sql") and both_ok and sure and done:
             tier = "agree"
         elif large_threshold is not None and answers(b, large_threshold, guard):
             tier = "large"

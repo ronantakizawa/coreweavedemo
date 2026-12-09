@@ -114,6 +114,8 @@ def execute_tool(path: str, name: str, args_json: str) -> tuple[str, dict]:
         args = json.loads(args_json or "{}")
     except json.JSONDecodeError:
         return "ERROR: arguments must be JSON", {"error": True}
+    if not isinstance(args, dict):  # e.g. a list or a bare string: tell the model, don't crash the episode
+        return 'ERROR: arguments must be a JSON object, e.g. {"sql": "SELECT ..."}', {"error": True}
     if name == "list_tables":
         return _list_tables(path), {}
     if name == "get_schema":
@@ -276,14 +278,6 @@ def make_client(base_url: str, api_key_env: str = "WANDB_API_KEY", project: str 
     return AsyncOpenAI(**kw)
 
 
-def _result_key(rows) -> tuple | None:
-    if rows is None:
-        return None
-    from collections import Counter
-    from .sqlcheck import _norm
-    return tuple(sorted(Counter(tuple(_norm(v) for v in r) for r in rows).items(), key=repr))
-
-
 async def run_voted(client: AsyncOpenAI, model: str, question: str, db: str, n: int, **kw) -> dict:
     """Self-consistency baseline: n samples, keep the answer whose result set is most common.
 
@@ -291,19 +285,27 @@ async def run_voted(client: AsyncOpenAI, model: str, question: str, db: str, n: 
     accuracy at 7.8x the cost), so every comparison here reports it, with its cost.
     """
     kw.pop("temperature", None)
+    # A failed sample (API error, context overflow) costs a vote, not the question; only if all fail does it raise
     results = await asyncio.gather(*(run_episode(client, model, question, db, temperature=0.7, **kw)
-                                     for _ in range(n)))
-    outs = [r for r, _ in results]
-    votes: dict = {}
+                                     for _ in range(n)), return_exceptions=True)
+    outs = [r[0] for r in results if not isinstance(r, BaseException)]
+    if not outs:
+        raise next(r for r in results if isinstance(r, BaseException))
+    # Votes: samples whose results agree (same rows, any column or row order: sqlcheck.results_agree, the same rule
+    # as the cross-model gate). Samples without a usable result don't vote.
+    groups: list[list[dict]] = []
     for o in outs:
-        k = _result_key(o["rows"])
-        if k is not None:
-            votes.setdefault(k, []).append(o)
-    best = max(votes.values(), key=len)[0] if votes else outs[0]
+        if not nontrivial(o["rows"]):
+            continue
+        g = next((g for g in groups if results_agree(g[0]["rows"], o["rows"])), None)
+        g.append(o) if g is not None else groups.append([o])
+    top = max(groups, key=len) if groups else []
+    # the answer shown: a sample of the winning group that finished with an answer, if any
+    best = next((o for o in top if o["finished"]), top[0]) if top else outs[0]
     total = {k: sum(o[k] for o in outs) for k in ("steps", "tool_calls", "tool_errors", "truncated",
                                                      "recovered_tool_calls", "input_tokens", "output_tokens")}
     return best | total | {"latency_s": max(o["latency_s"] for o in outs), "samples": n,
-                           "vote_share": (len(max(votes.values(), key=len)) / n) if votes else 0.0}
+                           "failed_samples": n - len(outs), "vote_share": len(top) / n}
 
 
 ESCALATION = "この質問は自動回答の確信度が低いため、担当者に確認します。"
@@ -336,7 +338,9 @@ def decide(result: dict, question: str, *, threshold: float = 1.0, guard: str = 
     """
     check = check or calendar_check(question, result.get("sql"))
     blocked = guard_blocks(check["verdict"], guard)
-    low_conf = result.get("confidence", 0.0) < threshold - 1e-3 or not result.get("sql")
+    # no SQL, too little agreement, or the run stopped (max_steps) before writing an answer
+    low_conf = (result.get("confidence", 0.0) < threshold - 1e-3 or not result.get("sql")
+                or not result.get("finished", True))
     escalated = low_conf or blocked
     out = result | {"escalated": escalated, "auto_answer": result.get("auto_answer", result.get("answer", "")),
                     "guard_verdict": check["verdict"], "guard_blocked": blocked, "guard_mode": guard,
@@ -398,7 +402,7 @@ async def answer_agreement(student: dict, large: dict, question: str, db: str, *
             u[1] += o
     sure = not unanimous or (s.get("confidence", 0.0) >= 1 - 1e-3 and b.get("confidence", 0.0) >= 1 - 1e-3)
     agreed = bool(s.get("sql") and b.get("sql")) and not (s["guard_blocked"] or b["guard_blocked"]) and sure \
-        and results_agree(s.get("rows"), b.get("rows"))
+        and s.get("finished", True) and b.get("finished", True) and results_agree(s.get("rows"), b.get("rows"))
     extra = {"usage_by_model": usage, "agreed": agreed, "student_sql": s.get("sql"),
              "student_confidence": s.get("confidence", 0.0), "student_guard_verdict": s.get("guard_verdict")}
     if agreed:

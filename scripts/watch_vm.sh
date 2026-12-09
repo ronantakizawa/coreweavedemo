@@ -57,7 +57,8 @@ while :; do
 done
 
 mkdir -p "$ROOT/results/logs"
-limit 1800 rsync -az -e "ssh ${SSH_OPTS[*]}" "$HOST:~/ja/repo/results/" "$ROOT/results/" < /dev/null && echo "results copied"
+# --update: a newer local file (re-scored or re-analysed on the Mac) is never replaced by the VM's older copy
+limit 1800 rsync -az --update -e "ssh ${SSH_OPTS[*]}" "$HOST:~/ja/repo/results/" "$ROOT/results/" < /dev/null && echo "results copied"
 for f in "${LOGS[@]}"; do limit 300 scp -q "${SSH_OPTS[@]}" "$HOST:$f" "$ROOT/results/logs/" < /dev/null; done
 "$NEBIUS" --no-browser --auth-timeout 120s compute instance stop --id "$ID" 2>&1 | tail -n 2
 for _ in 1 2 3 4 5 6; do

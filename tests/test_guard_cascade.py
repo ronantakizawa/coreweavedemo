@@ -79,6 +79,27 @@ def patch_clients(sql_by_base_url: dict[str, str]):
     A.make_client = lambda base_url, *a, **k: FakeClient(sql_by_base_url[base_url])
 
 
+def test_guard_bounds():
+    """Bound semantics: a month bound on full dates drops that month; ranges, open bounds and several years are
+    n/a; months and days are checked."""
+    fy = "2025年度の不良数の合計は？"
+    cases = [(fy, "SELECT 1 FROM t WHERE d BETWEEN '2025-04' AND '2026-03'", "mismatch"),
+             (fy, "SELECT 1 FROM t WHERE strftime('%Y-%m', d) BETWEEN '2025-04' AND '2026-03'", "ok"),
+             (fy, "SELECT 1 FROM t WHERE d >= '2025-04-01' AND d < '2026-04-01'", "ok"),
+             (fy, "SELECT 1 FROM t WHERE d >= '2025-04-01' AND d <= '2026-04-01'", "mismatch"),
+             (fy, "SELECT 1 FROM t WHERE d >= '2025-04-01'", "mismatch"),
+             ("2025年の生産数は？", "SELECT 1 FROM t WHERE d BETWEEN '2025' AND '2026'", "ok"),
+             ("2019年9月の資金は？", "SELECT 1 FROM t WHERE d BETWEEN '2019-09-01' AND '2019-09-30'", "ok"),
+             ("2019年9月の資金は？", "SELECT 1 FROM t WHERE strftime('%Y', d) = '2019'", "mismatch"),
+             ("2019年8月20日の費用は？", "SELECT 1 FROM t WHERE d = '2019-08-20'", "ok"),
+             ("1995年から2000年までの口座は？", "SELECT 1 FROM t WHERE d >= '1995-01-01'", "n/a"),
+             ("1992年以降の患者は？", "SELECT 1 FROM t WHERE d >= '1993-01-01'", "n/a"),
+             ("2010年と2011年の比率は？", "SELECT 1 FROM t WHERE d = '2010'", "n/a")]
+    for q, sql, want in cases:
+        assert calendar_check(q, sql)["verdict"] == want, (q, sql, calendar_check(q, sql))
+    print(f"guardrail: {len(cases)} bound and question cases right (a month bound on full dates drops the month)")
+
+
 def test_guard_no_false_alarms():
     n = 0
     for split in ("factory_eval", "factory_traffic", "logistics_train", "logistics_val"):
@@ -160,6 +181,61 @@ def test_agreement_records():
     print("agreement_records: tiers, unanimous rule, decided measures")
 
 
+class MixedClient(FakeClient):
+    """Each new episode takes the next entry of `plan`: a SQL string, or an exception to raise (a failed sample)."""
+
+    def __init__(self, plan: list):
+        super().__init__("")
+        self.plan = list(plan)
+
+    async def create(self, **kw):
+        msgs = kw["messages"]
+        episode = next((ep for m, ep in self.episodes if m is msgs), None)
+        if episode is None:
+            nxt = self.plan.pop(0)
+            if isinstance(nxt, Exception):
+                raise nxt
+            episode = FakeEpisode(nxt)
+            self.episodes.append((msgs, episode))
+        return await episode.create(**kw)
+
+
+async def test_voting_robustness():
+    """One failed sample costs a vote, not the question; column order doesn't split votes (same rule as the gate);
+    arguments that aren't a JSON object come back as a tool error."""
+    gold = ROW["gold_sql"]  # SELECT SUM(f."不良数") ...
+    two_cols = gold.replace('SELECT SUM(f."不良数")', 'SELECT SUM(f."不良数"), COUNT(*)', 1)
+    swapped = gold.replace('SELECT SUM(f."不良数")', 'SELECT COUNT(*), SUM(f."不良数")', 1)
+    assert two_cols != gold and swapped != gold
+    res = await A.run_voted(MixedClient([gold, RuntimeError("context overflow"), gold]), "m", ROW["question"], ROW["db"], 3)
+    assert res["failed_samples"] == 1 and abs(res["vote_share"] - 2 / 3) < 1e-9, res["vote_share"]
+    res = await A.run_voted(MixedClient([two_cols, swapped, two_cols]), "m", ROW["question"], ROW["db"], 3)
+    assert res["vote_share"] == 1.0, res["vote_share"]
+    try:
+        await A.run_voted(MixedClient([RuntimeError("down")] * 3), "m", ROW["question"], ROW["db"], 3)
+        raise AssertionError("all samples failed: expected the error")
+    except RuntimeError:
+        pass
+    text, info = A.execute_tool(A.db_path(ROW["db"]), "run_sql", '["SELECT 1"]')
+    assert info["error"] and "JSON object" in text
+    print("voting: a failed sample costs a vote; column order doesn't split votes; list arguments -> tool error")
+
+
+def test_unfinished_and_ties():
+    """A run that stopped without an answer is escalated; threshold ties go to fewer wrong answers."""
+    from ja_sql.business import answers, choose
+    done = {"sql": ROW["gold_sql"], "confidence": 1.0, "finished": True, "answer": "ok"}
+    assert not A.decide(done, ROW["question"])["escalated"]
+    out = A.decide(done | {"finished": False, "answer": ""}, ROW["question"])
+    assert out["escalated"] and out["escalation_reason"] == "low_confidence"
+    assert not answers({"sql": "x", "confidence": 1.0, "finished": False, "guard_verdict": "ok"}, 1.0)
+    assert answers({"sql": "x", "confidence": 1.0, "guard_verdict": "ok"}, 1.0)  # older records: no field
+    curve = [{"threshold": 0.33, "automation_rate": 0.9, "wrong_rate": 0.01, "escalation_rate": 0.09},
+             {"threshold": 0.67, "automation_rate": 0.9, "wrong_rate": 0.0, "escalation_rate": 0.1}]
+    assert choose(curve, 0.01)["threshold"] == 0.67
+    print("decide: unfinished runs escalate; choose(): ties go to fewer wrong answers")
+
+
 async def test_weave_paths():
     """The Weave guardrail pattern (op.call + apply_scorer) and SqlAgent.predict, without weave.init."""
     orig = A.make_client
@@ -221,6 +297,7 @@ def test_span_messages_and_provider():
 
 async def main():
     test_guard_no_false_alarms()
+    test_guard_bounds()
     test_recover_tool_calls()
     test_prices()
     test_span_messages_and_provider()
@@ -228,6 +305,8 @@ async def main():
     await test_cascade()
     await test_agreement()
     test_agreement_records()
+    await test_voting_robustness()
+    test_unfinished_and_ties()
     await test_weave_paths()
     print("ALL OFFLINE TESTS PASSED")
 

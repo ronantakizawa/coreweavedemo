@@ -256,8 +256,10 @@ def evidence(a: dict, api=None) -> dict:
     if api is not None:
         ev["training"] = training_runs(api)
     ev["v3"] = v3_evidence(a)
-    gate = RESULTS / "gate" / "gate-report.json"
-    ev["gate"] = json.loads(gate.read_text()) if gate.exists() else None
+    # the gate replay with the newest student (v3.1 when it has run, else v3)
+    gate = next((g for g in (RESULTS / "gate" / "gate-report-v31.json", RESULTS / "gate" / "gate-report.json")
+                 if g.exists()), None)
+    ev["gate"] = json.loads(gate.read_text()) | {"student_label": "v3.1" if "v31" in gate.name else "v3"} if gate else None
     if ev["v3"] and api is not None:
         runs = [r for r in api.runs(f"{ENTITY}/{PROJECT}", filters={"jobType": "train", "state": "finished"})
                 if str(r.config.get("data", "")).startswith("sft-mix-v3")]
@@ -770,8 +772,8 @@ def v3_text(ev: dict) -> dict[str, str]:
 
 
 GATE_LABELS = {"large-only": "gpt-oss-120b alone (its own samples agree)",
-               "student-only": "Student v3 alone (its own samples agree)",
-               "cascade": "Cascade: v3, then gpt-oss-120b",
+               "student-only": "The student alone (its own samples agree)",
+               "cascade": "Cascade: the student, then gpt-oss-120b",
                "agree": "Both models return the same rows",
                "agree, both unanimous": "Same rows, and each model's samples all agree",
                "agree, else large": "Same rows, else gpt-oss-120b alone when sure",
@@ -790,12 +792,15 @@ def gate_text(ev: dict) -> dict[str, str]:
     intro = ("Today an answer goes out when the model's own three samples agree and the 年度 guardrail passes. That "
              "is not enough evidence on databases the models don't know: at the wrong-answer limit neither the "
              "student nor gpt-oss-120b automates anything on the manufacturing, Spider or BIRD tests, because three "
-             "samples that agree are still wrong too often. The student also repeats two confident mistakes on the "
-             "factory test that the guardrail can't see (it sums downtime minutes for 不良数, defects). A second "
-             "opinion from a different model is stronger evidence, because the two models' mistakes differ. Every "
-             "rule below is replayed from the evaluations above, with no new model calls; agreement means the two "
-             "final queries return the same rows. Both models answer every question, which adds the student's cost "
-             "(about $0.002 a question).")
+             "samples that agree are still wrong too often. On the factory test the student can repeat a confident "
+             "mistake that the guardrail can't see (it sums downtime minutes for 不良数, defects: v3 in every run, "
+             "v3.1 in one of three). A second opinion from a different model is stronger evidence, because the two "
+             "models' mistakes differ. Every rule below is replayed from the evaluations above, with no new model "
+             "calls, with student " + gr.get("student_label", "v3") + "; agreement means the two final queries "
+             "return the same rows. Both models answer every question, which adds the student's cost (about $0.002 a "
+             "question). The guardrail here is the corrected one (2026-12-09): it reads each date bound's operator and "
+             "checks only a single period named in the question's own words, which removed its 94 false alarms on the "
+             "Spider and BIRD sets.")
     head = "| Safe automation · wrong | " + " | ".join(V3_SPLITS[x] for x in sets) + " |"
     md = [head, "|---|" + "---|" * len(sets)]
     for pol, label in GATE_LABELS.items():
@@ -822,8 +827,25 @@ def gate_text(ev: dict) -> dict[str, str]:
                    f"{pct(f_best['automation'])} automatically with {pct(f_best['wrong'])} wrong in every run, against "
                    f"{pct(f_large['automation'])} for gpt-oss-120b alone: the student's agreement adds answers the "
                    "large model wasn't sure of, and its two confident mistakes never go out, because gpt-oss disagrees.")
+    casc_f = summ.get("cascade", {}).get("factory_eval")
+    if casc_f and f_best and casc_f["automation"] > f_best["automation"]:
+        fixed = [r for f in sorted(RESULTS.glob("cascade_v31_t*.json" if gr.get("student_label") == "v3.1"
+                                                 else "cascade_v3_t*.json"))
+                 for r in json.loads(f.read_text())["rows"]
+                 if r["config"] == "cascade" and r["guard"] == "mismatch" and not r["meets_target"]]
+        out.append(f"The student-first cascade looks better ({pct(casc_f['automation'])}), but only because the replay "
+                   "chooses each tier's threshold per run, on the same questions, and switches the student off in a run "
+                   "where its own samples can't stay within the limit."
+                   + (f" Deployed with one threshold, that run lets the student's confident mistakes through "
+                      f"({pct(fixed[0]['automation'])} automated, {pct(fixed[0]['wrong'])} wrong)." if fixed else "")
+                   + " The agreement gate needs no such choice, which is why it's the rule to deploy.")
     ch = gr.get("chosen")
-    if ch:
+    if ch and summ[ch][gr["choose_on"]]["automation"] == 0:
+        out.append("No rule automates anything within the limit on BIRD dev with this student, so there is no rule to "
+                   "carry over to the other sets: on unfamiliar real databases, even two models agreeing are wrong too "
+                   "often for a 1% limit. A new customer database needs its gate chosen on the customer's own "
+                   "questions, and the assistant starts as a draft for the analyst.")
+    elif ch:
         tr = summ[ch]
         others = [f"{V3_SPLITS[x].split(' (')[0].lower()} {pct(tr[x]['automation'])} at {pct(tr[x]['wrong'])} wrong"
                   for x in sets if x != gr["choose_on"] and x in tr]

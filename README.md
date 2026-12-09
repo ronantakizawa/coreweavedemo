@@ -66,7 +66,7 @@ has the panels and the full text; `results/report.md` is its offline copy.
   gpt-oss's queries return the same rows, else when gpt-oss alone is sure.
   - Factory test: **94.3% automated, 0 wrong in all 3 runs** (gpt-oss alone: 89.7%).
   - Unfamiliar real databases: no model, alone or gated, stays under 1% wrong everywhere. Self-consistency alone
-    automates nothing there; agreement automates 12-46%, at 0.9-5.2% wrong. So a new database needs its gate tuned on
+    automates nothing there; agreement automates 12-46%, at 0.95-4.8% wrong. So a new database needs its gate tuned on
     the customer's own questions.
 - **Targeted fix (v3.1)** (`make_measure_examples.py`, `pipeline_v31.sh`): 42 examples on the logistics training
   database where the measure the question names, not its phrasing, decides the table.
@@ -303,7 +303,7 @@ serverless-vs-dedicated-GPU cost update from the logged evaluations (`python tes
 | `src/ja_sql/questions.py` | Question templates with gold SQL in 7 categories (年度, 暦年, 令和, 上期/下期, 四半期, 率, top-k). Splits are made by query key |
 | `src/ja_sql/sqlcheck.py` | Read-only SQL execution: SQLite authorizer, timeout, result-set comparison that ignores column order |
 | `src/ja_sql/agent.py` | Tool-calling agent (`list_tables`, `get_schema`, `run_sql`), Agents-view spans, 3-sample confidence, escalation with the guardrail (`decide`, `answer_with_policy`), live cascade (`answer_cascade`), the Weave guardrail pattern (`guarded_answer`), `SqlAgent` Weave Model |
-| `src/ja_sql/calendar_guard.py` | 年度 guardrail: expected period from the question, date bounds from the SQL, verdict ok / mismatch / unverifiable; `CalendarGuardrail` Weave scorer. No false alarms on the 390 gold queries |
+| `src/ja_sql/calendar_guard.py` | 年度 guardrail: expected period from the question, date bounds from the SQL, verdict ok / mismatch / unverifiable; `CalendarGuardrail` Weave scorer. Reads each bound's operator (a month bound on full dates drops that month); checks only one period named in the question. No false alarms on the 390 gold queries |
 | `src/ja_sql/business.py`, `business_assumptions.json` | Policy curve (safe automation vs wrong answers) with the guardrail applied, threshold choice, monthly value in yen, guardrail effect (prevented / false alarms / missed), cascade replay |
 | `src/ja_sql/scorers.py` | Execution accuracy with failure types, answer grounding, efficiency, LLM judge |
 | `src/ja_sql/stats.py` | Wilson intervals, McNemar exact test, paired bootstrap |

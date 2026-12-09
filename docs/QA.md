@@ -39,6 +39,17 @@ corrections become training data.
 threshold the customer can set. It triples the cost per question ($0.00075 is still under ¥0.12). The guardrail covers
 its blind spot: three samples that share a misreading agree.
 
+**Did the guardrail have bugs?** Yes; a review found two, both fixed on 2026-12-09.
+- **A false negative.** It read 'YYYY-MM' bounds as covering whole months. `生産日 BETWEEN '2025-04' AND '2026-03'`
+  drops all of March, because '2026-03-15' sorts after '2026-03'. It now reads each bound's operator and knows a month
+  or year bound on full dates excludes that period.
+- **False alarms on public databases.** It read any 「YYYY年」 as the whole year. It now checks only one closed period
+  named in the question's own words, and defers to BIRD's hints.
+
+The factory results didn't change: the same 225 catches and 0 false alarms, and no logged answer used the
+March-dropping pattern. On the Spider/BIRD sets, false alarms fell from 94 to 0. `scripts/reguard.py` re-scored every
+logged answer, with regression tests in `tests/test_guard_cascade.py`.
+
 **What does the guardrail catch, and what does it miss?** Date ranges that don't match the period in the question
 (年度, 上期/下期, 四半期, 令和, 暦年). Across the runs that meet the wrong-answer limit it blocked 186 answers all 3
 samples agreed on: all 186 wrong, 0 false alarms (0 also on the 390 gold queries). It is what makes the fixed student
@@ -74,7 +85,7 @@ to an analyst.
   4B's two repeated confident mistakes (it sums downtime minutes for 不良数), because gpt-oss disagrees.
 - **Cost:** about $0.002 more per question.
 - **Honest limit:** on the public databases no rule stays under 1% wrong everywhere. The rule chosen on BIRD dev
-  (14.6% automated, 0.9% wrong) goes over the limit on manufacturing (1.8%). A gate is tuned per customer database on
+  (15.1% automated, 0.95% wrong, with v3.1 as the student) goes over the limit on manufacturing (1.8%). A gate is tuned per customer database on
   their own questions; until then the assistant drafts for the analyst.
 
 **Did the targeted fix (v3.1) work?** Partly, and the way it was tested matters.

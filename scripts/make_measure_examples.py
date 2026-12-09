@@ -105,6 +105,7 @@ def probe() -> list[dict]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--probe", action="store_true", help="also write the factory probe test set")
+    ap.add_argument("--log", action="store_true", help="log them as dataset Artifacts sft-measure-v31, factory-probe")
     args = ap.parse_args()
     tr = train_examples()
     (DATA / "sft_measure_v31.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in tr))
@@ -115,6 +116,23 @@ def main() -> None:
         assert not test_qs & {p["question"] for p in pr}, "probe question also in the factory test"
         (DATA / "factory_probe.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in pr))
         print(len(pr), "probe questions ->", DATA / "factory_probe.jsonl")
+    if args.log:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import wandb
+        from _common import ENTITY, PROJECT
+        run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="data-prep", name="measure-examples-v31")
+        run.use_artifact("factory-eval:latest")  # the probe is checked against the factory test for overlap
+        a = wandb.Artifact("sft-measure-v31", type="dataset", metadata={"examples": len(tr), "db": "logistics"},
+                           description="v3.1 targeted examples: bare totals where the named measure decides the table")
+        a.add_file(str(DATA / "sft_measure_v31.jsonl"))
+        run.log_artifact(a)
+        if args.probe:
+            b = wandb.Artifact("factory-probe", type="dataset", metadata={"questions": len(pr)},
+                               description="27 factory questions in phrasings used in neither training nor the factory test")
+            b.add_file(str(DATA / "factory_probe.jsonl"))
+            b.add_file(str(DATA / "factory.db"))
+            run.log_artifact(b)
+        run.finish()
 
 
 if __name__ == "__main__":
