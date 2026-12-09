@@ -19,33 +19,53 @@
 # the Mac (the VM has no GitHub access):
 #   rsync -az --exclude .venv --exclude 'results*' --exclude runs --exclude wandb --exclude __pycache__ \
 #     --exclude .env --exclude presets.local.json --exclude artifacts ./ demo@<ip>:~/ja/repo/
-#   rsync -az results/translate/ demo@<ip>:~/ja/repo/results/translate/
-#   rsync -az <spider_data.zip> <multispider train_ja.json dev_ja.json> <BIRD dev.json> demo@<ip>:~/v3src/
+#   (the inputs are fetched here when missing: scripts/fetch_inputs.py v3-sources -> ~/v3src and results/translate/)
 #   ssh demo@<ip> 'nohup bash ~/ja/repo/scripts/pipeline_v3.sh > ~/v3.log 2>&1 < /dev/null &'
 #   scripts/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'V3_DONE' 5 '~/v3.log' '~/v3-student.log' '~/v3-large.log'
 # Ends with V3_DONE in every case (trap), so the watcher can stop the VM.
 # FROM=3 bash pipeline_v3.sh resumes at training (steps 1-2 done: databases on disk, sft-mix-v3 logged).
 set -uo pipefail
 trap 'echo V3_DONE' EXIT
-cd ~/ja/repo
-PY=~/ja/.venv/bin/python
+# Paths: the repo is this script's parent folder; each environment can be overridden (README, Reproduce, tier 2).
+# Defaults: the project venv (make setup), else ~/ja/.venv as on our VM; the training and vLLM venvs in ~/train, ~/vllm.
+cd "$(dirname "$0")/.."
+PY=${PY:-$([ -x .venv/bin/python ] && echo "$PWD/.venv/bin/python" || echo "$HOME/ja/.venv/bin/python")}
 TRAIN_PY=${TRAIN_PY:-$HOME/train/.venv/bin/python}
-VLLM=~/vllm/.venv/bin/vllm
-SRC=~/v3src
-DB=~/v3db
+VLLM=${VLLM:-$HOME/vllm/.venv/bin/vllm}
+SRC=${SRC:-$HOME/v3src}
+DB=${V3DB:-$HOME/v3db}
 NAME=local-Qwen3-4B-Instruct-2507-r8-nockpt-mix-v3-s0
 V2=~/adapters/local-Qwen3-4B-Instruct-2507-r8-nockpt-v2-s0
 FROM=${FROM:-1}
 # (the exit status is saved first: a $(date) in the same echo would reset $? to 0)
 step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; echo "===== $(date +%T) exit=$rc $*"; return $rc; }
 fail() { echo "V3 FAILED: $*"; exit 1; }
+# an adapter from its W&B model Artifact, when this machine doesn't have it (fetch_adapter <run name> <folder>)
+fetch_adapter() {
+  [ -f "$2/adapter_config.json" ] && return 0
+  "$PY" - "$1" "$2" <<'PYEOF'
+import sys
+sys.path.insert(0, "scripts")
+import wandb
+from _common import ENTITY, PROJECT
+wandb.Api(timeout=120).artifact(f"{ENTITY}/{PROJECT}/adapter-{sys.argv[1]}:latest").download(root=sys.argv[2])
+PYEOF
+}
+
+# --- inputs (the exact versions v3 used: W&B Artifacts text2sql-sources and bird-ja, the official Spider zip)
+"$PY" -c "import gdown, sqlglot" 2>/dev/null ||
+  ~/.local/bin/uv pip install -q --python "$PY" gdown==6.5.2 sqlglot==30.39.0 || fail "can't install gdown/sqlglot"
+for f in "$SRC/spider_data.zip" "$SRC/train_ja.json" "$SRC/dev_ja.json" "$SRC/dev.json" \
+         results/translate/bird_train.qingqiu.jsonl results/translate/bird_dev.qingqiu.jsonl; do
+  [ -f "$f" ] || { step "$PY" scripts/fetch_inputs.py v3-sources --dest "$SRC" || fail "fetch_inputs"; break; }
+done
 
 # --- checks before any GPU time is spent
 for f in "$SRC/spider_data.zip" "$SRC/train_ja.json" "$SRC/dev_ja.json" "$SRC/dev.json" \
          results/translate/bird_train.qingqiu.jsonl results/translate/bird_dev.qingqiu.jsonl data/sft_gold_v2.jsonl; do
   [ -f "$f" ] || fail "missing $f"
 done
-[ -d "$V2" ] || fail "v2 adapter folder missing: $V2"
+fetch_adapter "$(basename "$V2")" "$V2" || fail "v2 adapter: not on disk, not in W&B ($V2)"
 "$TRAIN_PY" -c "import torch, transformers, peft, datasets" || fail "no training env at $TRAIN_PY"
 "$PY" -c "import sqlglot" 2>/dev/null || ~/.local/bin/uv pip install -q --python "$PY" sqlglot==30.39.0 ||
   fail "can't install sqlglot"

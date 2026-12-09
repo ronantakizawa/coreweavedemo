@@ -1,17 +1,38 @@
-# Japanese analytics assistant: Weave + W&B Models + Serverless SFT
+# Japanese analytics assistant: W&B Weave + W&B Models on CoreWeave Forge
 
-A demo for a Japanese manufacturer (synthetic data). Plant managers ask data questions in Japanese, and an agent answers them from a SQLite database. When it isn't confident, it hands the question to an analyst.
+A demo for an invented Japanese manufacturer. Plant managers ask data questions in Japanese
+(「2025年度上期の名古屋工場の不良数は？」). A tool-calling agent answers them with SQL, and hands a question to an
+analyst when it isn't sure.
 
-The business question: **how many questions can it answer automatically while keeping wrong answers under 1%, what does that save per month, and what's the cheapest model that gets there?**
+The business question: **how many questions can it answer automatically while keeping wrong answers under 1%, what does
+that save per month, and what's the cheapest way to run it?**
 
-- **Weave:** traces the agent, evaluates it (accuracy and business measures: safe automation rate, wrong-answer rate, escalation rate, cost per question) and monitors it with Signals.
-- **W&B Inference:** compares large open models, cheap "student" models and a closed model.
-- **W&B Artifacts:** version the data. Failed and escalated questions become training data.
-- **Serverless SFT** (OpenPipe ART on CoreWeave's managed GPUs): trains a cheap student, tracked in **W&B Models**, to match a large model.
-- **年度 guardrail (`calendar_guard.py`):** a rule that checks the SQL's date range matches the period in the question (年度 = April–March, 上期/下期, 四半期, 令和, 暦年). Three samples can all agree on the same misreading of 年度, so the confidence check alone lets those answers through. The rule runs as a Weave guardrail scorer and costs nothing per call.
-- **Cascade (`cascade_report.py`):** the cheap student answers first, the large model handles what the student declines, an analyst handles the rest. It answers "how much traffic needs the big model?" and is replayed from two logged evaluations at no extra API cost.
-- **W&B Report (`build_report.py`):** a benchmark experiments report with a run set per section, live panels, commentary with the numbers, and PDF/LaTeX export.
-- **`business_report.py`:** builds the decision table: monthly saving after AI cost, escalated work and the cost of wrong answers (assumptions in `business_assumptions.json`).
+- **Weave:**
+  - Traces of every call, tool call and error, plus the Agents view.
+  - Evaluations with custom scorers: execution accuracy, the 年度 guardrail, grounding and an LLM judge.
+  - Business measures: safe automation, wrong answers, escalation and cost.
+  - Monitors: the guardrail scores every call; Agent Lens tags; W&B Automations.
+- **W&B Models:**
+  - LoRA fine-tuning of a 4B student, logging config, loss curves, MFU and GPU telemetry.
+  - Run comparisons backed by paired tests.
+  - Datasets and adapters versioned as Artifacts with lineage.
+- **How they connect:** evaluation failures -> new training data -> a new adapter -> evaluation -> safety gate -> a
+  business decision.
+- **Where the results are:** the
+  [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/Japanese-analytics-assistant:-benchmark-experiments-report--VmlldzoxODQyMjc4Mw==),
+  [SUMMARY.md](SUMMARY.md), and `results/report.md` (offline copy, rebuilt with `make report`).
+
+## What ran, and what didn't
+
+| Piece | Status |
+|---|---|
+| Agent, Weave traces, Agents view, evaluations, 年度 guardrail, agreement gate | **Ran.** Models self-hosted with vLLM on one H200 (Nebius), everything logged to Weave and W&B on Forge |
+| Fine-tuning: v1 grid (rank, seeds, checkpointing), v2 data fix, v3 real data, v3.1 targeted fix | **Ran** on one H200 with Transformers and PEFT, logged to W&B |
+| Datasets, test sets and adapters as W&B Artifacts with lineage | **Ran** |
+| W&B Inference (serverless models; open vs closed comparison) | Supported in code (`src/ja_sql/models.py` presets) but **not run**: the Forge account had no inference credits (HTTP 402) |
+| Serverless SFT (OpenPipe ART on CoreWeave) | Supported (`scripts/train_sft_serverless.py`), **not run** (no credits) |
+| Weave Signals / Agent Lens tags (LLM judges) | Created; their judges need inference credits, so they haven't scored traffic yet. The judge was measured offline instead: precision 0.88, recall 0.93 |
+| Closed-model baseline | Skipped |
 
 ## Results (2026-12-09)
 
@@ -60,38 +81,97 @@ has the panels and the full text; `results/report.md` is its offline copy.
 
 The plan, the experiment matrix and the lessons applied are in [PLAN.md](PLAN.md). **Read [PITFALLS.md](PITFALLS.md) before every run**: it lists mistakes from earlier projects (for example, optimizing MFU rather than GPU utilization) and the rule that prevents each one.
 
-## Requirements
+## Reproduce
 
-- **Python 3.12** (ART needs ≥ 3.12).
-- **A personal Forge account and API key.** Serverless Inference and Serverless Training are billed to it; set a spending cap.
-- **Prices:** `prices.json` holds the Forge pricing-page rates (checked 2026-12-08), so cost numbers are versioned with the code. `PRICES_JSON` in `.env` overrides them. `gpu_prices.json` holds the GPU-hour price used for self-hosted cost (Nebius H200 on-demand, checked 2026-12-09).
-- **Compute, by path:**
-  - **Main path (W&B Inference + Serverless SFT):** no local GPU.
-  - **Own-GPU fine-tuning (`train_sft_local.py`):** one NVIDIA GPU (the logged runs used 1x H200; Qwen3-4B with LoRA
-    peaks at about 20 GB). PyTorch built for CUDA 12.8; versions pinned in `requirements-local-gpu.txt`. About 2 minutes per run.
-  - **Self-hosted serving (`serve_vllm.sh` + `pipeline_selfhosted.sh`):** GPU memory for gpt-oss-120b (~65 GB) plus the
-    4B student (one 141 GB H200, or two GPUs); NVIDIA driver >= 580 (CUDA 13) for vLLM 0.34; about 75 GB of model
-    downloads; the full pipeline takes about 2 hours.
-- **Data:** generated locally (synthetic, about 1 MB).
+Three tiers: tier 0 needs a laptop and no keys, tier 2 needs one GPU. Every number in the W&B Report can be rebuilt at
+tier 1.
 
-## Before the first run
-
-- **Use a personal Forge account and set a spending cap.** Serverless Inference and Serverless Training bill to the account.
-- **Check the platform once first** with the official ART SFT example ([ART docs: SFT training](https://art.openpipe.ai/fundamentals/sft-training)) or the ART•E serverless notebook ([art-notebooks](https://github.com/OpenPipe/art-notebooks)). This repo makes the same ART calls, so if the example works and this repo fails, the problem is in this repo.
-- **Then run step 1 below with `--limit 5`.** That smoke test runs before any full run.
-
-## Setup
+**Tier 0: a laptop, no keys, no GPU (about 5 minutes).**
 
 ```bash
-uv venv -p 3.12 .venv && source .venv/bin/activate
-uv pip install -r requirements.lock          # exact versions; requirements.txt lists the direct deps (+ requirements-local-gpu.txt on a GPU machine)
-cp .env.example .env                          # fill in WANDB_API_KEY, WANDB_ENTITY
-python scripts/make_data.py                   # databases + splits, deterministic
-python tests/test_guard_cascade.py            # offline checks: guardrail, cascade, prices (no API calls)
-python scripts/log_data.py                    # W&B dataset artifacts + Weave dataset
+git clone https://github.com/ronantakizawa/coreweavedemo && cd coreweavedemo
+make setup     # .venv with Python 3.12 and the pinned versions (requirements.lock); needs uv
+make test      # rebuilds the synthetic data (identical to the runs' data) and runs the offline tests
 ```
 
-## Run
+`make data` rebuilds:
+- the factory and logistics databases;
+- the 117-question factory test;
+- the v1 and v2 training data;
+- v3.1's targeted examples and the probe.
+
+It runs offline and is deterministic. CI runs `make test` on every push (`.github/workflows/offline-tests.yml`).
+
+**Tier 1: a laptop with read access to the W&B project (about 5 minutes).**
+
+```bash
+cp .env.example .env    # WANDB_API_KEY, WANDB_ENTITY=ronantakizawa-demo, WANDB_PROJECT=ja-text2sql
+make report             # fetches the logged results (W&B Artifacts) and rebuilds every number -> results/report.md
+```
+
+Any analysis then reruns without a GPU:
+- paired tests: `scripts/compare.py`;
+- business numbers: `scripts/business_report.py`;
+- cascades: `scripts/cascade_report.py`.
+
+The lenient re-scoring (`rescore_lenient.py`) and the gate replay (`gate_report.py`) also run SQL on the Spider and BIRD
+test databases. Copy those, or download them as in tier 2, and set `V3DB`.
+
+**Tier 2: one GPU, the pipelines that produced the results.**
+
+| Pipeline | What it does | GPU time on an H200 | Cost at $5.40/h | Downloads |
+|---|---|---|---|---|
+| `train_sft_local.py` (v1 grid, 9 runs) | LoRA rank 8 vs 32 x 3 seeds, checkpointing on/off | ~2 min a run | < $2 | Qwen3-4B (8 GB) |
+| `pipeline_selfhosted.sh` | evaluations, distillation data, traffic, cascade, serving benchmark | ~2 h | ~$11 | + gpt-oss-120b (65 GB) |
+| `pipeline_s2.sh` | v2: the training-data fix, then evaluations | ~20 min | ~$2 | – |
+| `pipeline_translate.sh` | translation-model bake-off, then all of BIRD into Japanese | ~30 min | ~$3 | translation models (46 GB) |
+| `pipeline_v3.sh` | v3: databases, real-data mix, training, 13 evaluations | ~2 h (34 min of training) | ~$11 | Spider 0.2 GB, BIRD 33 GB |
+| `pipeline_v31.sh` | v3.1: targeted fix, training, evaluations | ~1 h | ~$6 | – |
+
+Each pipeline is a shell script for a fresh Linux GPU machine. It finds the repo from its own location, fetches its
+inputs when they're missing (`scripts/fetch_inputs.py`; adapters from W&B), and logs every run and result to W&B. On a
+cloud VM, start it under `scripts/watch_vm.sh`, which stops the VM through the provider's API when the job ends,
+because an idle GPU keeps billing. GPU setup and commands are in "Run on your own GPU" below.
+
+**Tier 3: W&B Inference credits (the serverless path; not run).** See "Run on W&B Inference" below.
+
+## Requirements
+
+- **Software:** Python 3.12 and [uv](https://docs.astral.sh/uv/). Pinned versions:
+  - `requirements.lock`: analysis, evaluation and the console;
+  - `requirements-local-gpu.txt`: training (PyTorch 2.11 for CUDA 12.8, Transformers, PEFT);
+  - `requirements-serve.txt`: vLLM 0.34 (NVIDIA driver >= 580).
+- **Accounts:**
+  - W&B on CoreWeave Forge, for logging and for tiers 1 to 3. `.env.example` lists the variables.
+  - Hugging Face downloads are public; no token is needed.
+  - A GPU machine for tier 2. We used Nebius; `watch_vm.sh` needs the Nebius CLI, but the pipelines run on any Linux
+    GPU machine.
+- **Hardware (tier 2):**
+  - **Training:** v3's settings (batch 4, 3,072 tokens, no gradient checkpointing) peak at 110 GB, so they need an
+    H200. On an 80 GB GPU use `--batch 2 --grad-accum 2` (about 75 GB) or leave gradient checkpointing on. v1 and v2
+    peak at 20–62 GB.
+  - **Serving:** gpt-oss-120b (~65 GB) and the 4B student share one H200; alternatively use two GPUs.
+  - **Disk:** about 150 GB (models and BIRD databases).
+- **Data:** every source is public, with licenses listed in [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md). The exact
+  versions used are W&B Artifacts.
+- **Prices:**
+  - `prices.json`: Forge pricing-page rates, checked 2026-12-08. `PRICES_JSON` in `.env` overrides it.
+  - `gpu_prices.json`: Nebius H200 on-demand price, checked 2026-12-09.
+  - Cost numbers are versioned with the code.
+
+## Setup details
+
+```bash
+make setup                                    # = uv venv -p 3.12 .venv; uv pip install -r requirements.lock
+cp .env.example .env                          # fill in WANDB_API_KEY, WANDB_ENTITY, WANDB_PROJECT
+make test                                     # = make data (databases, splits, training data) + the offline tests
+python scripts/log_data.py                    # W&B dataset artifacts + Weave dataset (a new project only)
+```
+
+## Run on W&B Inference (the planned serverless path; not run: no inference credits)
+
+The commands below use W&B Inference presets. They are kept for when credits are available. The results in this repo
+come from the self-hosted path in the next section, which uses the same scripts with `vllm-*` presets.
 
 ```bash
 # 1. Smoke test each model (5 questions, 3 samples each) before any full run
@@ -153,7 +233,7 @@ python scripts/train_sft_local.py --lora-r 32
 python scripts/train_sft_local.py --lora-r 8 --no-grad-ckpt
 ```
 
-## Run on your own GPU (no W&B Inference credits needed)
+## Run on your own GPU (what produced the results)
 
 Everything still logs to W&B and Weave; only the model serving and training run on your machine.
 
@@ -172,7 +252,19 @@ uv venv -p 3.12 ~/vllm/.venv && VIRTUAL_ENV=~/vllm/.venv uv pip install -r requi
 wandb artifact get <entity>/ja-text2sql/adapter-<best run name>:best --root adapters/best   # the student adapter
 ADAPTER_DIR=adapters/best VLLM=~/vllm/.venv/bin/vllm scripts/serve_vllm.sh         # gpt-oss-120b :8001, Qwen3-4B + LoRA :8002
 PY=.venv/bin/python scripts/pipeline_selfhosted.sh   # smoke-gated: evaluations, distillation data, traffic, reports, Report
+
+# Later rounds (each logs its runs, datasets and adapters to W&B; each fetches what it needs when missing)
+bash scripts/pipeline_s2.sh       # v2: the training-data fix (make_sft_v2.py), then evaluations
+bash scripts/pipeline_v3.sh       # v3: Spider + BIRD + calendar mix, training, 13 evaluations (~2 h, 33 GB of BIRD databases)
+bash scripts/pipeline_v31.sh      # v3.1: the measure-vs-phrasing fix (make_measure_examples.py), training, evaluations
+
+# Analysis on any machine with the results (no GPU); lenient scoring and gates need the test databases in $V3DB
+V3DB=~/v3db scripts/analyze_v3.sh
+V3DB=~/v3db scripts/analyze_v31.sh
+python scripts/build_report.py
 ```
+
+Overrides: `PY`, `TRAIN_PY`, `VLLM` (the three environments), `SRC` (v3 inputs), `V3DB` (test databases).
 
 The `vllm-*` presets in `src/ja_sql/models.py` point at these servers (override with `VLLM_LARGE_URL`, `VLLM_SMALL_URL`).
 On a cloud VM, stop it through the provider's API when the pipeline ends: an idle GPU keeps billing.
@@ -210,10 +302,15 @@ serverless-vs-dedicated-GPU cost update from the logged evaluations (`python tes
 | `src/ja_sql/stats.py` | Wilson intervals, McNemar exact test, paired bootstrap |
 | `src/ja_sql/serving.py`, `gpu_prices.json` | Serving cost from measured throughput: capacity at a latency SLO, self-hosted vs serverless $ per 1M tokens, break-even volume |
 | `src/ja_sql/models.py` | Model presets (W&B Inference, closed model, trained checkpoint) |
+| `Makefile` | `make setup / data / test / results / report / v3-sources`: one command per reproduction step |
+| `scripts/fetch_inputs.py` | Logged results and the exact v3 inputs from W&B Artifacts, and the official Spider databases |
+| `scripts/build_mix.py`, `make_measure_examples.py`, `extend_mix.py` | v3 real-data mix and test sets; v3.1 targeted examples and probe |
+| `scripts/rescore_lenient.py`, `gate_report.py`, `analyze_v3.sh`, `analyze_v31.sh` | Lenient scoring, the safety-gate replay, the v3 and v3.1 analyses |
+| `docs/DATA_SOURCES.md` | Every data source, its license and size |
 | `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_report.py`), local TRL training, paired comparison, serving benchmark (`bench_serving.py`), SQL failure analysis (`tool_errors.py`), alerts (`setup_alerts.py`), saved views (`setup_workspaces.py`), MCP loop (`mcp_loop.py`), student data fix (`make_sft_v2.py`, `pipeline_s2.sh`), unattended-GPU watcher (`watch_vm.sh`), Nebius GPU telemetry (DCGM) and VM logs to W&B (`export_gpu_telemetry.py`) |
 
 ## Safety notes
 
 - **SQL comes from model output**, so it runs against a read-only connection. An authorizer denies anything except reads, and a timeout stops runaway queries.
-- **All data is synthetic**, with no personal data.
+- **No personal or company data:** the factory and logistics data are synthetic, and the other datasets are public benchmarks (docs/DATA_SOURCES.md).
 - **No server is started by this repo.** The optional remote scorer (PLAN.md §6) needs a security review before it's exposed.

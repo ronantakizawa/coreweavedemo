@@ -1,0 +1,23 @@
+# A fresh clone on a clean Linux machine: install the pinned versions, regenerate the synthetic data, run the offline
+# tests. No secrets: the tests use fake models and make no network calls.
+name: offline tests
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the pinned versions
+        run: |
+          pip install uv==0.9.7
+          uv venv -p 3.12 .venv
+          uv pip install --python .venv/bin/python -r requirements.lock
+      - name: Regenerate the data and run the tests
+        run: make test

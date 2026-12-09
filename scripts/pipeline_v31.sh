@@ -13,19 +13,32 @@
 # Ends with V31_DONE in every case (trap), so the watcher can stop the VM.
 set -uo pipefail
 trap 'echo V31_DONE' EXIT
-cd ~/ja/repo
-PY=~/ja/.venv/bin/python
+# Paths: the repo is this script's parent folder; each environment can be overridden (README, Reproduce, tier 2).
+# Defaults: the project venv (make setup), else ~/ja/.venv as on our VM; the training and vLLM venvs in ~/train, ~/vllm.
+cd "$(dirname "$0")/.."
+PY=${PY:-$([ -x .venv/bin/python ] && echo "$PWD/.venv/bin/python" || echo "$HOME/ja/.venv/bin/python")}
 TRAIN_PY=${TRAIN_PY:-$HOME/train/.venv/bin/python}
-VLLM=~/vllm/.venv/bin/vllm
+VLLM=${VLLM:-$HOME/vllm/.venv/bin/vllm}
 NAME=local-Qwen3-4B-Instruct-2507-r8-nockpt-mix-v3.1-s0
 V3=~/adapters/local-Qwen3-4B-Instruct-2507-r8-nockpt-mix-v3-s0
 step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; echo "===== $(date +%T) exit=$rc $*"; return $rc; }
 fail() { echo "V31 FAILED: $*"; exit 1; }
+# an adapter from its W&B model Artifact, when this machine doesn't have it (fetch_adapter <run name> <folder>)
+fetch_adapter() {
+  [ -f "$2/adapter_config.json" ] && return 0
+  "$PY" - "$1" "$2" <<'PYEOF'
+import sys
+sys.path.insert(0, "scripts")
+import wandb
+from _common import ENTITY, PROJECT
+wandb.Api(timeout=120).artifact(f"{ENTITY}/{PROJECT}/adapter-{sys.argv[1]}:latest").download(root=sys.argv[2])
+PYEOF
+}
 # an evaluation that fails (e.g. a transient W&B error at start-up) is tried once more
 ev() { step "$PY" scripts/run_eval.py "$@" || { sleep 30; step "$PY" scripts/run_eval.py "$@"; }; }
 
 # --- checks before any GPU time is spent
-[ -f "$V3/adapter_config.json" ] || fail "v3 adapter missing: $V3"
+fetch_adapter "$(basename "$V3")" "$V3" || fail "v3 adapter: not on disk, not in W&B ($V3)"
 for f in data/factory_eval.jsonl data/factory_probe.jsonl data/manufacturing_ja.jsonl data/spider_dev_ja.jsonl \
          data/bird_dev_ja.jsonl; do
   [ -s "$f" ] || fail "missing $f"

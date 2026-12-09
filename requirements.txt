@@ -5,6 +5,11 @@ openai>=1.100
 python-dotenv>=1.0
 # SQL parsing for the v3 training mix (build_mix.py)
 sqlglot==30.39.0
+# Data and figure tools: fetch_inputs.py (the official Spider databases, Google Drive), make_gpu_figures.py,
+# publish_hf_dataset.py
+gdown==6.5.2
+matplotlib==3.11.2
+datasets==5.2.0
 # W&B Report API (build_report.py; public preview)
 wandb-workspaces==0.4.14
 # Live demo console (app/console.py)

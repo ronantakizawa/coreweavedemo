@@ -54,8 +54,15 @@ TOOLS = [
 
 
 def db_path(db: str) -> str:
-    """A database name under DATA_DIR (factory, logistics), or the path of any SQLite file (Spider, BIRD)."""
+    """A database name under DATA_DIR (factory, logistics), or the path of any SQLite file (Spider, BIRD).
+
+    The v3 test sets hold the absolute paths of the machine that built them (build_mix.py, under .../v3db/). On
+    another machine, V3DB points at the local copy of those databases and the path is resolved under it.
+    """
     if db.endswith((".sqlite", ".db")) or os.sep in db:
+        root = os.environ.get("V3DB")
+        if root and "/v3db/" in db and not os.path.exists(db):
+            return str(Path(root).expanduser() / db.split("/v3db/", 1)[1])
         return db
     return str(DATA_DIR / f"{db}.db")
 

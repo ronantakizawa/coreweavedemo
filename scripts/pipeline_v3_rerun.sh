@@ -7,9 +7,9 @@
 #   scripts/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'RERUN_DONE' 5 '~/v3-rerun.log'
 set -uo pipefail
 trap 'echo RERUN_DONE' EXIT
-cd ~/ja/repo
-PY=~/ja/.venv/bin/python
-VLLM=~/vllm/.venv/bin/vllm
+cd "$(dirname "$0")/.."
+PY=${PY:-$([ -x .venv/bin/python ] && echo "$PWD/.venv/bin/python" || echo "$HOME/ja/.venv/bin/python")}
+VLLM=${VLLM:-$HOME/vllm/.venv/bin/vllm}
 step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; echo "===== $(date +%T) exit=$rc $*"; return $rc; }
 
 echo "$(date +%T) waiting for pipeline_v3.sh to finish"
