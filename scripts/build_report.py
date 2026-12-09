@@ -165,18 +165,58 @@ def training_runs(api) -> list[dict]:
     return out
 
 
+def config_entry(p: Path, a: dict) -> dict:
+    """The measures of one result file (one configuration, one run)."""
+    recs = read_jsonl(p)
+    g, o = summarize(recs, a, guard="mismatch"), summarize(recs, a, guard="off")
+    t = g["chosen"]["threshold"]  # None when no threshold meets the limit; 0.0 is a valid choice
+    ge = guard_effect(recs, threshold=1.0 if t is None else t)
+    return {"name": p.stem, "config": config_of(p.stem), "n": len(recs),
+            "accuracy": sum(r["correct"] for r in recs) / len(recs),
+            "chosen": g["chosen"], "value": g["value"], "usd": g["usd_per_question"],
+            "noguard": o["chosen"], "guard": ge, "judge": judge_quality(recs)}
+
+
+# v3 (pipeline_v3.sh, analyze_v3.sh): the student retrained on real data, every model on every test set
+V3_ROWS = [("vllm-qwen3-4b-glossary-n3", "Qwen3-4B, not fine-tuned"),
+           ("vllm-qwen3-4b-sft-v2-n3", "Student v2 (our generator's data)"),
+           ("vllm-qwen3-4b-sft-v3-glossary-n3", "Student v3 (real data)"),
+           ("vllm-gpt-oss-120b-glossary-n3", "gpt-oss-120b")]
+V3_SPLITS = {"factory_eval": "Factory calendar", **SPLITS}
+
+
+def v3_config(model: str, split: str) -> str:
+    return model if split == "factory_eval" else f"{model}-{split}"
+
+
+def v3_evidence(a: dict) -> dict | None:
+    """Each model's measures on each test set (mean over runs), and the cascade v3 -> gpt-oss-120b (guardrail on).
+    None until the v3 student has results."""
+    if not any(RESULTS.glob(f"{V3_ROWS[2][0]}*_t0.jsonl")):
+        return None
+    groups = {}
+    for split in V3_SPLITS:
+        for g in group_trials([config_entry(p, a) for p in eval_files(split)]):
+            groups[(g["name"], split)] = g
+    cascades = {}
+    for split in V3_SPLITS:
+        files = (sorted(RESULTS.glob("cascade_v3_t*.json")) if split == "factory_eval"
+                 else [RESULTS / f"cascade_v3_{split}.json"])
+        rows = [r for f in files if f.exists() for r in json.loads(f.read_text())["rows"]
+                if r["config"] == "cascade" and r["guard"] == "mismatch"]
+        if rows:
+            cascades[split] = {k: stats([r[k] for r in rows]) for k in
+                               ("automation", "wrong", "escalated", "usd_per_question", "monthly_saving_yen",
+                                "large_model_share")} | {"all_meet": all(r["meets_target"] for r in rows),
+                                                         "runs": len(rows)}
+    mix = RESULTS / "mix_v3_stats.json"
+    return {"groups": groups, "cascades": cascades, "mix": json.loads(mix.read_text()) if mix.exists() else None}
+
+
 def evidence(a: dict, api=None) -> dict:
     ev = {"configs": [], "groups": [], "cascade": None, "cascades_v2": [], "traffic": None, "mined": None,
           "paired": [], "serving": [], "tool_errors": None, "training": None, "data_v2": None}
-    for p in eval_files():
-        recs = read_jsonl(p)
-        g, o = summarize(recs, a, guard="mismatch"), summarize(recs, a, guard="off")
-        t = g["chosen"]["threshold"]  # None when no threshold meets the limit; 0.0 is a valid choice
-        ge = guard_effect(recs, threshold=1.0 if t is None else t)
-        ev["configs"].append({"name": p.stem, "config": config_of(p.stem), "n": len(recs),
-                              "accuracy": sum(r["correct"] for r in recs) / len(recs),
-                              "chosen": g["chosen"], "value": g["value"], "usd": g["usd_per_question"],
-                              "noguard": o["chosen"], "guard": ge, "judge": judge_quality(recs)})
+    ev["configs"] = [config_entry(p, a) for p in eval_files()]
     ev["groups"] = group_trials(ev["configs"])
     if (RESULTS / "cascade_report.json").exists():
         ev["cascade"] = json.loads((RESULTS / "cascade_report.json").read_text())
@@ -198,6 +238,14 @@ def evidence(a: dict, api=None) -> dict:
         ev["tool_errors"] = json.loads((RESULTS / "tool_errors.json").read_text())
     if api is not None:
         ev["training"] = training_runs(api)
+    ev["v3"] = v3_evidence(a)
+    if ev["v3"] and api is not None:
+        runs = [r for r in api.runs(f"{ENTITY}/{PROJECT}", filters={"jobType": "train", "state": "finished"})
+                if str(r.config.get("data", "")).startswith("sft-mix-v3")]
+        if runs:
+            r = max(runs, key=lambda r: r.created_at)
+            ev["v3"]["training"] = {k: r.config.get(k) for k in ("train_conversations", "dropped_long_examples")} | {
+                "mfu": r.summary.get("perf/mfu_median"), "wall_s": r.summary.get("perf/train_wall_s"), "url": r.url}
     return ev
 
 
@@ -480,6 +528,7 @@ def findings(ev: dict, a: dict) -> dict[str, str]:
 
     # 5. Fine-tuning the student
     t["training"] = training_text(ev, ro)
+    t["v3"] = v3_text(ev)
     t["failures"] = failure_text(ev, ro)
     if ev["mined"]:
         t["mined"] = (f"{ev['mined']['failures']} simulated production turns failed or escalated "
@@ -599,6 +648,70 @@ def training_text(ev: dict, ro: dict) -> str:
                        f"automation, while the base model's confident wrong answers keep it at "
                        f"{pct(mean(gloss['automation']))}.")
     return " ".join(out) if out else "Not run yet: scripts/train_sft_local.py (or train_sft_serverless.py)."
+
+
+def v3_text(ev: dict) -> dict[str, str]:
+    """The v3 section: what changed, a model x test-set table, and the paired and cascade results."""
+    e3 = ev.get("v3")
+    if not e3:
+        return {"intro": "Running: scripts/pipeline_v3.sh, then scripts/analyze_v3.sh.", "table": "", "results": ""}
+    g, mix = e3["groups"], e3["mix"] or {}
+    tr = e3.get("training") or {}
+    student, base, big = V3_ROWS[2][0], V3_ROWS[0][0], V3_ROWS[3][0]
+    intro = ("v1 and v2 learned from our own generator: 166 questions on one logistics database. v3 keeps the model "
+             "and the settings (Qwen3-4B, LoRA rank 8, batch 4, no gradient checkpointing) and changes the data to "
+             f"public text-to-SQL benchmarks: {mix.get('spider/kept', 0):,} Spider questions with MultiSpider's human "
+             f"Japanese, {mix.get('bird/kept', 0):,} BIRD questions in our Japanese translation (BIRD-SQL-Japanese on "
+             "Hugging Face) and the 166 fiscal-calendar examples five times over")
+    if tr.get("train_conversations"):
+        intro += (f": {tr['train_conversations']:,} conversations after dropping questions whose gold SQL fails or "
+                  f"returns nothing and the {tr.get('dropped_long_examples', 0)} longest, one epoch")
+    intro += (", with the glossary in every system prompt. It is tested on databases it never saw: two manufacturing "
+              "databases held out of BIRD (a bicycle maker and a beer factory), Spider dev (human Japanese) and BIRD "
+              "dev (translated), plus the factory calendar test.")
+
+    def cell(model: str, split: str) -> str:
+        x = g.get((v3_config(model, split), split))
+        return f"{pct(mean(x['accuracy']))} · {pct(mean(x['automation']))}" if x else "–"
+
+    def size(split: str) -> str:
+        x = next((v for (n, s), v in g.items() if s == split), None)
+        return "" if not x else f" ({x['n']:,}" + (f" × {x['trials']}" if x["trials"] > 1 else "") + ")"
+
+    head = "| Accuracy · safe automation | " + " | ".join(V3_SPLITS[s] + size(s) for s in V3_SPLITS) + " |"
+    md = [head, "|---|" + "---|" * len(V3_SPLITS)]
+    md += [f"| {lab} | " + " | ".join(cell(m, s) for s in V3_SPLITS) + " |" for m, lab in V3_ROWS]
+    cs = e3["cascades"]
+    md.append("| Cascade: v3 first, then gpt-oss-120b | " + " | ".join(
+        f"– · {pct(cs[s]['automation']['mean'])}" if s in cs else "–" for s in V3_SPLITS) + " |")
+
+    out = []
+    for split in SPLITS:
+        st, bs, bg = (g.get((v3_config(m, split), split)) for m in (student, base, big))
+        if not st:
+            continue
+        pb = paired(ev, f"{v3_config(base, split)}_t0", f"{v3_config(student, split)}_t0")
+        pg = paired(ev, f"{v3_config(big, split)}_t0", f"{v3_config(student, split)}_t0")
+        line = f"{V3_SPLITS[split]}: v3 answers {pct(mean(st['accuracy']))} correctly"
+        if pb:
+            line += (f", against {pct(pb['acc_a'])} before fine-tuning ({pb['diff_b_minus_a'] * 100:+.1f} points, "
+                     f"McNemar p = {pb['mcnemar_p']:.2g})")
+        if pg:
+            line += f"; gpt-oss-120b {pct(pg['acc_a'])} ({-pg['diff_b_minus_a'] * 100:+.1f} points above v3)"
+        out.append(line + ".")
+    fv3, fv2 = g.get((student, "factory_eval")), g.get((V3_ROWS[1][0], "factory_eval"))
+    if fv3 and fv2:
+        out.append(f"Factory calendar: v3 {pct(mean(fv3['accuracy']))} (safe automation "
+                   f"{pct(mean(fv3['automation']))}) against v2's {pct(mean(fv2['accuracy']))}, now with the glossary "
+                   "it was trained with.")
+    for split, c in cs.items():
+        single = g.get((v3_config(big, split), split))
+        if single:
+            out.append(f"Cascade on {V3_SPLITS[split].lower()}: {pct(c['automation']['mean'])} answered "
+                       f"automatically and correctly ({pct(c['wrong']['mean'])} wrong), against "
+                       f"{pct(mean(single['automation']))} for gpt-oss-120b alone; the large model took "
+                       f"{pct(c['large_model_share']['mean'])} of the questions.")
+    return {"intro": intro, "table": "\n".join(md), "results": " ".join(out)}
 
 
 def failure_text(ev: dict, ro: dict) -> str:
@@ -884,14 +997,23 @@ def build_blocks(ev: dict, a: dict, t: dict):
         wr.P(t["failures"] or "Failure analysis not run yet: scripts/tool_errors.py."),
         wr.P(t["mined"]),
         wr.WeaveBlockArtifact(E, P, "sft-gold-plus-mined", tab="lineage"),
-        wr.H1("6. Serving cost: self-hosted vs serverless"),
+        wr.H1("6. Real data: does the student hold up on databases it never saw?"),
+        wr.P(t["v3"]["intro"]),
+        wr.MarkdownBlock(t["v3"]["table"] or "_No v3 results yet._"),
+        wr.P(t["v3"]["results"]),
+        grid("Tests on unseen databases", "eval-", [
+            wr.BarPlot(title="Execution accuracy by test set", metrics=["accuracy"]),
+            wr.BarPlot(title="Safe automation / wrong / escalated", metrics=biz),
+        ], groupby=["config.split", "config.preset"], filters="Config('split') != 'factory_eval'"),
+        wr.WeaveBlockArtifact(E, P, "sft-mix-v3", tab="lineage"),
+        wr.H1("7. Serving cost: self-hosted vs serverless"),
         grid("Serving", "serving-bench-", [
             wr.BarPlot(title="Throughput at capacity (tokens/s)", metrics=["capacity_total_tokens_per_s"]),
             wr.WeavePanelSummaryTable(table_name="levels"),
         ]),
         wr.P(t["serving"]),
         wr.MarkdownBlock(t["serving_table"] or "_No serving benchmark yet._"),
-        wr.H1("7. Production monitoring"),
+        wr.H1("8. Production monitoring"),
         wr.P(t["prod"]),
         wr.UnorderedList([
             "Weave Signals / Agent Lens AI tags: likely-wrong (the LLM judge above) and escalated.",
@@ -916,8 +1038,10 @@ def markdown(ev: dict, a: dict, t: dict) -> str:
           "## 2. Benchmark runs", "", t["bench"], "", t["bench_table"], "",
           "## 3. The 年度 guardrail", "", t["guard"], "", "## 4. Cascade", "", t["cascade"], "", t["cascade_table"], "",
           "## 5. Fine-tuning a 4B student", "", t["training"], "", t["failures"], "", t["mined"], "",
-          "## 6. Serving cost: self-hosted vs serverless", "", t["serving"], "", t["serving_table"], "",
-          "## 7. Production monitoring", "", t["prod"], "", "## What we'd do next", ""] + \
+          "## 6. Real data: does the student hold up on databases it never saw?", "", t["v3"]["intro"], "",
+          t["v3"]["table"], "", t["v3"]["results"], "",
+          "## 7. Serving cost: self-hosted vs serverless", "", t["serving"], "", t["serving_table"], "",
+          "## 8. Production monitoring", "", t["prod"], "", "## What we'd do next", ""] + \
          [f"- {x}" for x in next_steps(ev, a)] + ["", "## Method notes and caveats", ""] + [f"- {x}" for x in CAVEATS]
     return "\n".join(md) + "\n"
 

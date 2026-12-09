@@ -131,6 +131,36 @@ def test_realias_keeps_meaning():
     assert V.realias(sql, "numbered", random.Random(0)).startswith('SELECT SUM(t1."返品数") FROM "出荷実績" t1 JOIN "倉庫" t2')
 
 
+def test_v3_section():
+    # every model x test set cell comes from the right group; paired tests and the cascade read in the right order
+    def g(acc, auto, n=100, trials=1):
+        st = lambda x: {"mean": x, "min": x, "max": x}  # noqa: E731
+        return {"accuracy": st(acc), "automation": st(auto), "n": n, "trials": trials}
+    student, base, big = R.V3_ROWS[2][0], R.V3_ROWS[0][0], R.V3_ROWS[3][0]
+    groups = {(student, "factory_eval"): g(0.85, 0.80, 117, 3), (R.V3_ROWS[1][0], "factory_eval"): g(0.826, 0.826, 117, 3),
+              (f"{student}-manufacturing_ja", "manufacturing_ja"): g(0.50, 0.30, 560),
+              (f"{base}-manufacturing_ja", "manufacturing_ja"): g(0.30, 0.0, 560),
+              (f"{big}-manufacturing_ja", "manufacturing_ja"): g(0.60, 0.40, 560)}
+    casc = {"manufacturing_ja": {"automation": {"mean": 0.45}, "wrong": {"mean": 0.005},
+                                 "large_model_share": {"mean": 0.6}, "all_meet": True, "runs": 1}}
+    paired = [{"a": f"{base}-manufacturing_ja_t0", "b": f"{student}-manufacturing_ja_t0", "acc_a": 0.30,
+               "acc_b": 0.50, "diff_b_minus_a": 0.20, "mcnemar_p": 1e-9},
+              {"a": f"{big}-manufacturing_ja_t0", "b": f"{student}-manufacturing_ja_t0", "acc_a": 0.60,
+               "acc_b": 0.50, "diff_b_minus_a": -0.10, "mcnemar_p": 0.001}]
+    ev = {"v3": {"groups": groups, "cascades": casc, "mix": {"spider/kept": 6997, "bird/kept": 7896},
+                 "training": {"train_conversations": 15629, "dropped_long_examples": 94}}, "paired": paired}
+    t = R.v3_text(ev)
+    rows = t["table"].splitlines()
+    assert rows[0].startswith("| Accuracy · safe automation | Factory calendar (117 × 3) | Manufacturing"), rows[0]
+    v3row = next(r for r in rows if r.startswith("| Student v3"))
+    assert "85.0% · 80.0%" in v3row and "50.0% · 30.0%" in v3row and v3row.endswith("– |"), v3row
+    assert rows[-1].startswith("| Cascade") and "– · 45.0%" in rows[-1], rows[-1]
+    assert "against 30.0% before fine-tuning (+20.0 points" in t["results"], t["results"]
+    assert "gpt-oss-120b 60.0% (+10.0 points above v3)" in t["results"], t["results"]
+    assert "the large model took 60.0%" in t["results"] and "15,629 conversations" in t["intro"]
+    assert R.v3_text({"v3": None})["table"] == ""
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
