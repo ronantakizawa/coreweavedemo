@@ -184,7 +184,7 @@ serverless-vs-dedicated-GPU cost update from the logged evaluations (`python tes
 | `src/ja_sql/stats.py` | Wilson intervals, McNemar exact test, paired bootstrap |
 | `src/ja_sql/serving.py`, `gpu_prices.json` | Serving cost from measured throughput: capacity at a latency SLO, self-hosted vs serverless $ per 1M tokens, break-even volume |
 | `src/ja_sql/models.py` | Model presets (W&B Inference, closed model, trained checkpoint) |
-| `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_report.py`), local TRL training, paired comparison, serving benchmark (`bench_serving.py`), SQL failure analysis (`tool_errors.py`), alerts (`setup_alerts.py`), saved views (`setup_workspaces.py`), MCP loop (`mcp_loop.py`), student data fix (`make_sft_v2.py`, `pipeline_s2.sh`), unattended-GPU watcher (`watch_vm.sh`) |
+| `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_report.py`), local TRL training, paired comparison, serving benchmark (`bench_serving.py`), SQL failure analysis (`tool_errors.py`), alerts (`setup_alerts.py`), saved views (`setup_workspaces.py`), MCP loop (`mcp_loop.py`), student data fix (`make_sft_v2.py`, `pipeline_s2.sh`), unattended-GPU watcher (`watch_vm.sh`), Nebius GPU telemetry (DCGM) and VM logs to W&B (`export_gpu_telemetry.py`) |
 
 ## Safety notes
 

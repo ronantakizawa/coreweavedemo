@@ -56,7 +56,15 @@ for _ in 1 2 3 4 5 6; do
   state=$("$NEBIUS" --no-browser --auth-timeout 30s compute instance get --id "$ID" --format json 2>/dev/null |
           python3 -c "import json,sys; print(json.load(sys.stdin)['status']['state'])")
   echo "$(date +%T) instance state: $state"
-  [ "$state" = "STOPPED" ] && exit 0
+  if [ "$state" = "STOPPED" ]; then
+    # forward the session's Nebius GPU telemetry and the VM logs to W&B; wait 5 min first because the last samples
+    # reach the Nebius metrics store with a delay (the VM is stopped, so the wait costs nothing)
+    sleep 300
+    if "$ROOT/.venv/bin/python" "$ROOT/scripts/export_gpu_telemetry.py" > "$ROOT/results/telemetry-export.log" 2>&1
+    then echo "GPU telemetry and VM logs forwarded to W&B"
+    else echo "WARNING: telemetry export failed (results/telemetry-export.log); run scripts/export_gpu_telemetry.py"; fi
+    exit 0
+  fi
   sleep 20
 done
 echo "WARNING: the instance is not STOPPED yet; stop it by hand: $NEBIUS compute instance stop --id $ID"
