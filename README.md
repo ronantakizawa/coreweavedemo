@@ -23,11 +23,21 @@ has the panels and the full text; `results/report.md` is its offline copy.
   correctly (88.9-90.6% over 3 runs), 0 wrong, 10.3% to an analyst, $0.00075 a question at W&B Inference prices.
 - **The glossary is the biggest lever:** 72.6% -> 94.9% accuracy (+22.2 points, McNemar p = 2e-7), mostly on 四半期 and
   年度 questions. Without it, the guardrail is what makes the model usable: 0% -> 53% safe automation.
-- **Fine-tuning a 4B student** (LoRA, 8 runs): better than its base model (16.0% -> 31.3%, p = 0.003) and right every
-  time its query runs, but 227 of its 351 queries fail on wrong table aliases copied from the training SQL. The fix,
-  sft-gold-v2, is built and logged (`make_sft_v2.py`, `pipeline_s2.sh`). Rank 8 = rank 32 on the task.
-- **Self-hosting doesn't pay at this volume:** gpt-oss-120b costs $0.109 per 1M tokens on an H200 at capacity vs
-  $0.054 on W&B Inference; a self-hosted student would need ~5.2M questions a month to pay off.
+- **Fine-tuning a 4B student** (LoRA, 9 runs): the first version beat its base model (16.0% -> 31.3%, p = 0.003)
+  but 227 of its 351 queries failed on wrong table aliases copied from the training SQL. The data fix (sft-gold-v2:
+  varied aliases checked by execution, 35 failed-query recoveries; `make_sft_v2.py`, `pipeline_s2.sh`), one variable
+  against the rank-8 student: **33.0% -> 82.6% accuracy** over 3 runs (+50.4 points, p = 4e-16), failed queries
+  234 -> 13, 82.6% safe automation with 0 wrong. Rank 8 = rank 32 on the task. The glossary hurts this student
+  (57.8%): it was trained without it.
+- **Cascade with the fixed student:** student first, gpt-oss-120b + glossary for what it declines, guardrail on:
+  **98.0% automated (96.6-99.1%), 0 wrong in 3 replayed runs**, vs 89.7% for gpt-oss alone. It needs the student
+  served per token (a W&B Inference LoRA); on a dedicated H200 it pays from ~2,500 questions a month.
+- **Self-hosting gpt-oss-120b doesn't pay:** $0.109 per 1M tokens on an H200 at capacity vs $0.054 on W&B Inference.
+  A self-hosted student pays as a cascade tier through the automation it adds (from ~2,500 questions a month on an
+  H200), not through cheaper tokens: replacing gpt-oss outright would need ~5.2M questions a month.
+- **GPU efficiency:** gradient checkpointing off trains 1.4x as fast (MFU 8.3% -> 11.7%) with the tensor cores no
+  busier (NVIDIA DCGM via Nebius monitoring: ~14% active either way). The Nebius GPU telemetry and VM logs are copied
+  to W&B (`export_gpu_telemetry.py`, run `gpu-telemetry-nebius`); deck charts in `docs/figures/` (`make_gpu_figures.py`).
 - **Operations:** 8 W&B Automations as regression gates (`setup_alerts.py`), 3 saved workspace views
   (`setup_workspaces.py`), the MCP loop rehearsed (`mcp_loop.py`). Demo: [docs/RUNBOOK.md](docs/RUNBOOK.md),
   [docs/QA.md](docs/QA.md), [docs/PRODUCT_FEEDBACK.md](docs/PRODUCT_FEEDBACK.md).

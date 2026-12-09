@@ -42,6 +42,9 @@ def main() -> None:
     ap.add_argument("--large", required=True, help="run_eval.py results for the large model")
     ap.add_argument("--threshold", type=float, help="confidence each tier needs to answer (default: each tier's "
                     "own threshold, chosen on its standalone run to meet the wrong-answer limit)")
+    ap.add_argument("--out", type=Path, default=RESULTS / "cascade_report.json",
+                    help="results file (build_report.py reads cascade_report.json and cascade_v2_t*.json)")
+    ap.add_argument("--name", default="cascade-report", help="W&B run name with --log")
     ap.add_argument("--log", action="store_true")
     args = ap.parse_args()
     a = load_assumptions(ROOT / "business_assumptions.json")
@@ -66,13 +69,13 @@ def main() -> None:
     for r in rows:
         print(" | ".join("-" if r[k] is None else (f"{r[k]:.3f}" if isinstance(r[k], float) else str(r[k]))
                          for k in cols))
-    out = RESULTS / "cascade_report.json"
+    out = args.out
     out.write_text(json.dumps({"student": args.student, "large": args.large, "rows": rows}, ensure_ascii=False,
                               indent=1))
     if args.log:
         import wandb
         best = max((r for r in rows if r["meets_target"]), key=lambda r: r["monthly_saving_yen"], default=None)
-        run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="cascade", name="cascade-report",
+        run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="cascade", name=args.name,
                          config={"student": Path(args.student).stem, "large": Path(args.large).stem,
                                  "threshold": args.threshold or "per-tier"} | a)
         summary = {"cascade_table": wandb.Table(columns=cols, data=[[r[k] for k in cols] for r in rows])}

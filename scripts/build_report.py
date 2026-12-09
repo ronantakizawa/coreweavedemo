@@ -27,9 +27,10 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from _common import ENTITY, PROJECT, RESULTS, ROOT, read_jsonl, require_entity
+from _common import DATA, ENTITY, PROJECT, RESULTS, ROOT, read_jsonl, require_entity
 from ja_sql.business import guard_effect, load_assumptions, summarize
 from ja_sql.serving import costs, load_gpu_price
+from tool_errors import training_check
 
 TITLE = "Japanese analytics assistant: benchmark experiments report"
 DESCRIPTION = ("Can a Japanese analytics assistant answer most questions safely, and what's the cheapest way to run "
@@ -141,18 +142,22 @@ def training_runs(api) -> list[dict]:
             continue
         if not str(c.get("data", "sft-gold:")).startswith("sft-gold:"):
             continue  # this section is about the runs on sft-gold; other datasets (sft-gold-v2) are compared separately
+        # median over the logged steps: the summary keeps only the last value, which swings 2x between steps
+        tps = sorted(h["perf/tokens_per_s_per_gpu"] for h in r.scan_history(keys=["perf/tokens_per_s_per_gpu"])
+                     if h.get("perf/tokens_per_s_per_gpu"))
         out.append({"name": r.name, "lora_r": c.get("lora_r"), "seed": c.get("seed"),
                     "grad_ckpt": not c.get("no_grad_ckpt"), "best_loss": s["eval/best_loss"],
-                    "tokens_per_s": s.get("perf/tokens_per_s_per_gpu"), "mfu": s.get("perf/mfu_median"),
+                    "tokens_per_s": tps[len(tps) // 2] if tps else None, "mfu": s.get("perf/mfu_median"),
                     "max_mem_gib": s.get("perf/max_mem_gib"), "wall_s": s.get("perf/train_wall_s"),
                     "gpu": c.get("gpu"), "examples": c.get("train_conversations"),
-                    "val_examples": c.get("val_conversations"), "model": c.get("model")})
+                    "val_examples": c.get("val_conversations"), "model": c.get("model"),
+                    "tensor": s.get("nebius/tensor_active_pct_mean")})  # from export_gpu_telemetry.py
     return out
 
 
 def evidence(a: dict, api=None) -> dict:
-    ev = {"configs": [], "groups": [], "cascade": None, "traffic": None, "mined": None, "paired": [],
-          "serving": [], "tool_errors": None, "training": None}
+    ev = {"configs": [], "groups": [], "cascade": None, "cascades_v2": [], "traffic": None, "mined": None,
+          "paired": [], "serving": [], "tool_errors": None, "training": None, "data_v2": None}
     for p in eval_files():
         recs = read_jsonl(p)
         g, o = summarize(recs, a, guard="mismatch"), summarize(recs, a, guard="off")
@@ -165,6 +170,9 @@ def evidence(a: dict, api=None) -> dict:
     ev["groups"] = group_trials(ev["configs"])
     if (RESULTS / "cascade_report.json").exists():
         ev["cascade"] = json.loads((RESULTS / "cascade_report.json").read_text())
+    ev["cascades_v2"] = [json.loads(p.read_text()) for p in sorted(RESULTS.glob("cascade_v2_t*.json"))]
+    if (DATA / "sft_gold_v2.jsonl").exists():
+        ev["data_v2"] = training_check(DATA / "sft_gold_v2.jsonl")
     if (RESULTS / "traffic_log.jsonl").exists():
         log = read_jsonl(RESULTS / "traffic_log.jsonl")
         ev["traffic"] = {"turns": len(log), "escalated": sum(bool(r.get("escalated")) for r in log),
@@ -250,6 +258,35 @@ def cascade_rows(ev: dict) -> dict:
     return {r["config"]: r for r in (ev["cascade"] or {}).get("rows", []) if r["guard"] == "mismatch"}
 
 
+def v2_cascade(ev: dict) -> dict | None:
+    """The cascade with the data-fixed student (sft-gold-v2) as the first tier: one replay per repeated run
+    (cascade_v2_t*.json). Each measure is stats over the runs; guardrail on unless named otherwise."""
+    reps = ev.get("cascades_v2") or []
+    if not reps:
+        return None
+    keys = {"automation": "automation", "wrong": "wrong", "escalated": "escalated", "usd": "usd_per_question",
+            "saving": "monthly_saving_yen", "large_share": "large_model_share"}
+
+    def tier(config: str, guard: str = "mismatch") -> dict:
+        rs = [r for c in reps for r in c["rows"] if r["config"] == config and r["guard"] == guard]
+        return {k: stats([r.get(v) for r in rs]) for k, v in keys.items()} | \
+            {"all_meet": bool(rs) and all(r["meets_target"] for r in rs)}
+
+    return tier("cascade") | {"runs": len(reps), "student": tier("student-only"), "large": tier("large-only"),
+                              "wrong_noguard": tier("cascade", "off")["wrong"]}
+
+
+def cascade_gpu_breakeven(ev: dict, a: dict, vc: dict, b: dict) -> float | None:
+    """Questions a month from which the cascade's extra automation (analyst time saved) pays for a dedicated GPU for
+    the student, at the measured GPU cost of the served student (serving benchmark)."""
+    gpu = next((s["summary"].get("dedicated_gpu_usd_per_month") for s in ev["serving"]
+                if s["preset"] != preset_of(b["name"]) and s["summary"].get("dedicated_gpu_usd_per_month")), None)
+    gain = vc["automation"]["mean"] - b["automation"]["mean"]
+    if not gpu or gain <= 0:
+        return None
+    return gpu * a["yen_per_usd"] / (gain * a["analyst_minutes_per_question"] / 60 * a["analyst_yen_per_hour"])
+
+
 def roles(ev: dict) -> dict:
     """Which results stand for the student, its base model, its rank-8 variant and the large model (from the
     cascade replay's inputs and the preset naming)."""
@@ -286,7 +323,17 @@ def findings(ev: dict, a: dict) -> dict[str, str]:
                        f"{pct(a['max_wrong_rate'])}). AI cost is {usd(mean(b['usd']))} a question at W&B Inference prices; the "
                        f"estimated saving is "
                        f"{yen(b['saving']['mean'])} a month, on the assumptions below.")
-        if stu and casc and large and casc["monthly_saving_yen"] <= large["monthly_saving_yen"]:
+        vc = v2_cascade(ev)
+        nxt = ""
+        if vc and vc["all_meet"] and vc["saving"]["mean"] > b["saving"]["mean"]:
+            be = cascade_gpu_breakeven(ev, a, vc, b)
+            nxt = (f" Next: put the fine-tuned 4B student, after its training-data fix, in front of it. Replayed on the "
+                   f"same {vc['runs']} runs, that cascade answered {rng(vc['automation'])} automatically with "
+                   f"{rng(vc['wrong'])} wrong, and the saving rises to {yen(vc['saving']['mean'])} a month. It needs the "
+                   "student served per token, as a W&B Inference LoRA would be (the self-hosted student here stands in "
+                   "for one)" + (f"; on a dedicated GPU it pays from about {round(be, -2):,.0f} questions a month" if be
+                                 else "") + ".")
+        elif stu and casc and large and casc["monthly_saving_yen"] <= large["monthly_saving_yen"]:
             t["bottom"] += (f" A fine-tuned 4B model was tested as a first tier in front of the large model and doesn't "
                             f"pay here: it answers only {rng(stu['automation'])} safely, and asking it first costs "
                             f"{usd(casc['usd_per_question'])} a question against {usd(large['usd_per_question'])} for the "
@@ -297,6 +344,7 @@ def findings(ev: dict, a: dict) -> dict[str, str]:
                             f"{big(s['customer_monthly_tokens'])} tokens: ${s['customer_monthly_usd_serverless']:,.2f} a "
                             f"month on serverless inference, against ${s['dedicated_gpu_usd_per_month']:,.0f} a month for "
                             "a dedicated GPU.")
+        t["bottom"] += nxt
     elif ev["configs"]:
         t["bottom"] = (f"No configuration met the {pct(a['max_wrong_rate'])} wrong-answer limit yet. The table below "
                        "shows how close each one came; the next step is in 'What we'd do next'.")
@@ -367,19 +415,28 @@ def findings(ev: dict, a: dict) -> dict[str, str]:
     # 4. Cascade
     if rows:
         s, l, c = rows.get("student-only"), rows.get("large-only"), rows.get("cascade")
+        vc = v2_cascade(ev)
+        names = ({"student-only": "student v1 alone", "large-only": "large model alone", "cascade": "cascade, student v1"}
+                 if vc else {"student-only": "student alone", "large-only": "large model alone", "cascade": "cascade"})
         md = ["| Configuration | Safe automation | Wrong | Escalated | $/question | Monthly saving | Answered by the large model |",
               "|---|---|---|---|---|---|---|"]
         for r in (s, l, c):
             if r:
-                md.append(f"| {r['config']} | {pct(r['automation'])} | {pct(r['wrong'])} | {pct(r['escalated'])} "
-                          f"| {usd(r['usd_per_question'])} | {yen(r['monthly_saving_yen'])} "
+                md.append(f"| {names.get(r['config'], r['config'])} | {pct(r['automation'])} | {pct(r['wrong'])} "
+                          f"| {pct(r['escalated'])} | {usd(r['usd_per_question'])} | {yen(r['monthly_saving_yen'])} "
                           f"| {pct(r['large_model_share'])} |")
+        if vc:
+            for name, d in ((f"student v2 alone ({vc['runs']} runs)", vc["student"]),
+                            (f"cascade, student v2 ({vc['runs']} runs)", vc)):
+                md.append(f"| {name} | {rng(d['automation'])} | {rng(d['wrong'])} | {rng(d['escalated'])} "
+                          f"| {usd(d['usd']['mean'])} | {yen(d['saving']['mean'])} | {rng(d['large_share'])} |")
         t["cascade_table"] = "\n".join(md)
         t["cascade"] = ("The cascade asks the student first, sends the questions it declines to the large model, and then "
                         "to an analyst, with the guardrail on. It is replayed from the student's and the large model's "
                         "evaluations, so it costs nothing extra to measure.")
         if s and l and c:
-            t["cascade"] += (f" The student answered {pct(s['automation'])} of the questions itself, the large model "
+            first = "With the first student (v1), the student" if vc else "The student"
+            t["cascade"] += (f" {first} answered {pct(s['automation'])} of the questions itself, the large model "
                              f"{pct(c['large_model_share'])}, an analyst {pct(c['escalated'])}.")
             if c["monthly_saving_yen"] <= l["monthly_saving_yen"]:
                 cheaper = (s["usd_per_question"] or 0) > (l["usd_per_question"] or 0)
@@ -394,6 +451,20 @@ def findings(ev: dict, a: dict) -> dict[str, str]:
             else:
                 t["cascade"] += (f" It pays: the same safety at {usd(c['usd_per_question'])} a question against "
                                  f"{usd(l['usd_per_question'])} for the large model alone.")
+        if vc:
+            beats = (vc["automation"]["mean"] > vc["large"]["automation"]["mean"]
+                     and vc["automation"]["mean"] > vc["student"]["automation"]["mean"])
+            t["cascade"] += (f" With the student after its training-data fix (sft-gold-v2, section 5) as the first tier, "
+                             f"replayed on each of the {vc['runs']} repeated runs, the cascade answered "
+                             f"{rng(vc['automation'])} automatically with {rng(vc['wrong'])} wrong, against "
+                             f"{rng(vc['large']['automation'])} for the large model alone and "
+                             f"{rng(vc['student']['automation'])} for the student alone"
+                             + (": the two models miss different questions." if beats else ".")
+                             + f" The large model took {rng(vc['large_share'])} of the questions and an analyst "
+                             f"{rng(vc['escalated'])}. Without the guardrail the same cascade lets "
+                             f"{rng(vc['wrong_noguard'])} through wrong. With the student priced per token it costs "
+                             f"{usd(vc['usd']['mean'])} a question and saves {yen(vc['saving']['mean'])} a month, against "
+                             f"{yen(vc['large']['saving']['mean'])} for the large model alone.")
     else:
         t["cascade"], t["cascade_table"] = "Not run yet: scripts/cascade_report.py.", ""
 
@@ -474,6 +545,16 @@ def training_text(ev: dict, ro: dict) -> str:
                 mem = [r["max_mem_gib"] for r in nockpt if r["max_mem_gib"]]
                 out.append(f"Turning gradient checkpointing off trained {sp:.1f}x as fast"
                            + (f" at {max(mem):.0f} GiB peak memory" if mem else "") + ".")
+                t_ck = [r["tensor"] for r in ck if r.get("tensor") is not None]
+                t_no = [r["tensor"] for r in nockpt if r.get("tensor") is not None]
+                m_ck = [r["mfu"] for r in ck if r.get("mfu")]
+                m_no = [r["mfu"] for r in nockpt if r.get("mfu")]
+                if t_ck and t_no and m_ck and m_no:
+                    out.append(f"The GPU was no busier: NVIDIA DCGM counters from Nebius monitoring (copied to W&B, run "
+                               f"gpu-telemetry-nebius) show the tensor cores active {sum(t_no) / len(t_no):.0f}% of the "
+                               f"time without checkpointing and {sum(t_ck) / len(t_ck):.0f}% with it. The gain is the "
+                               f"recomputation it no longer does: MFU {pct(sum(m_ck) / len(m_ck))} → "
+                               f"{pct(sum(m_no) / len(m_no))}.")
     pr = paired(ev, ro.get("r8"), ro.get("student")) if ro else None
     if pr:
         chosen = min(runs, key=lambda r: r["best_loss"]) if runs else None
@@ -546,6 +627,54 @@ def failure_text(ev: dict, ro: dict) -> str:
     if big_model and big_model.get("run_sql"):
         out.append(f"For comparison, the large model ran {big_model['run_sql']} queries with "
                    f"{big_model['run_sql_errors']} errors.")
+    fix = fix_text(ev, ro)
+    if fix:
+        out[0] = out[0].replace("Why it still fails:", "Why the first student failed:", 1)
+        return " ".join(out) + "\n\n" + fix
+    return " ".join(out)
+
+
+def fix_text(ev: dict, ro: dict) -> str:
+    """The data fix (sft-gold-v2): one variable against the rank-8 student, its failure analysis, the glossary."""
+    if not ro.get("r8"):
+        return ""
+    v2 = ro["r8"].replace("-sft-r8", "-sft-v2")
+    v2g = re.sub(r"(-n\d+_t\d+)$", r"-glossary\1", v2)
+    g8, g2, g2g = group(ev, config_of(ro["r8"])), group(ev, config_of(v2)), group(ev, config_of(v2g))
+    if not (g8 and g2):
+        return ""
+    pr, gl, d2 = paired(ev, ro["r8"], v2), paired(ev, v2, v2g), ev.get("data_v2")
+    te = (ev["tool_errors"] or {}).get("evals", {})
+    e8, e2 = te.get(eval_name(ro["r8"])), te.get(eval_name(v2))
+    out = ["The fix is a new version of the training data, sft-gold-v2, a dataset Artifact with lineage from sft-gold"
+           + (f": the same {d2['examples']} questions, with table aliases varied (each rewritten query checked by "
+              f"execution to return the same rows) and {d2['with_recovery']} examples in which a failed query is fixed"
+              if d2 else "")
+           + ". Trained like the rank-8 student (same base model, rank, seed and settings; only the data differs), over "
+             f"{g2['trials']} runs each it reaches {rng(g2['accuracy'])} accuracy against {rng(g8['accuracy'])}."
+           + (f" Paired on the first run: {pr['diff_b_minus_a'] * 100:+.1f} points, 95% CI "
+              f"{pr['bootstrap_ci'][0] * 100:.1f} to {pr['bootstrap_ci'][1] * 100:.1f}, McNemar p = "
+              f"{pr['mcnemar_p']:.1g}; {pr['only_b_right']} questions only the new student got right, "
+              f"{pr['only_a_right']} only the old one." if pr else "")]
+    if e8 and e2:
+        out.append(f"Its failed queries fell from {e8['run_sql_errors']} of {e8['run_sql']} to {e2['run_sql_errors']} "
+                   f"of {e2['run_sql']}.")
+    out.append(f"It answers {rng(g2['automation'])} automatically with {rng(g2['wrong'])} wrong; the guardrail stops "
+               "its remaining date-range mistakes (section 3).")
+    if pr:
+        missed = sorted(((k, round(v["n"] * (1 - v["acc_b"]))) for k, v in pr["by_category"].items()),
+                        key=lambda x: -x[1])
+        missed = [(k, n) for k, n in missed if n]
+        if missed:
+            out.append("What it still misses on the first run: " + ", ".join(
+                f"{n} {cat(k)} question{'s' if n > 1 else ''} ({pct(pr['by_category'][k]['acc_b'])} right)"
+                for k, n in missed[:3]) + ".")
+    if gl and g2g and gl["diff_b_minus_a"] < 0:
+        cy = gl["by_category"].get("calendar_year")
+        out.append(f"The glossary makes it worse: with the glossary in its prompt it scores {rng(g2g['accuracy'])}. "
+                   "The student was trained without it, and with it reads calendar years as fiscal years"
+                   + (f" ({cat('calendar_year')} questions {pct(cy['acc_a'])} → {pct(cy['acc_b'])})" if cy else "")
+                   + ". A student meant to run with the glossary has to be trained with it.")
     return " ".join(out)
 
 
@@ -634,13 +763,23 @@ def next_steps(ev: dict, a: dict) -> list[str]:
     if b:
         out.append(f"Deploy {b['label']} with the guardrail, and alert when its wrong-answer or escalation rate moves "
                    "(W&B Automations on the evaluation and production runs).")
-    when = f"toward {big(vs['questions'])} questions a month" if vs else "a lot"
-    out += [f"Revisit a fine-tuned student only if volume grows {when} or the data must stay on the customer's own "
-            "GPUs. Then: "
-            "teach it to recover (add examples where a first query fails and the next one fixes it), vary table aliases "
-            "and schemas so it can't memorize one SQL style, and pick checkpoints on task accuracy instead of "
-            "validation loss.",
-            "More evaluation questions: with ~117 questions, 0 wrong answers only proves the wrong-answer rate is "
+    vc = v2_cascade(ev)
+    if vc and b and vc["all_meet"] and vc["saving"]["mean"] > b["saving"]["mean"]:
+        be = cascade_gpu_breakeven(ev, a, vc, b)
+        out.append(f"Put the fine-tuned student in front of the large model once it can be served per token; in the "
+                   f"replays that cascade automated {rng(vc['automation'])} with {rng(vc['wrong'])} wrong. Train it "
+                   "with W&B Serverless SFT (train_sft_serverless.py), whose adapters W&B Inference serves; the "
+                   "self-hosted 4B student here stands in for it"
+                   + (f". On a dedicated GPU it pays from about {round(be, -2):,.0f} questions a month" if be else "")
+                   + ". Train it with the glossary in its prompt if it will run with it, and pick checkpoints on task "
+                     "accuracy instead of validation loss.")
+    else:
+        when = f"toward {big(vs['questions'])} questions a month" if vs else "a lot"
+        out.append(f"Revisit a fine-tuned student only if volume grows {when} or the data must stay on the customer's "
+                   "own GPUs. Then: teach it to recover (add examples where a first query fails and the next one "
+                   "fixes it), vary table aliases and schemas so it can't memorize one SQL style, and pick "
+                   "checkpoints on task accuracy instead of validation loss.")
+    out += ["More evaluation questions: with ~117 questions, 0 wrong answers only proves the wrong-answer rate is "
             "below about 3% (95% Wilson bound). Showing it is below 1% needs about 380 questions with no errors.",
             "Replace the invented business assumptions with the customer's numbers and re-run business_report.py.",
             "In production, retrain on corrected escalations on a schedule (this repo's loop, or CoreWeave Model "
@@ -656,7 +795,10 @@ CAVEATS = ["Synthetic data and an invented customer; no real company data.",
            "ignored, so costs are upper bounds.",
            "Self-hosted cost uses the on-demand GPU price in gpu_prices.json and vLLM's default settings, one model per "
            "GPU; reserved prices and tuning would lower it.",
-           "The cascade is replayed from logged evaluations; live cascade traffic is in the production section."]
+           "The cascade is replayed from logged evaluations; live cascade traffic is in the production section.",
+           "Confidence thresholds are chosen on the same questions they are reported on, for every row and cascade "
+           "tier alike, so automation is optimistic until checked on new questions. The self-hosted 4B student stands "
+           "in for a W&B-hosted one, whose accuracy after the same data fix is not measured here."]
 
 
 # ---------- the W&B report ----------
@@ -726,7 +868,7 @@ def build_blocks(ev: dict, a: dict, t: dict):
             wr.BarPlot(title="Best validation loss (held-out logistics questions)", metrics=["eval/best_loss"]),
             wr.BarPlot(title="Training throughput (tokens/s per GPU)", metrics=["perf/tokens_per_s_per_gpu"]),
             wr.BarPlot(title="MFU (median)", metrics=["perf/mfu_median"]),
-        ], groupby=["config.lora_r", "config.no_grad_ckpt"], filters=training_filter),
+        ], groupby=["config.data", "config.lora_r", "config.no_grad_ckpt"], filters=training_filter),
         wr.P(t["training"]),
         wr.P(t["failures"] or "Failure analysis not run yet: scripts/tool_errors.py."),
         wr.P(t["mined"]),

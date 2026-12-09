@@ -12,6 +12,8 @@ the click path, what to say, and a fallback for every live step. Numbers are fro
 | View: Demo 2 - Training the student | https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf |
 | View: Demo 3 - Serving benchmark | https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=z01j01ooj3j |
 | Weave (traces, evaluations, agents) | https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/weave |
+| GPU telemetry (Nebius DCGM, both VMs) | https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/runs/nebius-gpu-telemetry |
+| Deck charts (PNG + CSV) | `docs/figures/` (training efficiency, training timeline, serving VM's night) |
 | Repo (private) | https://github.com/ronantakizawa/coreweavedemo |
 
 Not yet opened in a browser (check the day before): the Weave Evaluations compare page, the Agents view, the
@@ -36,20 +38,20 @@ Automations list and the artifact lineage graph. Find them from the project's le
 
 - Tabs, in order: Report · Demo 1 view · Weave Evaluations (compare gpt-oss-120b vs gpt-oss-120b + glossary) · one
   failing trace (a 四半期 question without the glossary) · console · Demo 2 view · artifact lineage (sft-gold ->
-  training run -> adapter; sft-gold -> sft-gold-v2) · Claude Code · Demo 3 view · Business case page · Automations.
+  training run -> adapter; sft-gold -> sft-gold-v2 -> v2 training run -> adapter) · Claude Code · Demo 3 view · Business case page · Automations.
 - Close Slack and email; zoom the browser to 125%.
 
 ## Click path (25 min)
 
 | Min | Show | Say | If it breaks |
 |---|---|---|---|
-| 0-2 | Report, Bottom line | Plant managers wait days for numbers; can an assistant answer most of them safely, and what's the cheapest way to run it? Recommendation: gpt-oss-120b + glossary + guardrail: 89.7% answered automatically, 0 wrong in 3 runs, 10.3% to an analyst. | Read it from `results/report.md`. |
+| 0-2 | Report, Bottom line | Plant managers wait days for numbers; can an assistant answer most of them safely, and what's the cheapest way to run it? Recommendation: gpt-oss-120b + glossary + guardrail: 89.7% answered automatically, 0 wrong in 3 runs, 10.3% to an analyst. Next: the fixed 4B student in front of it reaches 98%. | Read it from `results/report.md`. |
 | 2-6 | Demo 1 view, then Weave Evaluations compare | Same 117 held-out questions, 3 samples each, repeated runs. The glossary (six lines of calendar rules) is the biggest lever: 72.6% -> 94.9%, p = 2e-7, mostly on 四半期 and 年度 questions (21 of the 26 gained). Open a failing row: the trace shows the model read 2024年度 as the calendar year. | Screenshots in the report (section 2). |
 | 6-8 | Report section 3 | Agreement between samples doesn't help when all three share the misreading. The 年度 guardrail checks the SQL's date range against the question: without the glossary, gpt-oss can't meet the 1% limit on confidence alone; with the guardrail it answers 53% with no wrong answers. 0 false alarms on 390 gold queries. | - |
 | 8-11 | Console (live) | Model gpt-oss-120b, glossary on. Ask 樹脂部品 / 2023年度 / 不良数 (fiscal year, by product): answered, 3/3 agree, guardrail ok, ground truth correct, trace link to Forge. Untick the glossary and ask again: in the evaluation all 3 samples read 2023年度 as calendar 2023, and the guardrail escalated it. Second example: 東京第一工場 / 2023年度第4四半期 / downtime by cause. Optional: type 2021年度の工場別の生産数の合計を教えてください。 (data the database doesn't hold): it escalates, as both such questions did in the traffic run. Thumbs-up writes feedback onto the trace. | Skip; show the same question's trace from the evaluation (vllm-gpt-oss-120b-n3-t0). |
-| 11-15 | Demo 2 view, lineage | A 4B student fine-tuned with LoRA on one H200: 8 runs, rank 8 vs 32 x 3 seeds, MFU, tokens/s, GPU system metrics, adapters as Artifacts with lineage. Rank 32 had 7x lower validation loss but the same task accuracy: pick checkpoints on task accuracy. | - |
-| 15-19 | Claude Code + W&B MCP (live) | "Why does vllm-qwen3-4b-sft fail?" It reads the Weave evaluation trace: 227 of 351 queries fail on a wrong table alias; the training data always used the same letter per table. Its training run looks healthy (diagnose_run_tool), which is the point: only the evaluation on the customer's schema shows it. Next step: sft-gold-v2 (already built, Artifact with lineage). | `docs/mcp_loop_output.txt` (same calls, recorded). |
-| 19-22 | Demo 3 view, Business case page | Serving cost measured, not assumed: gpt-oss self-hosted costs $0.109 per 1M tokens at capacity vs $0.054 on W&B Inference, so it never pays on one GPU. Move the volume slider: at 1,000 questions a month serverless costs under $1; a self-hosted student pays only past ~5.2M questions a month. | Report section 6. |
+| 11-15 | Demo 2 view, lineage | A 4B student fine-tuned with LoRA on one H200: rank 8 vs 32 x 3 seeds, MFU, tokens/s, GPU metrics, adapters as Artifacts with lineage. Rank 32 had 7x lower validation loss but the same task accuracy: pick checkpoints on task accuracy. Gradient checkpointing off: 1.4x faster with the tensor cores no busier (Nebius DCGM counters, copied to W&B). | `docs/figures/gpu_training_efficiency.png` |
+| 15-19 | Claude Code + W&B MCP (live) | "Why does vllm-qwen3-4b-sft fail?" It reads the Weave evaluation trace: 227 of 351 queries fail on a wrong table alias; the training data always used the same letter per table. Its training run looks healthy (diagnose_run_tool), which is the point: only the evaluation on the customer's schema shows it. The fix, sft-gold-v2 (varied aliases, failed-query recoveries; Artifact with lineage), retrained in 2 minutes: 33% -> 83% accuracy (+50 points, p = 4e-16), alias errors 234 -> 13. Show the paired run. | `docs/mcp_loop_output.txt` (same calls, recorded). |
+| 19-22 | Demo 3 view, Business case page | Serving cost measured, not assumed: gpt-oss self-hosted costs $0.109 per 1M tokens at capacity vs $0.054 on W&B Inference, so it never pays on one GPU. Move the volume slider: at 1,000 questions a month serverless costs under $1. The student pays as a first tier (report section 4: 98% vs 89.7% automated): per token at any volume, on a dedicated H200 from ~2,500 questions a month. | Report section 6. |
 | 22-24 | Automations, Agent Lens tags | Regression gates: accuracy < 90%, escalations > 16%, any guardrail block, p95 > 40 s, API errors, judge precision < 0.80, training MFU < 6%, failed runs; each sends ARIA a prompt with the baseline. Agent Lens tags likely-wrong (judge precision 0.88, recall 0.93) and escalated. | List them from `scripts/setup_alerts.py`. |
 | 24-25 | Report, What we'd do next | Deploy; replace the invented assumptions with theirs; more evaluation questions (117 only bounds the wrong rate below ~3%); retrain on corrected escalations. | - |
 
