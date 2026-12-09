@@ -137,7 +137,7 @@ def test_v3_section():
     def g(acc, auto, n=100, trials=1, wrong=0.0):
         st = lambda x: {"mean": x, "min": x, "max": x}  # noqa: E731
         return {"accuracy": st(acc), "automation": st(auto), "wrong": st(wrong), "n": n, "trials": trials}
-    student, base, big = R.V3_ROWS[2][0], R.V3_ROWS[0][0], R.V3_ROWS[3][0]
+    student, base, big = R.V3_STUDENT, R.V3_ROWS[0][0], R.V3_LARGE
     m = "manufacturing_ja"
     groups = {(student, "factory_eval"): g(0.85, 0.80, 117, 3), (R.V3_ROWS[1][0], "factory_eval"): g(0.826, 0.826, 117, 3),
               (f"{student}-{m}", m): g(0.48, 0.30, 560), (f"{base}-{m}", m): g(0.18, 0.0, 560),

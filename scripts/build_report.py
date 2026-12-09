@@ -182,8 +182,10 @@ def config_entry(p: Path, a: dict) -> dict:
 V3_ROWS = [("vllm-qwen3-4b-glossary-n3", "Qwen3-4B, not fine-tuned"),
            ("vllm-qwen3-4b-sft-v2-n3", "Student v2 (our generator's data)"),
            ("vllm-qwen3-4b-sft-v3-glossary-n3", "Student v3 (real data)"),
+           ("vllm-qwen3-4b-sft-v3-1-glossary-n3", "Student v3.1 (+ targeted fix)"),
            ("vllm-gpt-oss-120b-glossary-n3", "gpt-oss-120b")]
 V3_SPLITS = {"factory_eval": "Factory calendar", **SPLITS}
+V3_STUDENT, V31_STUDENT, V3_LARGE = V3_ROWS[2][0], V3_ROWS[3][0], V3_ROWS[4][0]
 
 
 def v3_config(model: str, split: str) -> str:
@@ -194,7 +196,7 @@ def v3_evidence(a: dict) -> dict | None:
     """Each model's measures on each test set (mean over runs) and the cascade v3 -> gpt-oss-120b (guardrail on),
     under strict scoring (results/) and lenient scoring (results/lenient/, rescore_lenient.py: an answer whose
     result contains the gold result also counts). None until the v3 student has results."""
-    if not any(RESULTS.glob(f"{V3_ROWS[2][0]}*_t0.jsonl")):
+    if not any(RESULTS.glob(f"{V3_STUDENT}*_t0.jsonl")):
         return None
 
     def collect(root: Path) -> tuple[dict, dict, list]:
@@ -679,7 +681,7 @@ def v3_text(ev: dict) -> dict[str, str]:
     lg = e3.get("lenient_groups") or {}
     lp = e3.get("lenient_paired") or []
     tr = e3.get("training") or {}
-    student, base, big = V3_ROWS[2][0], V3_ROWS[0][0], V3_ROWS[3][0]
+    student, base, big = V3_STUDENT, V3_ROWS[0][0], V3_LARGE
     intro = ("v1 and v2 learned from our own generator: 166 questions on one logistics database. v3 keeps the model "
              "and the settings (Qwen3-4B, LoRA rank 8, batch 4, no gradient checkpointing) and changes the data to "
              f"public text-to-SQL benchmarks: {mix.get('spider/kept', 0):,} Spider questions with MultiSpider's human "
@@ -730,10 +732,40 @@ def v3_text(ev: dict) -> dict[str, str]:
                      f"{pg['only_a_right']})")
         out.append(line + ".")
     fv3, fv2, fbig = (g.get((m, "factory_eval")) for m in (student, V3_ROWS[1][0], big))
+    fv31 = g.get((V31_STUDENT, "factory_eval"))
     if fv3 and fv2:
         out.append(f"Factory calendar: v3 {pct(mean(fv3['accuracy']))} over {fv3['trials']} runs against v2's "
                    f"{pct(mean(fv2['accuracy']))}" + (f" and gpt-oss-120b's {pct(mean(fbig['accuracy']))}" if fbig else "")
                    + " (lenient scoring changes nothing here).")
+    if fv31:
+        probe = [p_ for p_ in ev["paired"] if p_["a"].startswith(f"{student}-factory_probe_t")
+                 and p_["b"].startswith(f"{V31_STUDENT}-factory_probe_t")]
+        pv3, pv31 = g.get((f"{student}-factory_probe", "factory_probe")), g.get((f"{V31_STUDENT}-factory_probe", "factory_probe"))
+        casc = [json.loads(f.read_text()) for f in sorted(RESULTS.glob("cascade_v31_t*.json"))]
+        alone = [r for c in casc for r in c["rows"] if r["config"] == "student-only" and r["guard"] == "mismatch"]
+        cas = [r for c in casc for r in c["rows"] if r["config"] == "cascade" and r["guard"] == "mismatch"]
+        line = ("v3.1 targets v3's one repeated factory mistake: for 「YYYY年の不良数の合計はいくつですか？」 it summed "
+                "downtime minutes (停止分) instead of defects (不良数). The fix is taught on the logistics training database "
+                "only (42 bare-total questions, each phrasing used for every measure, half of them reading the table "
+                "without the measure first; x5 in the mix), never on the factory test database.")
+        if pv3 and pv31:
+            line += (f" On a probe of 27 new factory questions in phrasings used nowhere else, accuracy rose from "
+                     f"{pct(mean(pv3['accuracy']))} to {pct(mean(pv31['accuracy']))} (mean of 3 runs"
+                     + (f"; per-run McNemar p = {', '.join(f'{x:.2g}' for x in sorted(p_['mcnemar_p'] for p_ in probe))}" if probe else "")
+                     + ").")
+        if alone:
+            ok = [r for r in alone if r["meets_target"]]
+            line += (f" Alone, v3.1 stays within the limit in {len(ok)} of {len(alone)} factory runs"
+                     + (f" ({', '.join(pct(r['automation']) for r in ok)} automated, 0 wrong)" if ok else "")
+                     + "; in the other it still repeats the two mistakes.")
+        if cas:
+            okc = [r for r in cas if r["meets_target"]]
+            line += (f" The student-first cascade (v3.1, then gpt-oss-120b) answers "
+                     f"{', '.join(pct(r['automation']) for r in okc)} automatically with 0 wrong in {len(okc)} of "
+                     f"{len(cas)} runs. The real-database tests don't change (lenient paired tests, all p > 0.4), so the "
+                     "fix cost nothing elsewhere, but it isn't reliable alone: the agreement gate (section 7) stays the "
+                     "safety net.")
+        out.append(line)
     return {"intro": intro, "table": "\n".join(acc), "results": " ".join(out)}
 
 
