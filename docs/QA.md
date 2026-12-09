@@ -77,6 +77,15 @@ to an analyst.
   (14.6% automated, 0.9% wrong) goes over the limit on manufacturing (1.8%). A gate is tuned per customer database on
   their own questions; until then the assistant drafts for the analyst.
 
+**Did the targeted fix (v3.1) work?** Partly, and the way it was tested matters.
+- **The bug:** v3 failed one phrasing in every run, summing downtime for 不良数.
+- **The fix:** taught on the training database only, so the factory test stays held out.
+- **Checked on a fresh probe:** 27 new questions in phrasings used nowhere else went from 69.1% to 85.2%, so it
+  generalizes. The real-database tests didn't move.
+- **But not reliable alone:** within the 1% limit in 2 of 3 runs (100% automated with gpt-oss as the fallback). In
+  the third run it repeats the mistake. That is why the agreement gate, not the fix, is what we deploy: it stopped
+  the mistake in every run.
+
 **Should you fine-tune a bigger model?** Not as the next step. The blocker on real databases is knowing when an
 answer is wrong, not accuracy. A bigger student would probably add a few points (an estimate), but would likely still
 automate nothing at a 1% limit with self-consistency as the gate. If we want a scaling point, the right "bigger" is

@@ -68,6 +68,13 @@ has the panels and the full text; `results/report.md` is its offline copy.
   - Unfamiliar real databases: no model, alone or gated, stays under 1% wrong everywhere. Self-consistency alone
     automates nothing there; agreement automates 12-46%, at 0.9-5.2% wrong. So a new database needs its gate tuned on
     the customer's own questions.
+- **Targeted fix (v3.1)** (`make_measure_examples.py`, `pipeline_v31.sh`): 42 examples on the logistics training
+  database where the measure the question names, not its phrasing, decides the table.
+  - Probe of 27 new factory questions in unseen phrasings: 69.1% -> 85.2%.
+  - No change on the real databases (all p > 0.4).
+  - Alone, within the 1% limit in 2 of 3 factory runs (94.0% and 92.3% automated, 0 wrong). The student-first
+    cascade reaches 100% with 0 wrong in those runs.
+  - In the third run it repeats the two mistakes, so the agreement gate stays the safety net.
 - **Self-hosting gpt-oss-120b doesn't pay:** $0.109 per 1M tokens on an H200 at capacity vs $0.054 on W&B Inference.
   A self-hosted student pays as a cascade tier through the automation it adds (from ~2,500 questions a month on an
   H200), not through cheaper tokens: replacing gpt-oss outright would need ~5.2M questions a month.

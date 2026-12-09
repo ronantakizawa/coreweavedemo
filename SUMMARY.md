@@ -81,6 +81,8 @@ rented on Nebius. The code is in the private repo
 | Dec 9, 10:19–10:45 | **Translation job** (section 7): bake-off, then all of BIRD translated. Published as [ronantakizawa/BIRD-SQL-Japanese](https://huggingface.co/datasets/ronantakizawa/BIRD-SQL-Japanese). |
 | Dec 9, 12:47–15:44 | **v3 run** on `ja-sql-gpu-cu13` (~3 h, ~$16): databases, the real-data mix, training (third attempt, 34 min at 13k tokens/s), 13 evaluations. Incidents in section 6. |
 | Dec 9, 15:45–16:30 | Lenient re-scoring, paired tests, cascades and the **agreement gate** (replay, live agent, console), all logged to W&B. |
+| Dec 9, 16:10–17:17 | **v3.1 run** (~1 h, ~$6): the targeted 不良数 fix, then evaluations. |
+| Dec 9, 17:20–18:30 | **Reproducibility.** Three-tier README, `Makefile`, `fetch_inputs.py`, CI. A fresh clone passes `make test` and rebuilds an identical report with `make report`. |
 
 ## 4. Results (117 held-out factory questions, 3 runs each unless noted)
 
@@ -178,6 +180,26 @@ samples that agree are still wrong too often. A second opinion from a different 
 - **On unfamiliar real databases** the rule that works differs by database. The rule picked on BIRD dev exceeds the
   limit when applied unchanged to manufacturing and Spider. So a gate has to be tuned on the customer's own questions.
 
+### v3.1: a targeted fix for v3's repeated mistake
+
+- **The bug:** v3 failed only the bare 「YYYY年の不良数の合計はいくつですか？」, and in every run. It summed downtime
+  minutes; every 不良数 question that named a plant was right.
+- **The fix:** taught on the logistics training database, never on the factory test database. 42 bare-total questions
+  use every phrasing for every measure, and half of them read the wrong table first; they appear 5 times in the mix.
+  It took 1 GPU-hour, about $6.
+- **Results:**
+
+| | v3 | v3.1 |
+|---|---|---|
+| Probe: 27 new factory questions, phrasings used nowhere else (3 runs) | 69.1% | **85.2%** (p = 0.016 in one run) |
+| Factory accuracy (3 runs) | 96.6% | 97.2% |
+| Alone, within the 1% limit | 0 of 3 runs | **2 of 3 runs** (94.0%, 92.3% automated, 0 wrong) |
+| Student-first cascade, within the limit | 0 of 3 runs | **2 of 3 runs, 100% automated with 0 wrong** |
+| Real databases, lenient | – | unchanged (all p > 0.4) |
+
+- **Verdict:** the fix generalizes and costs nothing elsewhere, but it isn't reliable alone. In one run it still makes
+  the two mistakes, so the agreement gate (94.3%, 0 wrong in every run) stays the deployable safety net.
+
 ## 5. Business view
 
 All the money is in analyst time: about ¥3,000 saved per question answered safely, and ¥50,000 lost per wrong number
@@ -205,8 +227,8 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 
 ## 6. Infrastructure, cost and incidents
 
-- **Compute:** about 13 H200-hours so far in coreweavedemo-6bw (~$71 at $5.40/h), including the 3-hour idle
-  incident and the 3-hour v3 run.
+- **Compute:** about 14 H200-hours so far in coreweavedemo-6bw (~$77 at $5.40/h). That includes the 3-hour idle
+  incident, the 3-hour v3 run and the 1-hour v3.1 run.
 - **Two VMs:**
   - `ja-sql-gpu-dev` (training): stopped. To be deleted by you; its setup logs exist only on its disk.
   - `ja-sql-gpu-cu13` (serving, pipelines, translation): stopped.
@@ -302,8 +324,8 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 - add credits to W&B Inference, OpenAI or Token Factory, if you want serverless.
 
 **Next work:**
-1. Fix v3's repeated confident mistake (it sums downtime minutes for 不良数) with a few targeted examples, about 1
-   GPU-hour. If v3 then passes the limit alone, the v2-style cascade (98%) could work with it too.
+1. Done (v3.1): the targeted fix generalizes but isn't reliable alone (2 of 3 runs within the limit). Next would be
+   a few more examples, or checkpoint selection on the probe, rather than more of the same data.
 2. Add about 300 more fiscal-calendar test questions in new phrasings, plus real human-written questions. With 117
    questions, "0 wrong" only bounds the wrong-answer rate below about 3%.
 3. Optional scaling point for the deck: Qwen3-30B-A3B-Instruct-2507 fine-tuned on the same mix (about 3–4 h, ~$20).
