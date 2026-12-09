@@ -23,7 +23,7 @@ Automations list and the artifact lineage graph. Find them from the project's le
 
 1. **Pick the live backend** for the console and the MCP questions.
    - Forge credits arrived: W&B Inference presets (`gpt-oss-120b`, `qwen3.6-35b-a3b`); nothing to start.
-   - No credits: `scripts/demo.sh up` on the Mac (about 10 minutes; $5.40 an hour while the VM runs). It starts
+   - No credits: `scripts/demo.sh up` on the Mac (12.5 minutes in the 2026-12-09 test; $5.40 an hour while the VM runs). It starts
      the H200 VM, copies the repo, starts gpt-oss-120b and Qwen3-4B with the v2, v3 and v3.1 adapters on it
      (`scripts/demo_up.sh`), smoke-tests one question through the agreement gate, starts the watcher (it stops the VM
      when the demo ends, or after 4 hours) and opens the SSH tunnel the console uses. Then run the console it prints:
@@ -58,7 +58,7 @@ Automations list and the artifact lineage graph. Find them from the project's le
 | 24-26 | Automations, Agent Lens tags | Regression gates: accuracy < 90%, escalations > 16%, any guardrail block, p95 > 40 s, API errors, judge precision < 0.80, training MFU < 6%, failed runs; each sends ARIA a prompt with the baseline. Agent Lens tags likely-wrong (judge precision 0.88, recall 0.93) and escalated. | List them from `scripts/setup_alerts.py`. |
 | 26-27 | Report, What we'd do next | Deploy; replace the invented assumptions with theirs; more evaluation questions (117 only bounds the wrong rate below ~3%); retrain on corrected escalations. | - |
 
-Cuts if short on time: drop the console (8-11) and the automations (24-26): 22 minutes. Console extra, with both models served: route "Agreement gate", ask 2025年の不良数の合計はいくつですか？. The student sums downtime minutes, gpt-oss sums defects; they disagree and gpt-oss's unanimous answer goes out (tier `large`, in the trace).
+Cuts if short on time: drop the console (8-11) and the automations (24-26): 22 minutes. Console extra, with both models served: route "Agreement gate", ask 2025年の不良数の合計はいくつですか？. The student sums downtime minutes, gpt-oss sums defects; they disagree and gpt-oss's unanimous answer goes out (tier `large`, in the trace). Seen live in the 2026-12-09 test: v3.1 wrote `SUM("停止分") FROM "停止記録"`, gpt-oss answered 6,617 (the gold answer), 5 s per question; 2025年度上期の名古屋工場の不良数 came back agreed (515).
 
 ## After
 
