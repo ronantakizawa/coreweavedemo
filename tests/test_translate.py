@@ -40,6 +40,36 @@ def test_guidelines_name_the_values():
     assert '"france"' in g and "Keep these values" in g and "numbers" not in g
 
 
+def test_numbers_at_the_end_of_a_sentence():
+    # a number before the final period is checked; thousands separators don't count as a change
+    it = item("Give the name of the movie with a revenue of 559852396.", "SELECT title FROM movie WHERE revenue = 559852396")
+    assert "missing_number" not in flags(it, "収益が559,852,396の映画の名前を教えてください。")
+    assert "missing_number" in flags(it, "収益が最も高い映画の名前を教えてください。")
+    it = item("Give the player id of the player in the match 501219.", "SELECT player_id FROM ball WHERE match_id = 501219")
+    assert "missing_number" in flags(it, "試合の中でノンストライカー側に最も長くいた選手のプレイヤーIDを教えてください。")
+
+
+def test_annotation_kinds_and_numbers():
+    # BIRD-SQL-Japanese v1.1: what kind of value was lost, and how the numbers came through
+    from annotate_bird_ja import number_check, value_kind
+    assert value_kind("Ca", "Average sales in California stores?", "WHERE state = 'CA'") == "not_a_word_in_english"
+    assert value_kind("phone", "complaints made by phone?", "WHERE via = 'Phone'") == "common_word"
+    assert value_kind("Orange", "schools in Orange County?", "WHERE county = 'Orange'") == "name"
+    assert value_kind("NBA", "served more than 2 NBA teams", "WHERE lgID = 'NBA'") == "code_or_date"
+    row = lambda en, ja, i=0: {"question_original": en, "question": ja, "question_id": i}  # noqa: E731
+    assert number_check(row("How many tables?", "テーブルはいくつ？"), "dev") == "none"
+    assert number_check(row("Revenue of 559852396.", "収益が559,852,396の"), "dev") == "reformatted"
+    assert number_check(row("Released on 07/13/2007?", "2007年7月13日にリリース"), "dev") == "reformatted"
+    assert number_check(row("at least 1 Billion", "10億ドル以上", 438), "train") == "converted"  # reviewed by hand
+    try:
+        number_check(row("at least 1 Billion", "10億ドル以上", 99999), "train")
+        raise AssertionError("an unreviewed change must stop the build")
+    except SystemExit:
+        pass
+
+
 if __name__ == "__main__":
-    test_keep_values(); test_flags(); test_guidelines_name_the_values()
+    for test in (test_keep_values, test_flags, test_guidelines_name_the_values, test_numbers_at_the_end_of_a_sentence,
+                 test_annotation_kinds_and_numbers):
+        test()
     print("translation tests passed")

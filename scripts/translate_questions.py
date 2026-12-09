@@ -51,7 +51,9 @@ JA = re.compile(r"[぀-ヿ㐀-鿿ｦ-ﾟ]")
 FULLWIDTH = str.maketrans("０１２３４５６７８９", "0123456789")
 KANJI_NUM = dict(zip(map(str, range(1, 11)), "一二三四五六七八九十"))  # small numbers are often written in kanji
 LITERAL = re.compile(r"'((?:[^']|'')+)'|\"((?:[^\"]|\"\")+)\"")
-NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])")
+# a standalone number; a period after it ends the sentence unless a digit follows (fixed 2026-12-10: "…of 559852396."
+# used to go unchecked); numbers touching a letter (1.80m) still aren't checked
+NUMBER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?(?!\w|\.\d)")
 
 
 def keep_values(question: str, sql: str) -> list[str]:
@@ -100,7 +102,8 @@ def flags(item: dict, ja: str) -> list[str]:
         out.append("multiline")
     if any(v.lower() not in norm.lower() for v in item["keep"]):  # case may follow the database value instead
         out.append("missing_value")
-    if any(n not in norm and KANJI_NUM.get(n, "\0") not in text for n in NUMBER.findall(src)):
+    plain = norm.replace(",", "").replace("，", "")  # 559,852,396 is the same number as 559852396
+    if any(n not in norm and n not in plain and KANJI_NUM.get(n, "\0") not in text for n in NUMBER.findall(src)):
         out.append("missing_number")
     return out
 
