@@ -22,8 +22,9 @@ test: data      ## offline tests: no API key, no network, no GPU
 results:        ## the logged results and the v3 test sets from W&B (needs .env with read access to the project)
 	$(PY) scripts/fetch_inputs.py results
 
-report: results ## every number of the W&B Report rebuilt from the logged results -> results/report.md
+report: results ## the full analysis rebuilt from the logged results -> results/report.md; the W&B Report's numbers checked
 	$(PY) scripts/build_report.py --offline
+	$(PY) scripts/build_deck_report.py --dry-run
 
 v3-sources:     ## the inputs of the v3 training mix (pipeline_v3.sh also fetches them when missing)
 	$(PY) scripts/fetch_inputs.py v3-sources --dest $(HOME)/v3src

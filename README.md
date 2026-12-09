@@ -19,8 +19,8 @@ that save per month, and what's the cheapest way to run it?**
 - **How they connect:** evaluation failures -> new training data -> a new adapter -> evaluation -> safety gate -> a
   business decision.
 - **Where the results are:** the
-  [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/Japanese-analytics-assistant:-benchmark-experiments-report--VmlldzoxODQyMjc4Mw==),
-  [SUMMARY.md](SUMMARY.md), and `results/report.md` (offline copy, rebuilt with `make report`).
+  [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/A-Japanese-analytics-assistant-that-answers-safely-and-runs-cheaply--VmlldzoxODQyMjc4Mw==),
+  [SUMMARY.md](SUMMARY.md), and `results/report.md` (the full analysis, rebuilt with `make report`).
 
 ## What ran, and what didn't
 
@@ -37,8 +37,8 @@ that save per month, and what's the cheapest way to run it?**
 ## Results (2026-12-09)
 
 Run on one rented H200 with vLLM (the Forge account had no inference credits yet), logged to W&B on CoreWeave Forge.
-The [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/Japanese-analytics-assistant:-benchmark-experiments-report--VmlldzoxODQyMjc4Mw==)
-has the panels and the full text; `results/report.md` is its offline copy.
+The [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/A-Japanese-analytics-assistant-that-answers-safely-and-runs-cheaply--VmlldzoxODQyMjc4Mw==)
+is the presentation deck with its live W&B panels; `results/report.md` is the full analysis behind it.
 
 - **Deploy gpt-oss-120b + glossary + 年度 guardrail:** 89.7% of 117 held-out questions answered automatically and
   correctly (88.9-90.6% over 3 runs), 0 wrong, 10.3% to an analyst, $0.00075 a question at W&B Inference prices.
@@ -229,9 +229,11 @@ python scripts/bench_serving.py --preset vllm-gpt-oss-120b
 # 10. Why the student's SQL fails: tool errors from its Weave evaluation trace, classified -> results/tool_errors.json
 python scripts/tool_errors.py vllm-qwen3-4b-sft-n3-t0 vllm-gpt-oss-120b-glossary-n3-t0
 
-# 11. The W&B Report (run last). It updates the project's report in place (same URL); --dry-run checks it and
-#     writes results/report.md without saving
-python scripts/build_report.py --dry-run
+# 11. The W&B Report: the presentation deck, slides 1-35, updated in place (same report ID). --dry-run checks the
+#     deck's numbers against results/ without saving; --figures crops the deck's charts and diagrams (pdftoppm)
+#     and logs them to the run deck-figures. build_report.py writes the full analysis to results/report.md
+python scripts/build_deck_report.py --dry-run
+python scripts/build_deck_report.py --figures path/to/coreweavedemo.pdf
 python scripts/build_report.py
 
 # 12. Optional, on a GPU: local LoRA with system metrics and MFU
@@ -314,7 +316,7 @@ serverless-vs-dedicated-GPU cost update from the logged evaluations (`python tes
 | `scripts/build_mix.py`, `make_measure_examples.py`, `extend_mix.py` | v3 real-data mix and test sets; v3.1 targeted examples and probe |
 | `scripts/rescore_lenient.py`, `gate_report.py`, `analyze_v3.sh`, `analyze_v31.sh` | Lenient scoring, the safety-gate replay, the v3 and v3.1 analyses |
 | `docs/DATA_SOURCES.md` | Every data source, its license and size |
-| `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_report.py`), local TRL training, paired comparison, serving benchmark (`bench_serving.py`), SQL failure analysis (`tool_errors.py`), alerts (`setup_alerts.py`), saved views (`setup_workspaces.py`), MCP loop (`mcp_loop.py`), student data fix (`make_sft_v2.py`, `pipeline_s2.sh`), unattended-GPU watcher (`watch_vm.sh`), Nebius GPU telemetry (DCGM) and VM logs to W&B (`export_gpu_telemetry.py`) |
+| `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_deck_report.py`), full analysis (`build_report.py`), local TRL training, paired comparison, serving benchmark (`bench_serving.py`), SQL failure analysis (`tool_errors.py`), alerts (`setup_alerts.py`), saved views (`setup_workspaces.py`), MCP loop (`mcp_loop.py`), student data fix (`make_sft_v2.py`, `pipeline_s2.sh`), unattended-GPU watcher (`watch_vm.sh`), Nebius GPU telemetry (DCGM) and VM logs to W&B (`export_gpu_telemetry.py`) |
 
 ## Safety notes
 

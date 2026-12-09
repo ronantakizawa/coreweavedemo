@@ -7,7 +7,7 @@ the click path, what to say, and a fallback for every live step. Numbers are fro
 
 | What | Link |
 |---|---|
-| W&B Report (start and end here) | https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/Japanese-analytics-assistant:-benchmark-experiments-report--VmlldzoxODQyMjc4Mw== |
+| W&B Report (start and end here) | https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/A-Japanese-analytics-assistant-that-answers-safely-and-runs-cheaply--VmlldzoxODQyMjc4Mw== |
 | View: Demo 1 - Deploy decision | https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=v699ckl9v6u |
 | View: Demo 2 - Training the student | https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf |
 | View: Demo 3 - Serving benchmark | https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=z01j01ooj3j |

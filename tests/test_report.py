@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
 
+import build_deck_report as D  # noqa: E402
 import build_report as R  # noqa: E402
 import tool_errors as T  # noqa: E402
 from ja_sql.serving import capacity_level, costs  # noqa: E402
@@ -182,6 +183,33 @@ def test_gate_section():
     assert "94.3% of factory questions go out automatically" in t["bottom"]
     assert "manufacturing 12.5% at 1.8% wrong" in t["results"], t["results"]
     assert R.gate_text({"gate": None})["bottom"] == ""
+
+
+def test_deck_report_follows_the_deck():
+    # the W&B Report is the deck, cover to "Thank you!": its sections in order, one per slide, figures from one run
+    import wandb_workspaces.reports.v2 as wr
+    blocks = D.blocks("abc123")
+    parts = [b.text for b in blocks if isinstance(b, wr.H1)]
+    assert parts == ["Project overview", "Part 1: The agent and the fine-tuned model", "Part 2: Evaluations and results",
+                     "Part 3: Business, cost and technical benefits", "Part 4: Benefits of CoreWeave Forge",
+                     "Final Remarks", "Thank you!"], parts
+    slides = [b.text for b in blocks if isinstance(b, wr.H2)]
+    assert len(slides) == 28 and slides[0] == "Agenda" and slides[-1] == "What we'd do next", slides
+    assert not any("ascade" in s or "monitoring" in s for s in slides)  # the old report's extra sections are gone
+    figures = [g for g in blocks if isinstance(g, wr.PanelGrid) and isinstance(g.panels[0], wr.MediaBrowser)]
+    assert sorted(k for g in figures for k in g.panels[0].media_keys) == [f"fig_{n:02d}" for n in sorted(D.FIGURES)]
+    assert all(g.hide_run_sets and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in figures)
+    assert all(6 <= g.panels[0].layout.h <= 16 for g in figures)  # a full-width slide fits on one screen
+    text = "\n".join(b.text for b in blocks if isinstance(b, wr.MarkdownBlock))
+    assert "\\$5.40/h" in text and "\\~380" in text and "$" not in text.replace("\\$", "")  # no inline math
+
+
+def test_deck_numbers():
+    # the deck's numbers (in its text and figures) match the logged results; needs results/ (make results)
+    if not (D.RESULTS / f"{D.S31}_t0.jsonl").exists():
+        print("skip test_deck_numbers: no results/ (make results)")
+        return
+    D.check()
 
 
 if __name__ == "__main__":

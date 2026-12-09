@@ -1,24 +1,15 @@
-"""Build the W&B Report: a benchmark experiments report, business first.
+"""Build results/report.md: the full analysis, business first, with every number rebuilt from the logged results.
 
-Follows the W&B Reports format (docs: products/wandb/reports):
-  - Organize runs:      each section has its own run set (evaluations, cascade, training, serving), filtered by
-                        run name, so new runs land in the right place. Repeated runs of one configuration are
-                        grouped, so panels show the configuration's mean.
-  - Embed visualizations: panels read live run metrics and tables, so they update as runs are logged.
-  - Describe findings:  commentary under each panel grid, filled with the numbers from results/ (and, for
-                        training, from the W&B runs).
-  - Share:             the report's "..." menu > Download > PDF or LaTeX. This script also writes
-                        results/report.md, the same text with the numbers, as an offline fallback.
+The W&B Report is the presentation's version of it (slides 1-35 of the deck), built by build_deck_report.py; this is
+the long form, with every configuration, run and caveat.
 
 Every number in the text comes from the evidence: repeated evaluations are reported as a mean with their range,
 and the recommendation is made on configurations, never on a single lucky run.
 
 Run it last, after the evaluations, cascade_report.py, compare.py, bench_serving.py and tool_errors.py.
-It updates the project's existing report with the same title in place (same URL); --new creates another one.
 
 Usage:
-  python scripts/build_report.py               # update the W&B report and write results/report.md
-  python scripts/build_report.py --dry-run     # validate blocks and write results/report.md only
+  python scripts/build_report.py               # write results/report.md, training numbers from the W&B runs
   python scripts/build_report.py --offline     # no W&B calls at all (training numbers left out)
 """
 import argparse
@@ -33,9 +24,6 @@ from ja_sql.serving import costs, load_gpu_price
 from tool_errors import training_check
 
 TITLE = "Japanese analytics assistant: benchmark experiments report"
-DESCRIPTION = ("Can a Japanese analytics assistant answer most questions safely, and what's the cheapest way to run "
-               "it? Weave evaluations, a 年度 guardrail, a fine-tuned student, a cascade and a serving benchmark.")
-FORGE = "https://forge.coreweave.com"
 TRIAL = re.compile(r"_t(\d+)$")
 CATEGORY = {"fiscal_year": "年度 (fiscal year)", "half_year": "上期/下期 (half year)", "quarter": "四半期 (quarter)",
             "reiwa": "令和 (era year)", "calendar_year": "calendar year", "rate": "rate", "topk": "top-k"}
@@ -1090,120 +1078,11 @@ CAVEATS = ["The customer and the factory test are synthetic (no real company dat
            "in for a W&B-hosted one, whose accuracy after the same data fix is not measured here."]
 
 
-# ---------- the W&B report ----------
-
-def build_blocks(ev: dict, a: dict, t: dict):
-    import wandb_workspaces.reports.v2 as wr
-
-    E, P = ENTITY, PROJECT
-
-    def grid(name: str, query: str, panels: list, groupby: list[str] | None = None, filters: str = ""):
-        return wr.PanelGrid(runsets=[wr.Runset(E, P, name, query=query, groupby=groupby or [], filters=filters)],
-                            panels=panels)
-
-    by_config = ["config.preset", "config.glossary"]  # repeated runs of a configuration -> one bar (mean)
-    biz = ["biz/automation_rate", "biz/wrong_rate", "biz/escalation_rate"]
-    casc = [f"{c}/mismatch/{m}" for m in ("automation", "wrong") for c in ("student-only", "large-only", "cascade")]
-    training_filter = "Tags() not in ['sandbox-superseded', 'smoke']"
-    factory_filter = "Config('split') == 'factory_eval'"  # the v3 tests on other databases have their own section
-    return [
-        wr.P("This report was created from metrics logged to W&B over the course of evaluation, training, serving "
-             "benchmarks and simulated production. Scroll to explore the benchmark runs, panels and commentary. Panels "
-             "are live: they update when new runs are logged. To share it offline, use the report's ... menu, Download, "
-             "then PDF or LaTeX."),
-        wr.TableOfContents(),
-        wr.H1("Bottom line"),
-        wr.CalloutBlock(t["bottom"]),
-        wr.H1("1. The business question"),
-        wr.P("Plant managers ask for numbers such as 「2025年度上期の名古屋工場の不良数」 and wait days for an analyst. "
-             "Can an assistant answer most of them in seconds without letting wrong numbers through, and what is "
-             "the cheapest way to run it? Japanese business calendars are the hard part: 年度 runs April to March, "
-             "上期 is April to September, and 令和 years need converting."),
-        wr.MarkdownBlock(ASSUMPTIONS_MD.format(**a)),
-        wr.H1("2. Benchmark runs: which configuration to deploy"),
-        grid("Evaluations", "eval-", [
-            wr.BarPlot(title="Safe automation / wrong / escalated (at the chosen threshold)", metrics=biz),
-            wr.BarPlot(title="Monthly saving after AI cost (¥)", metrics=["biz/monthly_saving_yen"]),
-            wr.ScatterPlot(title="Cost per question vs safe automation", x="biz/usd_per_question",
-                           y="biz/automation_rate"),
-            wr.BarPlot(title="Execution accuracy", metrics=["accuracy"]),
-            wr.WeavePanelSummaryTable(table_name="policy_curve"),
-        ], groupby=by_config, filters=factory_filter),
-        wr.P(t["bench"]),
-        wr.MarkdownBlock(t["bench_table"] or "_No evaluation results yet._"),
-        wr.H1("3. The 年度 guardrail: catching confidently wrong answers"),
-        wr.P("Three samples agreeing doesn't help when all three share the same misreading of 年度. A rule checks "
-             "that the SQL's date range matches the period in the question (年度, 上期/下期, 四半期, 令和, 暦年) and "
-             "escalates when it doesn't. It runs as a Weave guardrail scorer on every answer, costs nothing per call, "
-             "and raised no false alarms on the 390 gold queries in the dataset."),
-        grid("Evaluations", "eval-", [
-            wr.BarPlot(title="Wrong-answer rate: confidence only vs with guardrail",
-                       metrics=["biz_noguard/wrong_rate", "biz/wrong_rate"]),
-            wr.BarPlot(title="What the guardrail did", metrics=["guard/prevented", "guard/false_alarms", "guard/missed"]),
-            wr.BarPlot(title="Safe automation: confidence only vs with guardrail",
-                       metrics=["biz_noguard/automation_rate", "biz/automation_rate"]),
-        ], groupby=by_config, filters=factory_filter),
-        wr.P(t["guard"]),
-        wr.H1("4. Cascade: does a cheaper first tier pay?"),
-        grid("Cascade", "cascade-report", [
-            wr.BarPlot(title="Safe automation and wrong answers (guard on)", metrics=casc),
-            wr.BarPlot(title="Cost per question ($, guard on)",
-                       metrics=[f"{c}/mismatch/usd_per_question" for c in ("student-only", "large-only", "cascade")]),
-        ]),
-        wr.P(t["cascade"]),
-        wr.MarkdownBlock(t["cascade_table"] or "_No cascade results yet._"),
-        wr.H1("5. Fine-tuning a 4B student"),
-        grid("Training", "local-", [
-            wr.LinePlot(title="Training loss", x="train/global_step", y=["train/loss"]),
-            wr.BarPlot(title="Best validation loss (held-out logistics questions)", metrics=["eval/best_loss"]),
-            wr.BarPlot(title="Training throughput (tokens/s per GPU)", metrics=["perf/tokens_per_s_per_gpu"]),
-            wr.BarPlot(title="MFU (median)", metrics=["perf/mfu_median"]),
-        ], groupby=["config.data", "config.lora_r", "config.no_grad_ckpt"], filters=training_filter),
-        wr.P(t["training"]),
-        wr.P(t["failures"] or "Failure analysis not run yet: scripts/tool_errors.py."),
-        wr.P(t["mined"]),
-        wr.WeaveBlockArtifact(E, P, "sft-gold-plus-mined", tab="lineage"),
-        wr.H1("6. Real data: does the student hold up on databases it never saw?"),
-        wr.P(t["v3"]["intro"]),
-        wr.MarkdownBlock(t["v3"]["table"] or "_No v3 results yet._"),
-        wr.P(t["v3"]["results"]),
-        grid("Tests on unseen databases", "eval-", [
-            wr.BarPlot(title="Execution accuracy by test set", metrics=["accuracy"]),
-        ], groupby=["config.split", "config.preset"], filters="Config('split') != 'factory_eval'"),
-        wr.WeaveBlockArtifact(E, P, "sft-mix-v3", tab="lineage"),
-        wr.H1("7. A second opinion as the safety gate"),
-        wr.P(t["gate"]["intro"]),
-        wr.MarkdownBlock(t["gate"]["table"] or "_No gate replay yet._"),
-        wr.P(t["gate"]["results"]),
-        grid("Gate replay", "gate-report", [wr.WeavePanelSummaryTable(table_name="policies")]),
-        wr.H1("8. Serving cost: self-hosted vs serverless"),
-        grid("Serving", "serving-bench-", [
-            wr.BarPlot(title="Throughput at capacity (tokens/s)", metrics=["capacity_total_tokens_per_s"]),
-            wr.WeavePanelSummaryTable(table_name="levels"),
-        ]),
-        wr.P(t["serving"]),
-        wr.MarkdownBlock(t["serving_table"] or "_No serving benchmark yet._"),
-        wr.H1("9. Production monitoring"),
-        wr.P(t["prod"]),
-        wr.UnorderedList([
-            "Weave Signals / Agent Lens AI tags: likely-wrong (the LLM judge above) and escalated.",
-            "Agent Lens Insights clusters failed turns into categories such as Missed requirement and Incorrect "
-            "result; a 年度 cluster there means the guardrail or the training data needs another rule.",
-            "Turn attributes ja_sql.escalation_reason, ja_sql.guard_verdict and ja_sql.tier make every escalation "
-            "filterable.",
-        ]),
-        wr.P(["Open the traces: ", wr.Link("Agent Lens", f"{FORGE}/agent-lens"), " (conversations and Insights) and ",
-              wr.Link("this W&B project", f"{FORGE}/wandb/{E}/{P}"), " (Weave Traces, Evaluations, Signals)."]),
-        wr.H1("What we'd do next"),
-        wr.UnorderedList(next_steps(ev, a)),
-        wr.H1("Method notes and caveats"),
-        wr.UnorderedList(CAVEATS),
-    ]
-
+# ---------- results/report.md ----------
 
 def markdown(ev: dict, a: dict, t: dict) -> str:
-    md = [f"# {TITLE}", "", "Offline copy of the W&B Report text with the numbers from results/. The live report "
-          "adds the panels; export it from the report's ... menu (Download > PDF or LaTeX).", "",
+    md = [f"# {TITLE}", "", "The full analysis, with every number rebuilt from results/. The W&B Report is the "
+          "presentation's version of it (scripts/build_deck_report.py).", "",
           "## Bottom line", "", f"> {t['bottom']}", "", "## 1. The business question", "", ASSUMPTIONS_MD.format(**a), "",
           "## 2. Benchmark runs", "", t["bench"], "", t["bench_table"], "",
           "## 3. The 年度 guardrail", "", t["guard"], "", "## 4. Cascade", "", t["cascade"], "", t["cascade_table"], "",
@@ -1218,43 +1097,20 @@ def markdown(ev: dict, a: dict, t: dict) -> str:
     return "\n".join(md) + "\n"
 
 
-def save_report(blocks: list, new: bool) -> str:
-    """Update the project's report with this title in place (same URL), or create one."""
-    import wandb
-    import wandb_workspaces.reports.v2 as wr
-
-    existing = [] if new else [r for r in wandb.Api().reports(f"{ENTITY}/{PROJECT}") if r.display_name == TITLE]
-    if existing:
-        report = wr.Report.from_url(max(existing, key=lambda r: r.updated_at).url)
-        report.blocks, report.description, report.width = blocks, DESCRIPTION, "fluid"
-    else:
-        report = wr.Report(project=PROJECT, entity=ENTITY, title=TITLE, width="fluid", description=DESCRIPTION,
-                           blocks=blocks)
-    report.save()
-    return report.url
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dry-run", action="store_true", help="validate blocks and write results/report.md only")
     ap.add_argument("--offline", action="store_true", help="no W&B calls (training numbers are left out)")
-    ap.add_argument("--new", action="store_true", help="create a new report instead of updating the existing one")
     args = ap.parse_args()
     a = load_assumptions(ROOT / "business_assumptions.json")
     api = None
     if not args.offline:
+        require_entity()
         import wandb
         api = wandb.Api(timeout=60)
     ev = evidence(a, api)
     t = findings(ev, a)
     (RESULTS / "report.md").write_text(markdown(ev, a, t), encoding="utf-8")
     print("wrote", RESULTS / "report.md")
-    if args.dry_run or args.offline:
-        blocks = build_blocks(ev, a, t)  # constructing the blocks validates their fields
-        print(f"{'dry run' if args.dry_run else 'offline'}: {len(blocks)} blocks validated; not saved")
-        return
-    require_entity()
-    print("report:", save_report(build_blocks(ev, a, t), args.new))
 
 
 if __name__ == "__main__":
