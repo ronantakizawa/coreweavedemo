@@ -72,7 +72,12 @@ def main() -> None:
             summary.append(row)
             print(f"{f.stem:62s} n={row['n']:5d}  strict {row['strict']:.3f}  lenient {row['lenient']:.3f}  "
                   f"(+{(row['lenient'] - row['strict']) * 100:.1f})")
-    (out_dir / "summary.json").write_text(json.dumps(summary, indent=1))
+    # merge with earlier runs of this script: one row per result file, the newest score wins
+    path = out_dir / "summary.json"
+    old = json.loads(path.read_text()) if path.exists() else []
+    seen = {r["file"] for r in summary}
+    summary = [r for r in old if r["file"] not in seen] + summary
+    path.write_text(json.dumps(summary, indent=1))
     if args.log:
         import wandb
         run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="analysis", name="lenient-rescore",
