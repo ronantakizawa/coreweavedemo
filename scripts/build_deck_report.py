@@ -82,6 +82,31 @@ def check() -> None:
     p95_64 = next(r["e2e_p95_s"] for r in s31["levels"] if r["concurrency"] == 64)
     ratio = s31["summary"]["capacity_total_tokens_per_s"] / sb["summary"]["capacity_total_tokens_per_s"]
     checks.append(("v3.1 p95 at 64 concurrent; throughput ratio", [1.8, 7.6], [p95_64, ratio], 0.05))
+    import report_figures as F
+    mem = {k: F.vllm_memory(RESULTS / "logs" / f) for k, f in F.VLLM_LOGS.items()}
+    on80, l4 = F.gpu_estimate(mem, "big", 79.6), F.gpu_estimate(mem, "v31", 22.5)
+    cap = next(r for r in sb["levels"] if r["concurrency"] == sb["summary"]["capacity_concurrency"])
+    checks += [("H200 weights and runtime: gpt-oss, 4B", [61.4, 7.9, 3.5, 2.9],
+                [mem["big_alone"]["weights"], mem["v31_alone"]["weights"], mem["big_alone"]["runtime"],
+                 mem["v31_alone"]["runtime"]], 0.05),
+               ("H200 KV GiB: shared, alone", [20.2, 25.3, 62.1, 109.2],
+                [mem[k]["kv_gib"] for k in ("big_shared", "v31_shared", "big_alone", "v31_alone")], 0.05),
+               ("H200 KV tokens: shared, alone", [365845, 174592, 1176417, 785408],
+                [mem[k]["kv_tokens"] for k in ("big_shared", "v31_shared", "big_alone", "v31_alone")], 0),
+               ("H200 free when shared; 80 GB left for both", [18.6, 3.9], [F.shared_free(mem), F.both_left(mem, 79.6)],
+                0.05),
+               ("80 GB gpt-oss KV GiB, L4 4B KV GiB", [7.9, 10.6], [on80["kv_gib"], l4["kv_gib"]], 0.05),
+               ("80 GB gpt-oss k tokens; L4 4B k tokens; gpt-oss capacity k tokens", [150, 76, 51],
+                [on80["tokens"] / 1e3, l4["tokens"] / 1e3,
+                 cap["concurrency"] * (cap["mean_input_tokens"] + cap["mean_output_tokens"]) / 1e3], 1),
+               ("80 GB full 32k contexts", [4], [on80["tokens"] // 32768], 0)]
+    runs = {r["label"]: r for r in json.loads((RESULTS / "training_runs.json").read_text())} \
+        if (RESULTS / "training_runs.json").exists() else {}
+    if runs.get("v3.1 · + 42 targeted", {}).get("max_mem_gib"):
+        v1, v1n, v31 = runs["v1 · rank 8"], runs["v1 · rank 8, no checkpointing"], runs["v3.1 · + 42 targeted"]
+        checks += [("training peaks: v3.1 allocated, on the GPU; v1 no ckpt, ckpt", [110.1, 117.7, 50.4, 17.5],
+                    [v31["max_mem_gib"], v31["gpu_mem_gib"], v1n["max_mem_gib"], v1["max_mem_gib"]], 0.05),
+                   ("gradient checkpointing slowdown (v1 rank 8)", [1.4], [v1n["tokens_s"] / v1["tokens_s"]], 0.05)]
     bad = [(label, want, [round(g, 4) for g in got]) for label, want, got, tol in checks
            if any(abs(g - w) > tol + 1e-9 for g, w in zip(got, want))]
     if bad:
@@ -118,6 +143,24 @@ def log_figures(figs: dict, resume: str | None = None) -> str:
     run.summary.update({k: wandb.Table(columns=COLUMNS, data=f.table()) for k, f in figs.items()})
     run.finish()
     return run.id
+
+
+def wait_for_tables(run_id: str, keys: list[str], timeout_s: int = 600) -> None:
+    """The panels read each table from the run's summary on the server, which catches up a few minutes after the run
+    ends; don't publish a report whose figures would be empty."""
+    import time
+
+    import wandb
+    deadline = time.monotonic() + timeout_s
+    while True:
+        have = set(wandb.Api(timeout=60).run(f"{ENTITY}/{PROJECT}/{run_id}").summary.keys())
+        missing = sorted(set(keys) - have)
+        if not missing:
+            return
+        if time.monotonic() > deadline:
+            raise SystemExit(f"run {run_id}: these figure tables never reached the summary: {missing}")
+        print(f"waiting for {len(missing)} figure tables in the run summary ...")
+        time.sleep(15)
 
 
 def blocks(fig_run: str, preset: str) -> list:
@@ -326,6 +369,23 @@ def blocks(fig_run: str, preset: str) -> list:
         note("One benchmark run per model, logged to W&B (serving-bench-<preset>), with every load level in "
              "runs.summary[\"levels\"]. gpt-oss-120b was tested up to 128 concurrent requests, past its 8 s limit."),
         live("the serving benchmark runs", VIEWS["serving"]),
+        # added: GPU memory
+        h2("GPU memory: weights and KV cache, on the H200 and on other GPUs"),
+        chart("fig_memory"),
+        md("""- **Measured on the H200 (139.8 GiB):** gpt-oss-120b's weights take 61.4 GiB and the fine-tuned 4B's 7.9 GiB; vLLM's runtime (activations, CUDA graphs, other buffers) adds 3.5 and 2.9 GiB. The rest of each model's share goes to its KV cache, the memory that holds the tokens of the requests in flight.
+- **Both on one H200 (the live demo):** a 20.2 GiB KV cache for gpt-oss-120b (365,845 tokens) and 25.3 GiB for the 4B (174,592 tokens), with 18.6 GiB left free
+- **Alone:** gpt-oss-120b gets a 62.1 GiB KV cache (1,176,417 tokens) and the 4B 109.2 GiB (785,408 tokens). A request here is about 800 tokens, so on the H200 the KV cache is not what limits throughput"""),
+        chart("fig_gpus"),
+        md("""- **Other GPUs are estimated, not run:** each model alone at 90% of the GPU with the same vLLM settings (32k context), minus the weights and runtime measured on the H200; the same arithmetic gives the H200's measured KV caches exactly
+- **80 GB (H100, A100):** gpt-oss-120b fits alone with a 7.9 GiB KV cache (~150k tokens): enough for its measured capacity of 64 concurrent agent requests (~51k tokens), but only 4 full 32k-token contexts. Both models on one 80 GB GPU would leave 3.9 GiB for both KV caches: not workable
+- **The 4B fits every GPU listed,** down to a 24 GB L4 (a 10.6 GiB KV cache, ~76k tokens); gpt-oss-120b needs 80 GB
+- **A100:** vLLM runs gpt-oss-120b's MXFP4 weights on Ampere through fallback kernels (Triton attention, Marlin MXFP4 MoE): it fits one 80 GB A100 but is less optimized than on Hopper or Blackwell
+- **Throughput wasn't measured on other GPUs:** memory bandwidth is the first-order guide to decoding speed; an H100 has 70% of the H200's
+- **Training:** the v3.1 run peaked at 110.1 GiB allocated (117.7 GiB on the GPU) with gradient checkpointing off and batches of 4 × 3,072 tokens, so as configured it needs the H200. On an 80 GB GPU, turn gradient checkpointing on (v1 rank 8: 50.4 → 17.5 GiB, about 1.4× slower) or halve the batch with gradient accumulation"""),
+        note("vLLM 0.34 start-up logs (results/logs/vllm-*.log: the model's share, weights, activations, CUDA graphs and KV "
+             "cache); training peaks from the W&B training runs. GPU memory and bandwidth from NVIDIA's spec pages (the "
+             "A100's and L4's bandwidth from third-party spec pages); the memory CUDA sees is about 1% under the memory "
+             "sold (139.8 GiB on the H200). gpt-oss-120b on Ampere: vLLM's GPT-OSS recipe."),
         # 26
         h2("Serving cost: own GPU or per token"),
         chart("fig_cost"),
@@ -443,7 +503,9 @@ def main() -> None:
         F.dump(figs, args.dump)
     preset = ensure_preset(api)
     print("preset:", preset)
-    print("report:", save(blocks(log_figures(figs, resume=args.figures_run), preset)))
+    fig_run = log_figures(figs, resume=args.figures_run)
+    wait_for_tables(fig_run, sorted(figs))
+    print("report:", save(blocks(fig_run, preset)))
 
 
 if __name__ == "__main__":

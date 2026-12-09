@@ -197,7 +197,7 @@ def test_deck_report_follows_the_deck():
                      "Part 3: Business, cost and technical benefits", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 28 and slides[-1] == "What we'd do next", slides
+    assert len(slides) == 29 and slides[-1] == "What we'd do next", slides
     grids = [g for g in blocks if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]

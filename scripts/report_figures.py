@@ -10,6 +10,7 @@ data-viz palette, validated: the fine-tuned 4B, gpt-oss-120b and the untrained 4
 (categorical slots 1-3); "setting off / on" comparisons of one model use a light/dark step of one hue (ordinal).
 """
 import json
+import re
 from pathlib import Path
 
 from _common import RESULTS, ROOT, read_jsonl
@@ -23,10 +24,11 @@ OFF, ON = "#86b6ef", "#1c5cab"  # one model with a setting off / on (ordinal pai
 WRONG, ESCALATED = "#e34948", "#d6d5d0"
 PANEL, EDGE, HILITE, NAVY, PALE = "#f1f5fc", "#b7d3f6", "#2a78d6", "#1d2733", "#cde2fb"
 SKY, ODD = "#7fd3f7", "#fdecec"  # numbers on dark tiles; a sample that disagrees
+KV_BIG = "#f5b39a"  # gpt-oss-120b's KV cache: its orange, lightened
 # Every color a figure may use. The spec maps colors through this list one to one (no "scale": null, which the
 # report renderer doesn't honor), so a color outside it would be remapped: tests check that none is.
 PALETTE = sorted({INK, INK2, MUTED, RULE, GRID, WHITE, V31, BIG, BASE, OFF, ON, WRONG, ESCALATED, PANEL, EDGE, HILITE,
-                  NAVY, PALE, SKY, ODD, "transparent"})
+                  NAVY, PALE, SKY, ODD, KV_BIG, "transparent"})
 SHAPES = ["circle", "triangle-down", "triangle-left", "triangle-right", "triangle-up"]
 N31, NBIG, NBASE = "fine-tuned 4B (v3.1)", "gpt-oss-120b", "4B, not fine-tuned"
 
@@ -593,6 +595,133 @@ def fig_cards(d: dict) -> Fig:
     return f
 
 
+# ---------- GPU memory: measured on the H200, estimated for other GPUs ----------
+
+# GPU, memory as sold (GB), memory type, memory CUDA sees (GiB: the H200's measured, the others about), bandwidth
+GPUS = [("H200", 141, "HBM3e", 139.8, "4.8 TB/s"), ("H100", 80, "HBM3", 79.6, "3.35 TB/s"),
+        ("A100 80GB", 80, "HBM2e", 79.6, "2.0 TB/s"), ("A100 40GB", 40, "HBM2e", 39.6, "1.6 TB/s"),
+        ("L40S", 48, "GDDR6", 45.0, "864 GB/s"), ("L4", 24, "GDDR6", 22.5, "300 GB/s")]
+UTIL = 0.90  # vLLM's gpu_memory_utilization for one model alone on a GPU
+VLLM_LOGS = {"big_shared": "vllm-large-v3.log", "v31_shared": "vllm-small-v3.log",  # both on the H200 (60% + 25%)
+             "big_alone": "vllm-large-rerun.log", "v31_alone": "vllm-v31.log"}  # each alone (90%, 85%)
+_MEM = re.compile(r"Free memory on device \([\d.]+/([\d.]+) GiB\) on startup\. Desired GPU memory utilization is "
+                  r"\(([\d.]+), ([\d.]+) GiB\)\. Actual usage is ([\d.]+) GiB for consumed memory \(weights \+ "
+                  r"non-torch\), ([\d.]+) GiB for peak activation, and ([\d.]+) GiB for CUDAGraph memory")
+
+
+def vllm_memory(path: Path) -> dict:
+    """GPU memory as vLLM reports it at start-up: the GPU, the model's share, the weights, the runtime's own memory
+    (other buffers, peak activations, CUDA graphs) and the KV cache it got, in GiB and in tokens."""
+    text = path.read_text(errors="replace")
+    total, util, budget, consumed, act, graphs = map(float, _MEM.search(text).groups())
+    weights = float(re.search(r"Model loading took ([\d.]+) GiB", text).group(1))
+    return {"total": total, "util": util, "budget": budget, "weights": weights,
+            "runtime": consumed - weights + act + graphs, "fixed": consumed + act, "cudagraph": graphs,
+            "kv_gib": float(re.search(r"Available KV cache memory: ([\d.]+) GiB", text).group(1)),
+            "kv_tokens": int(re.search(r"GPU KV cache size: ([\d,]+) tokens", text).group(1).replace(",", ""))}
+
+
+def gpu_estimate(m: dict, model: str, gib: float, util: float = UTIL) -> dict | None:
+    """The KV cache a model gets alone on a GPU with gib of memory, sized the way vLLM sizes it: its share of the GPU
+    minus the weights and peak activations measured on the H200 (CUDA graphs come on top). This reproduces the H200's
+    measured KV caches exactly. None if it doesn't fit."""
+    a = m[f"{model}_alone"]
+    kv = util * gib - a["fixed"]
+    if kv <= 0:
+        return None
+    return {"kv_gib": kv, "tokens": kv * a["kv_tokens"] / a["kv_gib"]}
+
+
+def both_left(m: dict, gib: float) -> float:
+    """GiB left for both KV caches if both models shared a GPU of gib, everything else counted, at 100%."""
+    return gib - sum(m[f"{k}_alone"]["fixed"] + m[f"{k}_alone"]["cudagraph"] for k in ("big", "v31"))
+
+
+def shared_free(m: dict) -> float:
+    return m["big_shared"]["total"] - sum(m[k]["weights"] + m[k]["runtime"] + m[k]["kv_gib"]
+                                          for k in ("big_shared", "v31_shared"))
+
+
+def tokens_label(t: float) -> str:
+    return f"{t / 1e6:.2f}M" if t >= 1e6 else f"{t / 1e3:,.0f}k"
+
+
+def fig_memory(d: dict) -> Fig:
+    """GPU memory on the H200 as vLLM reported it: weights, runtime, KV cache, free."""
+    m = d["memory"]
+    f = Fig(1000, 236)
+    total, x0 = m["big_alone"]["total"], 250
+    sc = (1000 - x0) / total
+    legend(f, 0, 10, [("gpt-oss-120b weights", BIG), ("gpt-oss-120b KV cache", KV_BIG), ("4B weights", V31),
+                      ("4B KV cache", OFF), ("runtime (activations, CUDA graphs)", MUTED), ("free", GRID)], size=11.5)
+    rows = [("Both models (the live demo)", ("big_shared", "v31_shared"),
+             f"60% + 25% of {total:.1f} GiB; the KV caches hold {m['big_shared']['kv_tokens']:,} and "
+             f"{m['v31_shared']['kv_tokens']:,} tokens"),
+            ("gpt-oss-120b alone (benchmark)", ("big_alone",),
+             f"90%; the KV cache holds {m['big_alone']['kv_tokens']:,} tokens "
+             f"({m['big_alone']['kv_tokens'] // 32768} full 32k-token contexts)"),
+            ("fine-tuned 4B alone (evaluations)", ("v31_alone",),
+             f"85%; the KV cache holds {m['v31_alone']['kv_tokens']:,} tokens "
+             f"({m['v31_alone']['kv_tokens'] // 32768} full 32k-token contexts)")]
+    for i, (name, keys, caption) in enumerate(rows):
+        y = 36 + i * 66
+        f.text(x0 - 14, y + 18, name, size=12.5, align="right", weight="bold" if i == 0 else "normal")
+        x = x0
+        for k in keys:
+            mm, big = m[k], k.startswith("big")
+            who = NBIG if big else N31
+            for label, gib, color, ink in (("weights", mm["weights"], BIG if big else V31, WHITE),
+                                           ("", mm["runtime"], MUTED, WHITE),
+                                           ("KV cache", mm["kv_gib"], KV_BIG if big else OFF, INK)):
+                w = gib * sc
+                f.seg(x, y + 4, x + max(w - 2, 1), y + 32, color, tip=f"{who} · {label or 'runtime'}: {gib:.1f} GiB")
+                txt = f"{label} {gib:.1f}" if label and w > 96 else (f"{gib:.1f}" if label and w > 30 else "")
+                if txt:
+                    f.text(x + 6, y + 18, txt, size=11.5, color=ink, weight="bold")
+                x += w
+        free = total - (x - x0) / sc
+        f.seg(x, y + 4, 1000, y + 32, GRID, tip=f"free: {free:.1f} GiB")
+        if 1000 - x > 62:
+            f.text(x + 6, y + 18, f"free {free:.1f}", size=11.5, color=INK2)
+        f.text(x0, y + 45, caption, size=11, color=MUTED)
+    return f
+
+
+def fig_gpus(d: dict) -> Fig:
+    """Each model alone, or both, on other GPUs: the KV cache vLLM would give it (estimated from the H200)."""
+    m = d["memory"]
+    rh = 46
+    f = Fig(1000, 34 + rh * len(GPUS) + 6)
+    f.seg(0, 0, 1000, 34, NAVY)
+    for x, t in ((0, "GPU · memory · bandwidth"), (260, "gpt-oss-120b alone, 90%"), (520, "fine-tuned 4B alone, 90%"),
+                 (780, "both on one GPU")):
+        f.text(x + 14, 17, t, size=12.5, weight="bold", color=WHITE)
+    kv_max = max(e["kv_gib"] for g in GPUS for k in ("big", "v31") if (e := gpu_estimate(m, k, g[3])))
+    for i, (name, sold, kind, gib, bw) in enumerate(GPUS):
+        y = 34 + i * rh
+        f.seg(0, y, 1000, y + rh, PANEL if i % 2 == 0 else WHITE)
+        f.text(14, y + 16, name + ("  · what we ran" if name == "H200" else ""), size=13.5, weight="bold")
+        f.text(14, y + 33, f"{sold} GB {kind} · {bw}", size=11.5, color=INK2)
+        for x, k, color in ((260, "big", BIG), (520, "v31", V31)):
+            e = gpu_estimate(m, k, gib)
+            if e is None:
+                f.text(x + 14, y + rh / 2, f"doesn't fit: {m[k + '_alone']['weights']:.0f} GiB of weights",
+                       size=12, color=WRONG)
+                continue
+            f.text(x + 14, y + 15, f"KV cache {e['kv_gib']:.1f} GiB · {tokens_label(e['tokens'])} tokens", size=12)
+            f.seg(x + 14, y + 27, x + 14 + 220 * e["kv_gib"] / kv_max, y + 34, color,
+                  tip=f"{name} · {NBIG if k == 'big' else N31}: KV cache {e['kv_gib']:.1f} GiB")
+        if name == "H200":
+            text, ink = f"yes: {shared_free(m):.1f} GiB left free", INK
+        elif gpu_estimate(m, "big", gib) is None:
+            text, ink = "no", INK2
+        else:
+            text, ink = f"no: {both_left(m, gib):.1f} GiB for both KV caches", INK2
+        f.text(794, y + rh / 2, text, size=12, color=ink, weight="bold" if name == "H200" else "normal")
+    f.line(0, 34 + rh * len(GPUS), 1000, 34 + rh * len(GPUS), EDGE, 1)
+    return f
+
+
 # ---------- the numbers ----------
 
 def numbers(results: Path = RESULTS) -> dict:
@@ -664,6 +793,7 @@ def numbers(results: Path = RESULTS) -> dict:
                   "escalated_1pct": per_pct * minutes / 60 * a["analyst_yen_per_hour"],
                   "wrong_1pct": per_pct * wrong_yen,
                   "ai_usd": d["serving"]["big"]["summary"]["usd_per_question"] * q}
+    d["memory"] = {k: vllm_memory(results / "logs" / f) for k, f in VLLM_LOGS.items()}
     tr = results / "training_runs.json"
     d["training_runs"] = json.loads(tr.read_text()) if tr.exists() else None
     return d
@@ -687,9 +817,11 @@ def training_runs(api, entity: str, project: str) -> list[dict]:
                          if h.get("perf/tokens_per_s_per_gpu") is not None)
             groups.setdefault(labels[key], []).append(
                 {"best_loss": r.summary["eval/best_loss"], "mfu": r.summary["perf/mfu_median"],
-                 "tokens_s": tps[len(tps) // 2]})
+                 "tokens_s": tps[len(tps) // 2], "max_mem_gib": r.summary.get("perf/max_mem_gib") or 0.0,
+                 "gpu_mem_gib": r.summary.get("nebius/mem_used_gib_max") or 0.0})  # PyTorch peak; GPU total
     return [{"label": label, "runs": len(ss), **{m: sum(s[m] for s in ss) / len(ss)
-                                                 for m in ("best_loss", "tokens_s", "mfu")}}
+                                                 for m in ("best_loss", "tokens_s", "mfu", "max_mem_gib",
+                                                           "gpu_mem_gib")}}
             for label, ss in ((lab, groups.get(lab)) for lab in labels.values()) if ss]
 
 
@@ -704,14 +836,16 @@ FIGURES = {"fig_inference": (fig_inference, False), "fig_training": (fig_trainin
            "fig_unseen": (fig_unseen, True), "fig_safe_runs": (fig_safe_runs, True),
            "fig_glossary": (fig_glossary, True), "fig_guard_effect": (fig_guard_effect, True),
            "fig_serving": (fig_serving, True), "fig_levels": (fig_levels, True), "fig_cost": (fig_cost, True),
-           "fig_cards": (fig_cards, True), "fig_loop": (fig_loop, False)}
+           "fig_cards": (fig_cards, True), "fig_loop": (fig_loop, False), "fig_memory": (fig_memory, True),
+           "fig_gpus": (fig_gpus, True)}
 # the figures' sizes, so the report can size its panels without the data
 SIZES = {"fig_inference": (1000, 560), "fig_training": (1000, 590), "fig_agreement": (1000, 150),
          "fig_guardrail": (1000, 372), "fig_records": (1000, 380), "fig_bakeoff": (1000, 170),
          "fig_training_runs": (1000, 268), "fig_benchmark": (1000, 268), "fig_factory_runs": (1000, 300),
          "fig_unseen": (1000, 320), "fig_safe_runs": (1000, 290), "fig_glossary": (1000, 320),
          "fig_guard_effect": (1000, 300), "fig_serving": (1000, 300), "fig_levels": (1000, 330),
-         "fig_cost": (1000, 290), "fig_cards": (1000, 170), "fig_loop": (1000, 296)}
+         "fig_cost": (1000, 290), "fig_cards": (1000, 170), "fig_loop": (1000, 296), "fig_memory": (1000, 236),
+         "fig_gpus": (1000, 316)}
 
 
 def draw_all(d: dict) -> dict[str, Fig]:
