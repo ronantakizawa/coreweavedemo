@@ -8,6 +8,8 @@
 # match is caught at start, not hours later); one `tail -n` per log file; a hard time cap stops the VM anyway.
 # The stop goes through the Nebius CLI, whose browser login lasts 12 hours: the script refuses to start unless the
 # CLI works without a browser and its login outlives the cap (an expired login would leave the VM running).
+# Keep the Mac's lid open until the VM is stopped: a closed lid sleeps the Mac (caffeinate's idle-sleep assertion
+# doesn't prevent it), which pauses this watcher while the VM keeps billing (2026-12-10: asleep 09:15-09:25).
 #
 # Usage: scripts/watch_vm.sh <user@ip> <instance-id> <marker-regex> <cap-hours> <remote-log> [<remote-log> ...]
 #   e.g. scripts/watch_vm.sh demo@89.169.125.103 computeinstance-e00nde8vnrs7sawsy8 'S2_DONE' 2 '~/s2.log'

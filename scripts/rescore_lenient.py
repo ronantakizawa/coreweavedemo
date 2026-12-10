@@ -16,6 +16,7 @@ Usage (the test databases copied from the VM, where the result files point to /h
 import argparse
 import json
 import multiprocessing as mp
+import re
 from pathlib import Path
 
 from _common import DATA, ENTITY, PROJECT, RESULTS, read_jsonl
@@ -42,10 +43,10 @@ def rescore(job: tuple) -> bool:
 
 
 def split_of(stem: str) -> str:
-    for s in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja", "factory_probe"):
-        if stem.rsplit("_t", 1)[0].endswith("-" + s):
-            return s
-    return "factory_eval"
+    """The test set of a result file: <config>-n<k>-<split>_t<trial>; the factory test has no split suffix. Any test
+    set under data/ works (a fixed list sent bird_dev_ja_flagged to the factory test)."""
+    m = re.search(r"-n\d+-(\w+)$", stem.rsplit("_t", 1)[0])
+    return m.group(1) if m and (DATA / f"{m.group(1)}.jsonl").exists() else "factory_eval"
 
 
 def main() -> None:

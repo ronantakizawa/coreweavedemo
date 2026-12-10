@@ -243,6 +243,39 @@ def test_deck_numbers():
         <= set(F.PALETTE)
 
 
+def test_rescore_finds_any_test_set():
+    """A result file's test set comes from its name; a fixed list once sent bird_dev_ja_flagged to the factory test."""
+    import rescore_lenient as R
+    old = R.DATA
+    with tempfile.TemporaryDirectory() as d:
+        R.DATA = Path(d)
+        try:
+            for s in ("bird_dev_ja", "bird_dev_ja_flagged", "factory_probe"):
+                (Path(d) / f"{s}.jsonl").touch()
+            assert R.split_of("vllm-qwen3-4b-sft-v3-1-glossary-n3-bird_dev_ja_flagged_t0") == "bird_dev_ja_flagged"
+            assert R.split_of("vllm-qwen3-4b-glossary-n3-bird_dev_ja_t0") == "bird_dev_ja"
+            assert R.split_of("vllm-qwen3-4b-sft-v3-1-glossary-n3-factory_probe_t2") == "factory_probe"
+            assert R.split_of("vllm-gpt-oss-120b-glossary-n3_t1") == "factory_eval"
+        finally:
+            R.DATA = old
+
+
+def test_flagged_dev_stats():
+    """The clean-vs-flagged p-value (on the dataset card) matches statsmodels' StratifiedTable.test_null_odds
+    (correction=True) on a fixed table; the 95% interval matches run_eval.py's for 13/43."""
+    from flagged_dev_report import cmh_p, wilson
+    counts = {"simple": (5, 15, 500, 839), "moderate": (6, 18, 150, 423), "challenging": (2, 10, 27, 218)}
+
+    def recs(level, right, n):
+        return [{"category": level, "correct": i < right} for i in range(n)]
+
+    flagged = [r for lv, (fr, fn, _, _) in counts.items() for r in recs(lv, fr, fn)]
+    clean = [r for lv, (_, _, cr, cn) in counts.items() for r in recs(lv, cr, cn)]
+    assert abs(cmh_p(flagged, clean) - 0.30446242058753514) < 1e-9
+    lo, hi = wilson(13, 43)
+    assert (round(lo, 3), round(hi, 3)) == (0.186, 0.451)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
