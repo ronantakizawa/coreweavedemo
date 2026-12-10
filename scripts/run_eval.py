@@ -40,7 +40,7 @@ from weave import EvaluationLogger
 
 from _common import (DATA, ENTITY, PROJECT, RESULTS, ROOT, WEAVE_PROJECT, git_rev, read_jsonl, require_entity,
                      write_jsonl)
-from ja_sql.agent import SqlAgent, make_client
+from ja_sql.agent import SqlAgent, make_client, provider_for
 from ja_sql.business import guard_effect, load_assumptions, summarize
 from ja_sql.calendar_guard import GUARD_MODES
 from ja_sql.models import load_prices, presets, price_for
@@ -105,7 +105,8 @@ async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, tri
 # The dataset Artifact behind each test set (log_data.py, build_mix.py, make_measure_examples.py --log)
 SPLIT_ARTIFACTS = {"factory_eval": "factory-eval:latest", "factory_traffic": "factory-traffic:latest",
                    "factory_probe": "factory-probe:latest", "manufacturing_ja": "text2sql-tests-ja:latest",
-                   "spider_dev_ja": "text2sql-tests-ja:latest", "bird_dev_ja": "text2sql-tests-ja:latest"}
+                   "spider_dev_ja": "text2sql-tests-ja:latest", "bird_dev_ja": "text2sql-tests-ja:latest",
+                   "bird_dev_ja_flagged": "bird-dev-ja-flagged:latest"}  # build_flagged_dev.py --log
 
 
 def stratified_sample(rows: list[dict], n: int, seed: int = 0) -> list[dict]:
@@ -161,7 +162,8 @@ def main() -> None:
     ps = presets()
     for key in args.models.split(","):
         cfg = ps[key]
-        agent = SqlAgent(project=WEAVE_PROJECT if "wandb.ai" in cfg["base_url"] else None,
+        # W&B-served models (W&B Inference, and LoRAs served from Forge's training API) are billed to a project
+        agent = SqlAgent(project=WEAVE_PROJECT if provider_for(cfg["base_url"]) == "wandb" else None,
                          glossary=args.glossary, vote_n=args.vote, escalate_threshold=args.threshold,
                          guard=args.guard, **cfg)
         # other test sets (build_mix.py: spider_dev_ja, bird_dev_ja, manufacturing_ja) carry their name, so they can't
