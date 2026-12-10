@@ -33,6 +33,13 @@ def price_for(model_id: str, prices: dict[str, list[float]]) -> list[float] | No
     return prices.get(model_id)
 
 
+def lora_artifact(model_id: str) -> str | None:
+    """The W&B Artifact path (entity/project/name:version) of a trained LoRA's model ID, else None. Serverless
+    Inference names a LoRA wandb-artifact:///entity/project/name:version; a W&B run config must not hold that string,
+    since W&B reads config values starting with wandb-artifact:// as Artifact references and misparses this form."""
+    return model_id.removeprefix("wandb-artifact:").lstrip("/") if model_id.startswith("wandb-artifact:") else None
+
+
 def presets() -> dict[str, dict]:
     p = {
         # Cheap "student" models (3B active parameters), also available for Serverless SFT.
@@ -66,6 +73,14 @@ def presets() -> dict[str, dict]:
         "vllm-qwen3-4b-sft-v3": {"model_name": "qwen3-4b-sft-v3", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
         # v3.1: the same, plus 42 logistics examples (x5) where the named measure, not the phrasing, decides the table
         "vllm-qwen3-4b-sft-v3-1": {"model_name": "qwen3-4b-sft-v3-1", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
+        # Qwen3.8-27B and its Serverless-SFT LoRA on our vLLM (scripts/serve_qwen38.sh): the LoRA is served under its
+        # W&B artifact URI, the name Serverless Inference uses, so results and prices match across the two routes
+        "vllm-qwen3.8-27b": {"model_name": "Qwen/Qwen3.8-27B", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
+        # the same base model with thinking on (the server's default is off): does reasoning beat the fine-tuning?
+        "vllm-qwen3.8-27b-think": {"model_name": "Qwen/Qwen3.8-27B", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY",
+                                   "extra_body": {"chat_template_kwargs": {"enable_thinking": True}}},
+        "vllm-sft-qwen38-27b": {"model_name": "wandb-artifact:///ronantakizawa-demo/ja-text2sql/ja-sql-qwen38-27b:step1",
+                                "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
     }
     # Untracked extra presets for side experiments (e.g. another OpenAI-compatible provider), same fields.
     local = Path(__file__).resolve().parents[2] / "presets.local.json"

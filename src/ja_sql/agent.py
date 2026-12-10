@@ -193,7 +193,7 @@ def recover_tool_calls(content: str, step: int) -> list[dict]:
 
 async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *, glossary: bool = False,
                       max_steps: int = 10, temperature: float = 0.0, agent_spans: bool = False,
-                      provider_name: str = "wandb") -> tuple[dict, list]:
+                      provider_name: str = "wandb", extra_body: dict | None = None) -> tuple[dict, list]:
     """Run one question to completion.
 
     Returns (result, transcript). transcript holds the system/user/tool message dicts plus the raw
@@ -211,7 +211,8 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
         with _span(agent_spans, weave.start_llm, model=model, provider_name=provider_name,
                    system_instructions=[messages[0]["content"]]) as llm:
             resp = await client.chat.completions.create(model=model, messages=messages, tools=TOOLS,
-                                                        temperature=temperature, max_completion_tokens=4096)  # room for reasoning models
+                                                        temperature=temperature, max_completion_tokens=4096,  # room for reasoning models
+                                                        extra_body=extra_body)  # e.g. vLLM chat_template_kwargs
             choice = resp.choices[0]
             msg = choice.message
             if resp.usage:
@@ -417,11 +418,14 @@ async def answer_agreement(student: dict, large: dict, question: str, db: str, *
 @weave.op
 async def draft_answer(question: str, db: str, model_name: str, base_url: str, project: str | None = None,
                        api_key_env: str = "WANDB_API_KEY", n: int = 3, glossary: bool = False,
-                       max_steps: int = 10, temperature: float = 0.0, agent_spans: bool = False) -> dict:
+                       max_steps: int = 10, temperature: float = 0.0, agent_spans: bool = False,
+                       extra_body: dict | None = None) -> dict:
     """The model's answer before any escalation decision; the guardrail scores this call."""
     client = make_client(base_url, api_key_env, project)
     kw = {"glossary": glossary, "max_steps": max_steps, "agent_spans": agent_spans,
           "provider_name": provider_for(base_url)}
+    if extra_body:
+        kw["extra_body"] = extra_body
     if n <= 1:
         kw["temperature"] = temperature
     return await sample_answers(client, model_name, question, db, n=n, **kw)
@@ -455,11 +459,13 @@ class SqlAgent(weave.Model):
     vote_n: int = 3              # samples per question; their agreement is the confidence signal
     escalate_threshold: float = 1.0  # with 3 samples: 1.0 = all agree, 0.6 = majority
     guard: str = "mismatch"      # 年度 guardrail: off | mismatch | strict (see calendar_guard.py)
+    extra_body: dict | None = None  # extra request fields, e.g. {"chat_template_kwargs": {"enable_thinking": True}}
 
     @weave.op
     async def predict(self, question: str, db: str) -> dict:
         result, _ = await guarded_answer(
             question, db, threshold=self.escalate_threshold, guard=self.guard, model_name=self.model_name,
             base_url=self.base_url, project=self.project, api_key_env=self.api_key_env, n=self.vote_n,
-            glossary=self.glossary, max_steps=self.max_steps, temperature=self.temperature)
+            glossary=self.glossary, max_steps=self.max_steps, temperature=self.temperature,
+            extra_body=self.extra_body)
         return result

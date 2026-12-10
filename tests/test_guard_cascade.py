@@ -18,7 +18,7 @@ from openai.types.chat import ChatCompletion  # noqa: E402
 
 import ja_sql.agent as A  # noqa: E402
 from ja_sql.calendar_guard import calendar_check  # noqa: E402
-from ja_sql.models import load_prices, price_for  # noqa: E402
+from ja_sql.models import load_prices, lora_artifact, price_for  # noqa: E402
 from ja_sql.scorers import execution_accuracy  # noqa: E402
 
 
@@ -274,6 +274,10 @@ def test_prices():
     # A trained LoRA is billed at Serverless Inference rates: priced as its base model (the student, Qwen3.8-27B).
     assert price_for("wandb-artifact:///team/ja-text2sql/ja-sql-qwen38-27b:step1", prices) == prices["Qwen/Qwen3.8-27B"]
     assert price_for("unknown/model", prices) is None
+    # A W&B run config can't hold a wandb-artifact:// string (W&B resolves it, and crashed on this form on Dec 10):
+    # run_eval records the LoRA by its Artifact path instead
+    assert lora_artifact("wandb-artifact:///team/ja-text2sql/ja-sql-qwen38-27b:step1") == "team/ja-text2sql/ja-sql-qwen38-27b:step1"
+    assert lora_artifact("Qwen/Qwen3.8-27B") is None
     print(f"prices: {len(prices)} models; trained LoRA priced as its base model")
 
 

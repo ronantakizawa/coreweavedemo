@@ -43,7 +43,7 @@ from _common import (DATA, ENTITY, PROJECT, RESULTS, ROOT, WEAVE_PROJECT, git_re
 from ja_sql.agent import SqlAgent, make_client, provider_for
 from ja_sql.business import guard_effect, load_assumptions, summarize
 from ja_sql.calendar_guard import GUARD_MODES
-from ja_sql.models import load_prices, presets, price_for
+from ja_sql.models import load_prices, lora_artifact, presets, price_for
 from ja_sql.scorers import answer_grounded, efficiency, execution_accuracy, judge_likely_wrong
 from ja_sql.stats import wilson
 
@@ -240,13 +240,17 @@ def main() -> None:
             ev.log_summary(summary)
             write_jsonl(RESULTS / f"{name}_t{t}.jsonl", records)
 
+            lora = lora_artifact(cfg["model_name"])  # a trained LoRA is recorded by its Artifact path (see models.py)
             run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="eval", name=f"eval-{name}-t{t}",
-                             config={"model": cfg["model_name"], "preset": key, "glossary": args.glossary,
+                             config={"model": lora or cfg["model_name"], "preset": key, "glossary": args.glossary,
                                      "vote_n": args.vote, "escalate_threshold": args.threshold, "guard": args.guard,
                                      "max_steps": agent.max_steps, "split": args.split, "trial": t,
                                      "limit": args.limit or 0, "sample": args.sample or 0,
                                      "concurrency": args.concurrency, "git": git_rev(),
+                                     "extra_body": cfg.get("extra_body") or {},  # e.g. thinking on
                                      "price_usd_per_m": price_for(cfg["model_name"], PRICES)}, reinit=True)
+            if lora:  # lineage: the trained LoRA this evaluation served
+                run.use_artifact(lora)
             if SPLIT_ARTIFACTS.get(args.split):  # lineage: the test set this evaluation read
                 run.use_artifact(SPLIT_ARTIFACTS[args.split])
             else:
