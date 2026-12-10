@@ -1,5 +1,5 @@
 #!/bin/bash
-# The whole demo pipeline against self-hosted vLLM models (start them with scripts/serve_vllm.sh), logged to
+# The whole demo pipeline against self-hosted vLLM models (start them with selfhosted/serve_vllm.sh), logged to
 # W&B and Weave. Order follows PLAN.md §5; the experiment rows are PLAN.md §4 with self-hosted models:
 #   B1  large (gpt-oss-120b), base prompt          B2  large + glossary (3 trials)
 #   B4  student (Qwen3-4B) + glossary (3 trials)    B4b student, no glossary (3 trials): the pre-training reference
@@ -68,7 +68,7 @@ for f in ("pipeline.log", "vllm-large.log", "vllm-small.log"):  # this run's con
     if (Path.home() / f).exists():
         shutil.copy(Path.home() / f, logs / f)
 run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="results-upload", name="pipeline-results",
-                 config={"git": git_rev(), "source": "scripts/pipeline_selfhosted.sh"})
+                 config={"git": git_rev(), "source": "selfhosted/pipeline_selfhosted.sh"})
 art = wandb.Artifact("pipeline-results", type="results", metadata={"files": sorted(p.name for p in RESULTS.iterdir())})
 art.add_dir(str(RESULTS))
 run.log_artifact(art)

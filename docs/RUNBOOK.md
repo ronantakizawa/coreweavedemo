@@ -23,12 +23,12 @@ Automations list and the artifact lineage graph. Find them from the project's le
 
 1. **Pick the live backend** for the console and the MCP questions.
    - Forge credits arrived: W&B Inference presets (`gpt-oss-120b`, `qwen3.6-35b-a3b`); nothing to start.
-   - No credits: `scripts/demo.sh up` on the Mac (12.5 minutes in the 2026-12-09 test; $5.40 an hour while the VM runs). It starts
+   - No credits: `selfhosted/demo.sh up` on the Mac (12.5 minutes in the 2026-12-09 test; $5.40 an hour while the VM runs). It starts
      the H200 VM, copies the repo, starts gpt-oss-120b and Qwen3-4B with the v2, v3 and v3.1 adapters on it
-     (`scripts/demo_up.sh`), smoke-tests one question through the agreement gate, starts the watcher (it stops the VM
+     (`selfhosted/demo_up.sh`), smoke-tests one question through the agreement gate, starts the watcher (it stops the VM
      when the demo ends, or after 4 hours) and opens the SSH tunnel the console uses. Then run the console it prints:
      `CONSOLE_MODEL=vllm-gpt-oss-120b CONSOLE_STUDENT=vllm-qwen3-4b-sft-v3-1 CONSOLE_LARGE=vllm-gpt-oss-120b streamlit run app/console.py`.
-     After the demo: `scripts/demo.sh down` (stops the models; the watcher stops the VM). The Nebius CLI login must
+     After the demo: `selfhosted/demo.sh down` (stops the models; the watcher stops the VM). The Nebius CLI login must
      last past the cap: log in first (any `nebius` command).
    - Neither: skip the live console; show a saved trace and `docs/mcp_loop_output.txt`.
 2. **Dry run** everything below once, with a timer.

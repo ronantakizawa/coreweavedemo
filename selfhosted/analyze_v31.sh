@@ -5,7 +5,7 @@
 #   2. the measure probe (new phrasings on the factory database, 3 runs): v3.1 vs v3 paired
 #   3. no regression on the real databases: lenient re-scoring, v3.1 vs v3 paired
 #   4. the agreement gates with v3.1 as the student (gate_report.py)
-# Usage: V3DB=<copy of the VM's ~/v3db> scripts/analyze_v31.sh   (everything is logged to W&B)
+# Usage: V3DB=<copy of the VM's ~/v3db> selfhosted/analyze_v31.sh   (everything is logged to W&B)
 set -uo pipefail
 cd "$(dirname "$0")/.."
 PY=.venv/bin/python

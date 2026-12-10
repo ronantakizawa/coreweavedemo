@@ -12,8 +12,8 @@
 #   rsync -az --exclude .venv --exclude 'results*' --exclude runs --exclude wandb --exclude __pycache__ \
 #     --exclude .env --exclude presets.local.json --exclude artifacts ./ demo@<ip>:~/ja/repo/
 #   rsync -au results/ demo@<ip>:~/ja/repo/results/
-#   ssh demo@<ip> 'nohup bash ~/ja/repo/scripts/pipeline_translate.sh > ~/translate.log 2>&1 < /dev/null &'
-#   scripts/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'TRANSLATE_DONE' 3 '~/translate.log'
+#   ssh demo@<ip> 'nohup bash ~/ja/repo/selfhosted/pipeline_translate.sh > ~/translate.log 2>&1 < /dev/null &'
+#   selfhosted/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'TRANSLATE_DONE' 3 '~/translate.log'
 # Ends with TRANSLATE_DONE in every case (trap), so the watcher can stop the VM.
 set -uo pipefail
 trap 'pkill -f "vllm serve"; echo TRANSLATE_DONE' EXIT

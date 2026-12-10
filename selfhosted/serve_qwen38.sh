@@ -3,7 +3,7 @@
 # evaluations on our own GPU: presets vllm-qwen3.8-27b and vllm-sft-qwen38-27b (src/ja_sql/models.py). The LoRA is
 # served under its W&B artifact URI, the name Serverless Inference uses. Thinking is off (the training conversations
 # have none), the vision encoder isn't loaded, and tool calls use Qwen3.8's XML format (qwen3_coder parser).
-# Run on the GPU VM: bash scripts/serve_qwen38.sh [stop]. Prints SERVE_READY or SERVE_FAILED to ~/qwen38-serve.log.
+# Run on the GPU VM: bash selfhosted/serve_qwen38.sh [stop]. Prints SERVE_READY or SERVE_FAILED to ~/qwen38-serve.log.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 VLLM=$HOME/vllm/.venv/bin/vllm

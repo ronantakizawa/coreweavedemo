@@ -3,8 +3,8 @@
 # 503 from the W&B API at 2026-12-09 05:14 UTC; the other evaluations ran). Waits until pipeline_v3.sh has finished
 # (it stops the model servers and uploads its results), serves gpt-oss-120b alone on the GPU, evaluates (up to 3
 # attempts), and uploads the results and logs again. Ends with RERUN_DONE in every case (trap), for the watcher:
-#   ssh demo@<ip> 'nohup bash ~/ja/repo/scripts/pipeline_v3_rerun.sh > ~/v3-rerun.log 2>&1 < /dev/null &'
-#   scripts/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'RERUN_DONE' 5 '~/v3-rerun.log'
+#   ssh demo@<ip> 'nohup bash ~/ja/repo/selfhosted/pipeline_v3_rerun.sh > ~/v3-rerun.log 2>&1 < /dev/null &'
+#   selfhosted/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'RERUN_DONE' 5 '~/v3-rerun.log'
 set -uo pipefail
 trap 'echo RERUN_DONE' EXIT
 cd "$(dirname "$0")/.."

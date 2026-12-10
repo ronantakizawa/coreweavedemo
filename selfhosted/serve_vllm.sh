@@ -5,7 +5,7 @@
 #   port 8001  openai/gpt-oss-120b                      (~65 GB weights; tool calls via the openai parser)
 #   port 8002  Qwen/Qwen3-4B-Instruct-2507 + adapter    (~8 GB; tool calls via the hermes parser; LoRA "qwen3-4b-sft")
 #
-# Usage: ADAPTER_DIR=/path/to/lora VLLM=/path/to/vllm scripts/serve_vllm.sh   (logs: ~/vllm-large.log, ~/vllm-small.log)
+# Usage: ADAPTER_DIR=/path/to/lora VLLM=/path/to/vllm selfhosted/serve_vllm.sh   (logs: ~/vllm-large.log, ~/vllm-small.log)
 # Start the large server first and wait for it, so the second one sees the memory that is actually left.
 # Health checks poll with a generous timeout: loading weights takes minutes (PITFALLS #29).
 set -euo pipefail

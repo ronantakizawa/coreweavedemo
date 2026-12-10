@@ -16,4 +16,4 @@ wandb-workspaces==0.4.14
 streamlit==1.68.0
 # Serverless SFT through OpenPipe ART (managed GPUs; no local GPU needed)
 openpipe-art==0.5.24
-# Local LoRA run with system metrics and MFU (needs a CUDA GPU): pip install -r requirements-local-gpu.txt
+# Local LoRA run with system metrics and MFU (needs a CUDA GPU): pip install -r selfhosted/requirements-local-gpu.txt

@@ -11,8 +11,8 @@
 # Keep the Mac's lid open until the VM is stopped: a closed lid sleeps the Mac (caffeinate's idle-sleep assertion
 # doesn't prevent it), which pauses this watcher while the VM keeps billing (2026-12-10: asleep 09:15-09:25).
 #
-# Usage: scripts/watch_vm.sh <user@ip> <instance-id> <marker-regex> <cap-hours> <remote-log> [<remote-log> ...]
-#   e.g. scripts/watch_vm.sh demo@89.169.125.103 computeinstance-e00nde8vnrs7sawsy8 'S2_DONE' 2 '~/s2.log'
+# Usage: selfhosted/watch_vm.sh <user@ip> <instance-id> <marker-regex> <cap-hours> <remote-log> [<remote-log> ...]
+#   e.g. selfhosted/watch_vm.sh demo@89.169.125.103 computeinstance-e00nde8vnrs7sawsy8 'S2_DONE' 2 '~/s2.log'
 # Run it in a terminal or with plain output redirection: piping it through grep without --line-buffered holds the
 # heartbeat lines back for half an hour.
 set -u
@@ -71,9 +71,9 @@ for _ in 1 2 3 4 5 6; do
     # forward the session's Nebius GPU telemetry and the VM logs to W&B; wait 5 min first because the last samples
     # reach the Nebius metrics store with a delay (the VM is stopped, so the wait costs nothing)
     sleep 300
-    if "$ROOT/.venv/bin/python" "$ROOT/scripts/export_gpu_telemetry.py" > "$ROOT/results/telemetry-export.log" 2>&1
+    if "$ROOT/.venv/bin/python" "$ROOT/selfhosted/export_gpu_telemetry.py" > "$ROOT/results/telemetry-export.log" 2>&1
     then echo "GPU telemetry and VM logs forwarded to W&B"
-    else echo "WARNING: telemetry export failed (results/telemetry-export.log); run scripts/export_gpu_telemetry.py"; fi
+    else echo "WARNING: telemetry export failed (results/telemetry-export.log); run selfhosted/export_gpu_telemetry.py"; fi
     exit 0
   fi
   sleep 20

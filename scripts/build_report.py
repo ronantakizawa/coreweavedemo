@@ -666,7 +666,7 @@ def v3_text(ev: dict) -> dict[str, str]:
     """The v3 section: what changed, accuracy (strict and lenient) and business tables, paired and cascade results."""
     e3 = ev.get("v3")
     if not e3:
-        return {"intro": "Running: scripts/pipeline_v3.sh, then scripts/analyze_v3.sh.", "table": "", "results": ""}
+        return {"intro": "Running: selfhosted/pipeline_v3.sh, then selfhosted/analyze_v3.sh.", "table": "", "results": ""}
     g, mix = e3["groups"], e3["mix"] or {}
     lg = e3.get("lenient_groups") or {}
     lp = e3.get("lenient_paired") or []
@@ -772,7 +772,7 @@ def gate_text(ev: dict) -> dict[str, str]:
     """Section 7: one model agreeing with itself vs two models agreeing (gate_report.py)."""
     gr = ev.get("gate")
     if not gr:
-        return {"intro": "Not run yet: scripts/gate_report.py (in scripts/analyze_v3.sh).", "table": "", "results": "",
+        return {"intro": "Not run yet: scripts/gate_report.py (in selfhosted/analyze_v3.sh).", "table": "", "results": "",
                 "bottom": ""}
     summ, sets = gr["summary"], list(V3_SPLITS)
     sets = [x for x in sets if any(x in summ[p] for p in summ)]

@@ -20,8 +20,8 @@
 #   rsync -az --exclude .venv --exclude 'results*' --exclude runs --exclude wandb --exclude __pycache__ \
 #     --exclude .env --exclude presets.local.json --exclude artifacts ./ demo@<ip>:~/ja/repo/
 #   (the inputs are fetched here when missing: scripts/fetch_inputs.py v3-sources -> ~/v3src and results/translate/)
-#   ssh demo@<ip> 'nohup bash ~/ja/repo/scripts/pipeline_v3.sh > ~/v3.log 2>&1 < /dev/null &'
-#   scripts/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'V3_DONE' 5 '~/v3.log' '~/v3-student.log' '~/v3-large.log'
+#   ssh demo@<ip> 'nohup bash ~/ja/repo/selfhosted/pipeline_v3.sh > ~/v3.log 2>&1 < /dev/null &'
+#   selfhosted/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'V3_DONE' 5 '~/v3.log' '~/v3-student.log' '~/v3-large.log'
 # Ends with V3_DONE in every case (trap), so the watcher can stop the VM.
 # FROM=3 bash pipeline_v3.sh resumes at training (steps 1-2 done: databases on disk, sft-mix-v3 logged).
 set -uo pipefail

@@ -130,17 +130,18 @@ test databases. Copy those, or download them as in tier 2, and set `V3DB`.
 
 | Pipeline | What it does | GPU time on an H200 | Cost at $5.40/h | Downloads |
 |---|---|---|---|---|
-| `train_sft_local.py` (v1 grid, 9 runs) | LoRA rank 8 vs 32 x 3 seeds, checkpointing on/off | ~2 min a run | < $2 | Qwen3-4B (8 GB) |
-| `pipeline_selfhosted.sh` | evaluations, distillation data, traffic, cascade, serving benchmark | ~2 h | ~$11 | + gpt-oss-120b (65 GB) |
-| `pipeline_s2.sh` | v2: the training-data fix, then evaluations | ~20 min | ~$2 | – |
-| `pipeline_translate.sh` | translation-model bake-off, then all of BIRD into Japanese | ~30 min | ~$3 | translation models (46 GB) |
-| `pipeline_v3.sh` | v3: databases, real-data mix, training, 13 evaluations | ~2 h (34 min of training) | ~$11 | Spider 0.2 GB, BIRD 33 GB |
-| `pipeline_v31.sh` | v3.1: targeted fix, training, evaluations | ~1 h | ~$6 | – |
+| `scripts/train_sft_local.py` (v1 grid, 9 runs) | LoRA rank 8 vs 32 x 3 seeds, checkpointing on/off | ~2 min a run | < $2 | Qwen3-4B (8 GB) |
+| `selfhosted/pipeline_selfhosted.sh` | evaluations, distillation data, traffic, cascade, serving benchmark | ~2 h | ~$11 | + gpt-oss-120b (65 GB) |
+| `selfhosted/pipeline_s2.sh` | v2: the training-data fix, then evaluations | ~20 min | ~$2 | – |
+| `selfhosted/pipeline_translate.sh` | translation-model bake-off, then all of BIRD into Japanese | ~30 min | ~$3 | translation models (46 GB) |
+| `selfhosted/pipeline_v3.sh` | v3: databases, real-data mix, training, 13 evaluations | ~2 h (34 min of training) | ~$11 | Spider 0.2 GB, BIRD 33 GB |
+| `selfhosted/pipeline_v31.sh` | v3.1: targeted fix, training, evaluations | ~1 h | ~$6 | – |
 
-Each pipeline is a shell script for a fresh Linux GPU machine. It finds the repo from its own location, fetches its
-inputs when they're missing (`scripts/fetch_inputs.py`; adapters from W&B), and logs every run and result to W&B. On a
-cloud VM, start it under `scripts/watch_vm.sh`, which stops the VM through the provider's API when the job ends,
-because an idle GPU keeps billing. GPU setup and commands are in "Run on your own GPU" below.
+The GPU-VM code is kept together in `selfhosted/` ([its README](selfhosted/README.md) lists every file and how an
+unattended job runs). Each pipeline is a shell script for a fresh Linux GPU machine. It finds the repo from its own
+location, fetches its inputs when they're missing (`scripts/fetch_inputs.py`; adapters from W&B), and logs every run
+and result to W&B. On a cloud VM, start it under `selfhosted/watch_vm.sh`, which stops the VM through the provider's
+API when the job ends, because an idle GPU keeps billing. GPU setup and commands are in "Run on your own GPU" below.
 
 **Tier 3: W&B Inference credits (the serverless path; not run).** See "Run on W&B Inference" below.
 
@@ -148,12 +149,12 @@ because an idle GPU keeps billing. GPU setup and commands are in "Run on your ow
 
 - **Software:** Python 3.12 and [uv](https://docs.astral.sh/uv/). Pinned versions:
   - `requirements.lock`: analysis, evaluation and the console;
-  - `requirements-local-gpu.txt`: training (PyTorch 2.11 for CUDA 12.8, Transformers, PEFT);
-  - `requirements-serve.txt`: vLLM 0.34 (NVIDIA driver >= 580).
+  - `selfhosted/requirements-local-gpu.txt`: training (PyTorch 2.11 for CUDA 12.8, Transformers, PEFT);
+  - `selfhosted/requirements-serve.txt`: vLLM 0.34 (NVIDIA driver >= 580).
 - **Accounts:**
   - W&B on CoreWeave Forge, for logging and for tiers 1 to 3. `.env.example` lists the variables.
   - Hugging Face downloads are public; no token is needed.
-  - A GPU machine for tier 2. We used Nebius; `watch_vm.sh` needs the Nebius CLI, but the pipelines run on any Linux
+  - A GPU machine for tier 2. We used Nebius; `selfhosted/watch_vm.sh` needs the Nebius CLI, but the pipelines run on any Linux
     GPU machine.
 - **Hardware (tier 2):**
   - **Training:** v3's settings (batch 4, 3,072 tokens, no gradient checkpointing) peak at 110 GB, so they need an
@@ -256,26 +257,26 @@ Everything still logs to W&B and Weave; only the model serving and training run 
 # Fine-tuning env (one GPU): the versions the logged runs used
 uv venv -p 3.12 .venv && source .venv/bin/activate
 uv pip install "torch==2.11.0" --index-url https://download.pytorch.org/whl/cu128
-uv pip install -r requirements-local-gpu.txt
+uv pip install -r selfhosted/requirements-local-gpu.txt
 python scripts/train_sft_local.py --show-example                                    # check the rendered format
 python scripts/train_sft_local.py --lora-r 8 --no-grad-ckpt --max-steps 3 --eval-steps 3   # smoke test (most memory)
 for s in 0 1 2; do python scripts/train_sft_local.py --lora-r 8 --seed $s; python scripts/train_sft_local.py --lora-r 32 --seed $s; done
 python scripts/train_sft_local.py --lora-r 8 --no-grad-ckpt --seed 0               # MFU with checkpointing off
 
 # Serving env (its own venv: vLLM pins its own torch; needs NVIDIA driver >= 580)
-uv venv -p 3.12 ~/vllm/.venv && VIRTUAL_ENV=~/vllm/.venv uv pip install -r requirements-serve.txt --torch-backend=auto
+uv venv -p 3.12 ~/vllm/.venv && VIRTUAL_ENV=~/vllm/.venv uv pip install -r selfhosted/requirements-serve.txt --torch-backend=auto
 wandb artifact get <entity>/ja-text2sql/adapter-<best run name>:best --root adapters/best   # the student adapter
-ADAPTER_DIR=adapters/best VLLM=~/vllm/.venv/bin/vllm scripts/serve_vllm.sh         # gpt-oss-120b :8001, Qwen3-4B + LoRA :8002
-PY=.venv/bin/python scripts/pipeline_selfhosted.sh   # smoke-gated: evaluations, distillation data, traffic, reports, Report
+ADAPTER_DIR=adapters/best VLLM=~/vllm/.venv/bin/vllm selfhosted/serve_vllm.sh         # gpt-oss-120b :8001, Qwen3-4B + LoRA :8002
+PY=.venv/bin/python selfhosted/pipeline_selfhosted.sh   # smoke-gated: evaluations, distillation data, traffic, reports, Report
 
 # Later rounds (each logs its runs, datasets and adapters to W&B; each fetches what it needs when missing)
-bash scripts/pipeline_s2.sh       # v2: the training-data fix (make_sft_v2.py), then evaluations
-bash scripts/pipeline_v3.sh       # v3: Spider + BIRD + calendar mix, training, 13 evaluations (~2 h, 33 GB of BIRD databases)
-bash scripts/pipeline_v31.sh      # v3.1: the measure-vs-phrasing fix (make_measure_examples.py), training, evaluations
+bash selfhosted/pipeline_s2.sh       # v2: the training-data fix (make_sft_v2.py), then evaluations
+bash selfhosted/pipeline_v3.sh       # v3: Spider + BIRD + calendar mix, training, 13 evaluations (~2 h, 33 GB of BIRD databases)
+bash selfhosted/pipeline_v31.sh      # v3.1: the measure-vs-phrasing fix (make_measure_examples.py), training, evaluations
 
 # Analysis on any machine with the results (no GPU); lenient scoring and gates need the test databases in $V3DB
-V3DB=~/v3db scripts/analyze_v3.sh
-V3DB=~/v3db scripts/analyze_v31.sh
+V3DB=~/v3db selfhosted/analyze_v3.sh
+V3DB=~/v3db selfhosted/analyze_v31.sh
 python scripts/build_report.py
 ```
 
@@ -320,9 +321,10 @@ serverless-vs-dedicated-GPU cost update from the logged evaluations (`python tes
 | `Makefile` | `make setup / data / test / results / report / v3-sources`: one command per reproduction step |
 | `scripts/fetch_inputs.py` | Logged results and the exact v3 inputs from W&B Artifacts, and the official Spider databases |
 | `scripts/build_mix.py`, `make_measure_examples.py`, `extend_mix.py` | v3 real-data mix and test sets; v3.1 targeted examples and probe |
-| `scripts/rescore_lenient.py`, `gate_report.py`, `analyze_v3.sh`, `analyze_v31.sh` | Lenient scoring, the safety-gate replay, the v3 and v3.1 analyses |
+| `scripts/rescore_lenient.py`, `gate_report.py` | Lenient scoring, the safety-gate replay (the v3 and v3.1 analyses that run them: `selfhosted/analyze_v3.sh`, `analyze_v31.sh`) |
 | `docs/DATA_SOURCES.md` | Every data source, its license and size |
-| `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_deck_report.py`), full analysis (`build_report.py`), local TRL training, paired comparison, serving benchmark (`bench_serving.py`), SQL failure analysis (`tool_errors.py`), alerts (`setup_alerts.py`), saved views (`setup_workspaces.py`), MCP loop (`mcp_loop.py`), student data fix (`make_sft_v2.py`, `pipeline_s2.sh`), unattended-GPU watcher (`watch_vm.sh`), Nebius GPU telemetry (DCGM) and VM logs to W&B (`export_gpu_telemetry.py`) |
+| `scripts/` | Data, logging, evaluation, distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_deck_report.py`), full analysis (`build_report.py`), local TRL training, paired comparison, serving benchmark (`bench_serving.py`), SQL failure analysis (`tool_errors.py`), alerts (`setup_alerts.py`), saved views (`setup_workspaces.py`), MCP loop (`mcp_loop.py`), student data fix (`make_sft_v2.py`) |
+| `selfhosted/` | Everything for our own GPU VM, listed in [selfhosted/README.md](selfhosted/README.md): vLLM serving (`serve_vllm.sh`, `serve_qwen38.sh`), the report's evaluations (`eval_qwen38_vm.sh`), the VM pipelines (`pipeline_*.sh`) and their analyses, the live-demo launcher (`demo.sh`, `demo_up.sh`), the unattended-GPU watcher (`watch_vm.sh`), GPU telemetry and VM logs to W&B (`export_gpu_telemetry.py`, `make_gpu_figures.py`), the GPU requirements files |
 
 ## Safety notes
 

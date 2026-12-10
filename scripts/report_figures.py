@@ -212,7 +212,7 @@ def fig_inference() -> Fig:
          "③ vote: share of samples with the same rows\n④ 年度 guardrail (a Weave scorer)\n⑤ decide(): answer or escalate",
          hilite=True)
     card(f, a, 288, cw, 66, "SQLite tools, read-only", "list_tables · get_schema · run_sql\n10 s limit, 200 rows, writes denied")
-    card(f, a, 366, cw, 66, "SSH tunnel (scripts/demo.sh)", "localhost:8001 and :8002 → the VM;\nno public ports")
+    card(f, a, 366, cw, 66, "SSH tunnel (selfhosted/demo.sh)", "localhost:8001 and :8002 → the VM;\nno public ports")
     card(f, b, 58, cw, 96, "vLLM :8002 · Qwen3.8-27B + LoRA",
          "fine-tuned: the LoRA loaded under its W&B\nartifact name · thinking off · 32k context\n"
          "27B params, 50 GiB · qwen3_coder parser", hilite=True)

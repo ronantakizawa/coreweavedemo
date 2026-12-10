@@ -5,7 +5,7 @@
 #                           whose best setting is without it); cascade v3 -> gpt-oss for each run
 #   manufacturing_ja, spider_dev_ja, bird_dev_ja: v3 against the base student and gpt-oss-120b (and v2 on
 #                           manufacturing); cascade v3 -> gpt-oss
-# Usage: scripts/analyze_v3.sh
+# Usage: selfhosted/analyze_v3.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
 PY=.venv/bin/python
@@ -55,7 +55,7 @@ done
 
 # lenient scoring: an answer whose result contains the gold result also counts (extra columns allowed), because
 # strict execution accuracy rewards the benchmark's answer format, which the fine-tune learned. Needs the test
-# databases copied from the VM: V3DB=<copy of ~/v3db> scripts/analyze_v3.sh
+# databases copied from the VM: V3DB=<copy of ~/v3db> selfhosted/analyze_v3.sh
 if [ -n "${V3DB:-}" ]; then
   L=$R/lenient
   step $PY scripts/rescore_lenient.py $R/vllm-*-n3-manufacturing_ja_t0.jsonl $R/vllm-*-n3-spider_dev_ja_t0.jsonl \

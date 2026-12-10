@@ -346,13 +346,13 @@ def blocks(fig_run: str, preset: str) -> list:
         # 8
         h2("Inference architecture: the agent, its harness and vLLM"),
         chart("fig_inference"),
-        note("scripts/serve_qwen38.sh (vLLM flags; 50 GiB is what vLLM loaded), scripts/demo.sh (tunnel), "
+        note("selfhosted/serve_qwen38.sh (vLLM flags; 50 GiB is what vLLM loaded), selfhosted/demo.sh (tunnel), "
              "src/ja_sql/agent.py, src/ja_sql/sqlcheck.py, src/ja_sql/calendar_guard.py. gpt-oss-120b sizes from "
              "OpenAI's model card."),
         # 9
         h2("Training architecture: a LoRA fine-tune on CoreWeave Serverless SFT"),
         chart("fig_training"),
-        note("scripts/train_sft_serverless.py (ART 0.5.24, ServerlessBackend), scripts/serve_qwen38.sh, "
+        note("scripts/train_sft_serverless.py (ART 0.5.24, ServerlessBackend), selfhosted/serve_qwen38.sh, "
              "scripts/run_eval.py. The LoRA's settings are in its Artifact (adapter_config.json)."),
         # added: the glossary
         h2("The glossary: what 年度 means, in six lines"),

@@ -19,7 +19,7 @@ Tests (data/<name>.jsonl, run_eval.py --split <name>), databases unseen in train
   manufacturing_ja  BIRD's works_cycles (a bicycle maker) and beer_factory (unflagged): human-written business
                     questions, translated; category = database
 
-Usage (paths to the downloaded sources; see scripts/pipeline_v3.sh):
+Usage (paths to the downloaded sources; see selfhosted/pipeline_v3.sh):
   python scripts/build_mix.py --spider-db DIR --multispider DIR --bird-train-db DIR --bird-dev-db DIR \
       --bird-ja DIR --bird-dev-json FILE [--calendar-repeat 5] [--limit N] [--log]
 """

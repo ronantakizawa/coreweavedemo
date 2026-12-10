@@ -14,7 +14,7 @@ active. This script copies the Nebius record into the W&B project, next to the r
      activity, power, peak memory), in its summary under `nebius/`, so MFU can be set against the hardware counters
      in W&B. (Evaluation and benchmark runs are created after their GPU work; the timeline covers them.)
 
-Usage: python scripts/export_gpu_telemetry.py [--until 2026-12-09T01:00] [--dry-run]
+Usage: python selfhosted/export_gpu_telemetry.py [--until 2026-12-09T01:00] [--dry-run]
 Needs the Nebius CLI logged in (any nebius command opens the login). The token is never printed or stored.
 """
 import argparse
@@ -22,6 +22,7 @@ import csv
 import json
 import os
 import subprocess
+import sys
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -29,7 +30,8 @@ from pathlib import Path
 import requests
 import wandb
 
-from _common import ENTITY, PROJECT, RESULTS, git_rev
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))  # the shared helpers stay in scripts/
+from _common import ENTITY, PROJECT, RESULTS, git_rev  # noqa: E402
 
 NEBIUS = os.environ.get("NEBIUS", str(Path.home() / ".nebius/bin/nebius"))
 NEBIUS_PROJECT = os.environ.get("NEBIUS_PROJECT_ID", "project-e00dg7z4pr00t0z24mx2ms")  # coreweavedemo-6bw, eu-north1

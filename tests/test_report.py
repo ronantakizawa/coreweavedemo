@@ -219,7 +219,7 @@ def test_deck_report_follows_the_deck():
                and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in charts)
     assert all(3 <= g.panels[0].layout.h <= 14 for g in charts)  # each figure fits on one screen
     text = "\n".join(str(b.text) for b in blocks if hasattr(b, "text"))
-    assert "|---" not in text and "Nebius" not in text
+    assert "|---" not in text and "nebius" not in text.lower()
     md = "\n".join(b.text for b in blocks if isinstance(b, wr.MarkdownBlock))
     assert "\\$0.00075" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
 
@@ -233,7 +233,7 @@ def test_figures():
         fig = build()
         assert (fig.w, fig.h) == F.SIZES[key], key
         assert all(0 <= r["x"] <= fig.w and 0 <= r["y"] <= fig.h for r in fig.rows), key
-        assert not any("Nebius" in r["text"] for r in fig.rows), key
+        assert not any("nebius" in r["text"].lower() for r in fig.rows), key
         assert all(len(row) == len(F.COLUMNS) for row in fig.table())
         assert {r["fill"] for r in fig.rows} | {r["stroke"] for r in fig.rows} <= set(F.PALETTE), key
         assert {r["shape"] for r in fig.rows} - {""} <= set(F.SHAPES), key
@@ -257,7 +257,7 @@ def test_deck_numbers():
     import report_figures as F
     figs = F.draw_all(F.numbers())
     assert sorted(figs) == sorted(F.SIZES)
-    assert not any("Nebius" in r["text"] for f in figs.values() for r in f.rows)
+    assert not any("nebius" in r["text"].lower() for f in figs.values() for r in f.rows)
     assert {r["fill"] for f in figs.values() for r in f.rows} | {r["stroke"] for f in figs.values() for r in f.rows} \
         <= set(F.PALETTE)
     assert no_version_story("\n".join(r["text"] for f in figs.values() for r in f.rows))

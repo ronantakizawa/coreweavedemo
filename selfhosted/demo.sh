@@ -1,9 +1,9 @@
 #!/bin/bash
 # The live demo on the self-hosted GPU (no W&B Inference credits needed), from the Mac, in one command each way:
-#   scripts/demo.sh up     start the VM, copy the repo, start the models on it (scripts/demo_up.sh), start the watcher
+#   selfhosted/demo.sh up     start the VM, copy the repo, start the models on it (selfhosted/demo_up.sh), start the watcher
 #                          (it stops the VM when the demo ends or after CAP_H hours, default 4), open the SSH tunnel
 #                          the console uses, wait until the backend has answered a test question
-#   scripts/demo.sh down   stop the models; the watcher then stops the VM through the Nebius API
+#   selfhosted/demo.sh down   stop the models; the watcher then stops the VM through the Nebius API
 # Needs the Nebius CLI logged in (the watcher refuses to start if the login ends before its cap) and ssh as demo@<ip>.
 # About $5.40 an hour while the VM runs; gpt-oss-120b takes 5-10 minutes to load.
 set -uo pipefail
@@ -34,10 +34,10 @@ case "${1:-}" in
     rsync -az -e "ssh ${SSH_OPTS[*]}" --exclude .venv --exclude 'results*' --exclude runs --exclude wandb \
       --exclude __pycache__ --exclude .env --exclude presets.local.json --exclude artifacts --exclude 'sft_mix_*.jsonl' \
       ./ "$H:~/ja/repo/" || { echo "copying the repo failed"; exit 1; }
-    ssh "${SSH_OPTS[@]}" "$H" 'nohup bash ~/ja/repo/scripts/demo_up.sh > /dev/null 2>&1 < /dev/null &'
+    ssh "${SSH_OPTS[@]}" "$H" 'nohup bash ~/ja/repo/selfhosted/demo_up.sh > /dev/null 2>&1 < /dev/null &'
     sleep 5
     mkdir -p results/logs
-    nohup scripts/watch_vm.sh "$H" "$ID" 'DEMO_DONE' "$CAP_H" '~/demo.log' > results/logs/watch-demo.log 2>&1 &
+    nohup selfhosted/watch_vm.sh "$H" "$ID" 'DEMO_DONE' "$CAP_H" '~/demo.log' > results/logs/watch-demo.log 2>&1 &
     sleep 3
     head -n 3 results/logs/watch-demo.log
     nohup ssh "${SSH_OPTS[@]}" -N -L 8001:localhost:8001 -L 8002:localhost:8002 "$H" > /dev/null 2>&1 &
@@ -52,16 +52,16 @@ case "${1:-}" in
     echo
     echo "Console: CONSOLE_MODEL=vllm-gpt-oss-120b CONSOLE_STUDENT=vllm-qwen3-4b-sft-v3-1 \\"
     echo "         CONSOLE_LARGE=vllm-gpt-oss-120b streamlit run app/console.py"
-    echo "Finish:  scripts/demo.sh down"
+    echo "Finish:  selfhosted/demo.sh down"
     ;;
   down)
     read -r state addr < <(vm)
-    [ "$state" = RUNNING ] && ssh "${SSH_OPTS[@]}" "demo@$addr" 'bash ~/ja/repo/scripts/demo_up.sh stop'
+    [ "$state" = RUNNING ] && ssh "${SSH_OPTS[@]}" "demo@$addr" 'bash ~/ja/repo/selfhosted/demo_up.sh stop'
     pkill -f "ssh .*-L 8001:localhost:8001" || true
     echo "models stopped; the watcher stops the VM within a few minutes (results/logs/watch-demo.log)"
     ;;
   *)
-    echo "usage: scripts/demo.sh up|down"
+    echo "usage: selfhosted/demo.sh up|down"
     exit 2
     ;;
 esac

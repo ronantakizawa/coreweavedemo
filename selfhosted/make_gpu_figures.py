@@ -1,6 +1,6 @@
 """Deck figures on GPU utilization and MFU, from the Nebius GPU telemetry and the W&B training runs.
 
-Reads results/gpu_telemetry/nebius_dcgm.csv (written by scripts/export_gpu_telemetry.py), the training runs' MFU,
+Reads results/gpu_telemetry/nebius_dcgm.csv (written by selfhosted/export_gpu_telemetry.py), the training runs' MFU,
 throughput and peak memory from W&B, and the pipeline's step times from results/logs. Writes 3200x1800 PNGs (light
 background) to docs/figures/, each with a CSV of the numbers it shows:
 
@@ -9,11 +9,12 @@ background) to docs/figures/, each with a CSV of the numbers it shows:
   3. gpu_serving_night:       the serving VM's night: setup, the pipeline, then three idle hours
 
 Style: the dataviz reference palette (light), single-measure panels instead of dual axes, thin marks.
-Needs matplotlib. Usage: python scripts/make_gpu_figures.py
+Needs matplotlib. Usage: python selfhosted/make_gpu_figures.py
 """
 import csv
 import re
 import statistics as st
+import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +28,7 @@ from matplotlib import font_manager  # noqa: E402
 from matplotlib.patches import PathPatch  # noqa: E402
 from matplotlib.path import Path as MPath  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))  # the shared helpers stay in scripts/
 from _common import ENTITY, PROJECT, RESULTS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]

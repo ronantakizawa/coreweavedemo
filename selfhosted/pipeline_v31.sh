@@ -8,8 +8,8 @@
 # Needs on the VM (ja-sql-gpu-cu13): pipeline_v3's test databases (~/v3db) and test sets (data/*_ja.jsonl), the v3
 # adapter, ~/ja/.venv, ~/vllm/.venv, ~/train/.venv; from the Mac the repo, including data/factory_probe.jsonl:
 #   rsync (as in pipeline_v3.sh), then
-#   ssh demo@<ip> 'nohup bash ~/ja/repo/scripts/pipeline_v31.sh > ~/v31.log 2>&1 < /dev/null &'
-#   scripts/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'V31_DONE' 2 '~/v31.log'
+#   ssh demo@<ip> 'nohup bash ~/ja/repo/selfhosted/pipeline_v31.sh > ~/v31.log 2>&1 < /dev/null &'
+#   selfhosted/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'V31_DONE' 2 '~/v31.log'
 # Ends with V31_DONE in every case (trap), so the watcher can stop the VM.
 set -uo pipefail
 trap 'echo V31_DONE' EXIT

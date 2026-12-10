@@ -1,10 +1,10 @@
 #!/bin/bash
 # The live-demo backend on the GPU VM: gpt-oss-120b on :8001, Qwen3-4B with the v2, v3 and v3.1 adapters on :8002 (the
-# console's vllm-* presets, reached from the Mac through the SSH tunnel scripts/demo.sh opens). Progress goes to
+# console's vllm-* presets, reached from the Mac through the SSH tunnel selfhosted/demo.sh opens). Progress goes to
 # ~/demo.log, which the Mac watcher polls: "DEMO READY" once both servers have answered a test question through the
 # agreement gate, "DEMO FAILED: ..." if not.
-#   bash scripts/demo_up.sh        start (scripts/demo.sh up runs it on the VM)
-#   bash scripts/demo_up.sh stop   stop the servers and write DEMO_DONE, so the watcher stops the VM
+#   bash selfhosted/demo_up.sh        start (selfhosted/demo.sh up runs it on the VM)
+#   bash selfhosted/demo_up.sh stop   stop the servers and write DEMO_DONE, so the watcher stops the VM
 set -uo pipefail
 cd "$(dirname "$0")/.."
 LOG=~/demo.log

@@ -15,15 +15,15 @@
 # keeps the VM's .env and results), start the run, and watch it from the Mac:
 #   rsync -az --exclude .venv --exclude 'results*' --exclude runs --exclude wandb --exclude __pycache__ \
 #     --exclude .env --exclude presets.local.json --exclude artifacts ./ demo@<ip>:~/ja/repo/
-#   ssh demo@<ip> 'nohup bash ~/ja/repo/scripts/pipeline_s2.sh > ~/s2.log 2>&1 < /dev/null &'
-#   scripts/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'S2_DONE' 2 '~/s2.log'
-# Log: ~/s2.log. Ends with S2_DONE in every case (trap), so the Mac watcher (scripts/watch_vm.sh) can stop the VM.
+#   ssh demo@<ip> 'nohup bash ~/ja/repo/selfhosted/pipeline_s2.sh > ~/s2.log 2>&1 < /dev/null &'
+#   selfhosted/watch_vm.sh demo@<ip> computeinstance-e00nde8vnrs7sawsy8 'S2_DONE' 2 '~/s2.log'
+# Log: ~/s2.log. Ends with S2_DONE in every case (trap), so the Mac watcher (selfhosted/watch_vm.sh) can stop the VM.
 set -uo pipefail
 trap 'echo S2_DONE' EXIT
 cd ~/ja/repo
 PY=~/ja/.venv/bin/python
 # training runs in its own env with v1's exact versions (README, own-GPU setup: torch 2.11.0+cu128, then
-# requirements.lock + requirements-local-gpu.txt); the serving VM's ~/ja/.venv has no torch
+# requirements.lock + selfhosted/requirements-local-gpu.txt); the serving VM's ~/ja/.venv has no torch
 TRAIN_PY=${TRAIN_PY:-$HOME/train/.venv/bin/python}
 # (the exit status is saved first: a $(date) in the same echo would reset $? to 0)
 step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; echo "===== $(date +%T) exit=$rc $*"; return $rc; }

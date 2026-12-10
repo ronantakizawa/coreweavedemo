@@ -18,7 +18,7 @@ evaluation, tied with Gemini 3.1 Pro), after a bake-off on Spider's dev question
   sources    log the raw sources (MultiSpider, BIRD) as the W&B Artifact text2sql-sources (lineage root)
   upload     log the bake-off outputs and the translated BIRD questions (Artifacts translation-bakeoff, bird-ja)
 
-Usage (the GPU part runs through scripts/pipeline_translate.sh):
+Usage (the GPU part runs through selfhosted/pipeline_translate.sh):
   python scripts/translate_questions.py prepare --multispider DIR --bird-dev FILE --bird-train FILE
   python scripts/translate_questions.py sources --multispider DIR --bird-dev FILE --bird-train FILE
   python scripts/translate_questions.py translate --model lumen --base-url http://localhost:8003/v1 \

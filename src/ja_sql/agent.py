@@ -142,7 +142,7 @@ def provider_for(base_url: str) -> str:
         return "openai"
     if ":11434" in base_url:
         return "ollama"
-    return "vllm"  # a self-hosted OpenAI-compatible server (scripts/serve_vllm.sh)
+    return "vllm"  # a self-hosted OpenAI-compatible server (selfhosted/serve_vllm.sh)
 
 
 def span_messages(messages: list[dict]) -> list[Message]:

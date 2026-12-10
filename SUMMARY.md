@@ -250,7 +250,7 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 - **Two VMs:**
   - `ja-sql-gpu-dev` (training): stopped. To be deleted by you; its setup logs exist only on its disk.
   - `ja-sql-gpu-cu13` (serving, pipelines, translation): stopped.
-- **Safety net:** unattended jobs run under `scripts/watch_vm.sh`. It shows a heartbeat, makes errors visible,
+- **Safety net:** unattended jobs run under `selfhosted/watch_vm.sh`. It shows a heartbeat, makes errors visible,
   refuses to start if the Nebius login (12 hours) expires before its time limit, and stops the VM through the API.
   Afterwards it forwards the GPU telemetry and VM logs to W&B.
 - **Incidents and fixes:**
@@ -282,7 +282,7 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
   - **Lineage:** evaluations declare the test set they read (`factory-eval`, `factory-probe` or `text2sql-tests-ja`).
     `fix_eval_lineage.py` added the right input to the 19 earlier runs. Their stale `factory-eval` edge can't be
     removed through the API; each of those runs carries a `lineage_note`.
-  - **Live demo:** `scripts/demo.sh up|down` replaces the runbook's broken commands.
+  - **Live demo:** `selfhosted/demo.sh up|down` replaces the runbook's broken commands.
 - **Out of credit:** W&B Inference (Forge), OpenAI and Nebius Token Factory. Only Nebius GPU compute works.
 
 ## 7. Data: from synthetic to real (done)
@@ -373,5 +373,5 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 | Offline copy of the report | `results/report.md` |
 | Plan and pitfalls | `PLAN.md`, `PITFALLS.md` |
 | Main scripts | `scripts/run_eval.py`, `build_deck_report.py`, `report_figures.py`, `build_report.py`, `business_report.py`, `cascade_report.py`, `gate_report.py`, `train_sft_local.py`, `make_sft_v2.py`, `build_mix.py`, `rescore_lenient.py`, `bench_serving.py`, `export_gpu_telemetry.py`, `make_gpu_figures.py`, `translate_questions.py`, `watch_vm.sh` |
-| v3 pipeline and analysis | `scripts/pipeline_v3.sh` (VM), `scripts/pipeline_v3_rerun.sh`, `scripts/analyze_v3.sh` (Mac; `V3DB=<test databases>` for lenient scoring and the gate) |
+| v3 pipeline and analysis | `selfhosted/pipeline_v3.sh` (VM), `selfhosted/pipeline_v3_rerun.sh`, `selfhosted/analyze_v3.sh` (Mac; `V3DB=<test databases>` for lenient scoring and the gate) |
 | Task list and lessons (local, not in git) | `tasks/todo.md`, `tasks/lessons.md` |

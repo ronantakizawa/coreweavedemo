@@ -59,7 +59,7 @@ def presets() -> dict[str, dict]:
         # pipeline checks without credits and as an "own hardware" reference point.
         "local-qwen2.5-7b": {"model_name": "qwen2.5:7b", "base_url": OLLAMA, "api_key_env": "OLLAMA_API_KEY"},
         "local-qwen2.5-3b": {"model_name": "qwen2.5:3b", "base_url": OLLAMA, "api_key_env": "OLLAMA_API_KEY"},
-        # Self-hosted on your own GPU with vLLM (scripts/serve_vllm.sh): the same open large model as the W&B
+        # Self-hosted on your own GPU with vLLM (selfhosted/serve_vllm.sh): the same open large model as the W&B
         # catalogue, and the 4B student before and after LoRA SFT (train_sft_local.py), served as an adapter.
         "vllm-gpt-oss-120b": {"model_name": "openai/gpt-oss-120b", "base_url": VLLM_LARGE, "api_key_env": "VLLM_API_KEY"},
         "vllm-qwen3-4b": {"model_name": "Qwen/Qwen3-4B-Instruct-2507", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
@@ -73,7 +73,7 @@ def presets() -> dict[str, dict]:
         "vllm-qwen3-4b-sft-v3": {"model_name": "qwen3-4b-sft-v3", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
         # v3.1: the same, plus 42 logistics examples (x5) where the named measure, not the phrasing, decides the table
         "vllm-qwen3-4b-sft-v3-1": {"model_name": "qwen3-4b-sft-v3-1", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
-        # Qwen3.8-27B and its Serverless-SFT LoRA on our vLLM (scripts/serve_qwen38.sh): the LoRA is served under its
+        # Qwen3.8-27B and its Serverless-SFT LoRA on our vLLM (selfhosted/serve_qwen38.sh): the LoRA is served under its
         # W&B artifact URI, the name Serverless Inference uses, so results and prices match across the two routes
         "vllm-qwen3.8-27b": {"model_name": "Qwen/Qwen3.8-27B", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
         # the same base model with thinking on (the server's default is off): does reasoning beat the fine-tuning?
