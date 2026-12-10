@@ -101,6 +101,13 @@ def check() -> None:
         unseen_p[split] = [mcnemar_exact([ok[o][i] for i in ids], [ok[S31][i] for i in ids])["p_value"]
                            for o in (BIG, BASE)]
         ahead[split] = [got[S31] - got[o] for o in (BIG, BASE)]
+    flagged = {m: {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{m}-bird_dev_ja_flagged_t0.jsonl")}
+               for m in (BASE, S31, BIG)}
+    ids = sorted(flagged[S31])
+    checks += [("flagged BIRD dev: questions; lenient base 27B, fine-tuned 27B, gpt-oss", [43, 39.5, 25.6, 34.9],
+                [len(ids)] + [100 * sum(flagged[m].values()) / len(flagged[m]) for m in (BASE, S31, BIG)], pct),
+               ("flagged BIRD dev, paired p: fine-tuned 27B vs gpt-oss", [0.45],
+                [mcnemar_exact([flagged[BIG][i] for i in ids], [flagged[S31][i] for i in ids])["p_value"]], 0.005)]
     strict = {m: acc(rows(f"{m}-manufacturing_ja_t0")) for m in (BIG, S31)}
     checks += [("unseen, points the fine-tuned 27B is ahead of gpt-oss: manufacturing, Spider dev, BIRD dev",
                 [3.4, 5.9, 2.8], [ahead[s][0] for s in UNSEEN], pct),
@@ -200,7 +207,8 @@ def ensure_preset(api) -> str:
         return api.create_custom_chart(entity=ENTITY, name=name, display_name=f"Report figure ({name[-8:]})",
                                        spec_type="vega2", access="public", spec=json.dumps(spec()))
     except Exception as e:  # noqa: BLE001 - the same spec was saved before: reuse it
-        if "exist" not in str(e).lower() and "already" not in str(e).lower():
+        # Forge reports a re-saved preset as a database "Duplicate entry"; other W&B servers say it already exists
+        if not any(s in str(e).lower() for s in ("exist", "already", "duplicate entry")):
             raise
         return f"{ENTITY}/{name}"
 
@@ -459,6 +467,7 @@ def blocks(fig_run: str, preset: str) -> list:
         chart("fig_unseen"),
         md("""- **The fine-tuned 27B vs gpt-oss-120b (paired, lenient):** manufacturing +3.4 points (p = 0.15): a tie · Spider dev +5.9 points (p = 0.0002): the 27B ahead · BIRD dev +2.8 points (p = 0.046): the 27B ahead, narrowly
 - **What fine-tuning added:** against the same 27B untrained, +11.1, +17.3 and +6.8 points (p < 0.0001 on each)
+- **BIRD dev's 43 flagged translations,** scored on their own (the questions the translation checks flag, left out of BIRD dev above): every model scores lower than on the clean questions. Fine-tuned 27B 25.6%, gpt-oss-120b 34.9%, untrained 27B 39.5%; fine-tuned vs gpt-oss p = 0.45, too few questions to tell them apart
 - **Why lenient scoring:** strict scoring counts extra columns as wrong. The fine-tuned 27B learned the benchmarks' answer format; gpt-oss and the untrained 27B didn't. Strict, on manufacturing, gpt-oss scores 32.0% and the fine-tuned 27B 52.9%; lenient (the gold rows appear in the answer), 50.4% and 53.8%. Lenient is the fair comparison, so the results above use it"""),
         callout("Fine-tuned on Spider and BIRD in Japanese, the 27B gains on every database it never saw, and beats "
                 "gpt-oss-120b, 4× its size, on two of three."),
