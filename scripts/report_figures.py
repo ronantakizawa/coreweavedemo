@@ -684,11 +684,24 @@ def training_run(api, entity: str, project: str) -> dict:
             "gpu_util": gpu_median("gpu"), "gpu_power_w": gpu_median("powerWatts")}
 
 
+ROW_COLUMNS = ["turn", "role", "content"]  # a training row as a table, one line per turn
+
+
+def conversation(row: dict) -> list[list]:
+    """A training row as the model saw it, in order: its tool definitions, then every message in full, a tool call
+    written as name(arguments)."""
+    out = [[0, "tools", json.dumps(row["tools"], ensure_ascii=False)]]
+    for m in row["messages"]:
+        calls = [f'{c["function"]["name"]}({c["function"]["arguments"]})' for c in m.get("tool_calls") or []]
+        out.append([len(out), m["role"], "\n".join(x for x in (m.get("content") or "", *calls) if x)])
+    return out
+
+
 def training_rows(path: Path | None = None) -> list[dict]:
     """Three rows of the training data as the model saw them, one each from Spider, BIRD and the calendar examples:
     the first of each source whose final query is short enough to read (at most 150 characters), and for the calendar
-    examples one about 年度, what they teach. Empty without the local copy of the Artifact (artifacts/sft-mix-v3.1:v0,
-    downloaded when publishing)."""
+    examples one about 年度, what they teach. Each has its source, database, question and turns (conversation()).
+    Empty without the local copy of the Artifact (artifacts/sft-mix-v3.1:v0, downloaded when publishing)."""
     path = path or ROOT / "artifacts" / f"{TRAINING_DATA}:v0" / "sft_mix_v31.jsonl"
     if not path.exists():
         return []
@@ -704,11 +717,8 @@ def training_rows(path: Path | None = None) -> list[dict]:
             question = next(m["content"] for m in msgs if m["role"] == "user")
             if not sql or len(sql[-1]) > 150 or (row["source"] == "calendar" and "年度" not in question):
                 continue
-            picked[row["source"]] = {
-                "source": row["source"], "db": row["db_id"], "question": question,
-                "calls": [c["name"] + (f"({json.loads(c['arguments'])['table']})" if c["name"] == "get_schema" else "")
-                          for c in calls],
-                "sql": sql[-1], "answer": msgs[-1]["content"]}
+            picked[row["source"]] = {"source": row["source"], "db": row["db_id"], "question": question,
+                                     "turns": conversation(row)}
             if len(picked) == 3:
                 break
     return [picked[k] for k in ("spider", "bird", "calendar")]
@@ -716,18 +726,20 @@ def training_rows(path: Path | None = None) -> list[dict]:
 
 # ---------- registry, spec, preview ----------
 
-# figure key -> (builder, takes the numbers?)
-FIGURES = {"fig_inference": (fig_inference, False), "fig_training": (fig_training, False),
+# figure key -> (builder, takes the numbers?). Out of the report for now, and kept: fig_inference (its section was
+# taken out) and fig_records (its section shows the training rows as W&B tables instead); to bring one back, add it
+# here and to SIZES, and put chart("<key>") where it goes in build_deck_report.blocks().
+FIGURES = {"fig_training": (fig_training, False),
            "fig_agreement": (fig_agreement, False), "fig_guardrail": (fig_guardrail, False),
-           "fig_records": (fig_records, False), "fig_bakeoff": (fig_bakeoff, True),
+           "fig_bakeoff": (fig_bakeoff, True),
            "fig_training_run": (lambda d: fig_training_run(d["training_run"]), True),
            "fig_benchmark": (fig_benchmark, True), "fig_factory_runs": (fig_factory_runs, True),
            "fig_unseen": (fig_unseen, True), "fig_safe_runs": (fig_safe_runs, True),
            "fig_glossary": (fig_glossary, True), "fig_guard_effect": (fig_guard_effect, True),
            "fig_cost": (fig_cost, True), "fig_cards": (fig_cards, True), "fig_loop": (fig_loop, False)}
 # the figures' sizes, so the report can size its panels without the data
-SIZES = {"fig_inference": (1000, 560), "fig_training": (1000, 590), "fig_agreement": (1000, 150),
-         "fig_guardrail": (1000, 372), "fig_records": (1000, 300), "fig_bakeoff": (1000, 170),
+SIZES = {"fig_training": (1000, 590), "fig_agreement": (1000, 150),
+         "fig_guardrail": (1000, 372), "fig_bakeoff": (1000, 170),
          "fig_training_run": (1000, 180), "fig_benchmark": (1000, 268), "fig_factory_runs": (1000, 300),
          "fig_unseen": (1000, 320), "fig_safe_runs": (1000, 290), "fig_glossary": (1000, 320),
          "fig_guard_effect": (1000, 300), "fig_cost": (1000, 210), "fig_cards": (1000, 200),

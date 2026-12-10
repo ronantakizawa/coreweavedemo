@@ -4,8 +4,9 @@ One section per slide, under the slide's title. Text is written out as short bul
 drawn by W&B itself: report_figures.py turns the logged results into shapes, this script logs them as tables to the
 W&B run report-figures, and each panel draws one table with a custom-chart preset (a Vega-Lite spec). The training
 section is the training run's own data: W&B draws its logged curves live from the run (CoreWeave Serverless SFT), three
-rows of its training data come straight from the dataset Artifact, and the lineage links open the live graph from the
-data to the run, the LoRA and its evaluations. The report shows one fine-tuned model and its one training run.
+rows of its training data, as the model saw them, are W&B tables logged to the same run as the figures (straight from
+the dataset Artifact), and the lineage links open the live graph from the data to the run, the LoRA and its
+evaluations. The report shows one fine-tuned model and its one training run.
 
 The text's numbers are written in, so check() first recomputes them from the logged results (results/,
 results/lenient/, results/training_run.json, results/gpu_telemetry/) and refuses to publish if any differ; the charts
@@ -52,6 +53,7 @@ GLOSS = {"トランザクションのすべての日付と共有数を表示し�
              "list the IDs of the actors in the film titled BOUND CHEAPER",
          "2025年度の日用品の返品数は合計でいくつ？":
              "how many household goods were returned in fiscal 2025, April 2025 to March 2026?"}
+ROW_TABLE = "training_row_{}"  # summary key of each training row's table in the figures run, by source
 S31, BIG, BASE = F.FT_RUNS, F.BIG_RUNS, F.BASE_RUNS
 # Lenient accuracy on the databases never seen in training (base 27B, fine-tuned 27B, gpt-oss), and the share right
 # when the 3 samples agree there (fine-tuned 27B, gpt-oss): the numbers the text states
@@ -213,15 +215,17 @@ def ensure_preset(api) -> str:
         return f"{ENTITY}/{name}"
 
 
-def log_figures(figs: dict, resume: str | None = None) -> str:
+def log_figures(figs: dict, rows: list[dict], resume: str | None = None) -> str:
     """Log each figure as a table in the run's summary, where the report's charts read it (summaryTable): logging
-    a table to the history doesn't put it in the summary. With resume, update that run instead of starting one."""
+    a table to the history doesn't put it in the summary. The training rows go in as tables of their own, one turn a
+    line, which the report shows as W&B table panels. With resume, update that run instead of starting one."""
     import wandb
-    from report_figures import COLUMNS
+    from report_figures import COLUMNS, ROW_COLUMNS
     run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="report-figures", name="report-figures",
                      id=resume, resume="must" if resume else None,
                      config={"figures": sorted(figs), "drawn_by": "scripts/report_figures.py", "preset": preset_name()})
     run.summary.update({k: wandb.Table(columns=COLUMNS, data=f.table()) for k, f in figs.items()})
+    run.summary.update({ROW_TABLE.format(r["source"]): wandb.Table(columns=ROW_COLUMNS, data=r["turns"]) for r in rows})
     run.finish()
     return run.id
 
@@ -239,8 +243,8 @@ def wait_for_tables(run_id: str, keys: list[str], timeout_s: int = 600) -> None:
         if not missing:
             return
         if time.monotonic() > deadline:
-            raise SystemExit(f"run {run_id}: these figure tables never reached the summary: {missing}")
-        print(f"waiting for {len(missing)} figure tables in the run summary ...")
+            raise SystemExit(f"run {run_id}: these tables never reached the summary: {missing}")
+        print(f"waiting for {len(missing)} tables in the run summary ...")
         time.sleep(15)
 
 
@@ -288,29 +292,36 @@ def blocks(fig_run: str, preset: str) -> list:
         return wr.PanelGrid(runsets=[wr.Runset(E, P, "Training run", filters=f"ID == '{F.TRAINING_RUN}'")],
                             panels=panels, hide_run_sets=True)
 
-    def training_rows_md() -> str:
-        """Three rows of the training data, straight from the dataset Artifact: question, tool calls, SQL, answer."""
+    def row_table(key: str, turns: int):
+        """A training row's table (one turn a line) as a W&B table panel over the figures run, tall enough for its
+        turns."""
+        h = min(14, max(8, math.ceil((34 * turns + 120) / ROW_PX)))
+        return wr.PanelGrid(runsets=[wr.Runset(E, P, "Report figures", query="",
+                                               filters=f"Metric('ID') == '{fig_run}'")],
+                            panels=[wr.WeavePanelSummaryTable(table_name=key, layout=wr.Layout(x=0, y=0, w=24, h=h))],
+                            hide_run_sets=True)
+
+    def training_row_tables() -> list:
+        """Three rows of the training data as the model saw them, straight from the dataset Artifact, each a W&B table
+        of its turns: the tool definitions, the system prompt, the question, every tool call and result, the answer."""
         rows = F.training_rows()
         if not rows:
-            return "*Three rows of the training data appear here when the dataset Artifact is downloaded (publishing does).*"
+            return [md("*Three rows of the training data appear here when the dataset Artifact is downloaded "
+                       "(publishing does).*")]
         source = {"spider": "Spider (MultiSpider's Japanese)", "bird": "BIRD (our Japanese)",
                   "calendar": "Fiscal-calendar example"}
-        out = [f"**Three rows of sft-mix-v3.1, as the model saw them** ([all 15,933 rows]({DATA_FILES})):", ""]
+        out = [md(f"**Three rows of sft-mix-v3.1, as the model saw them** ([all 15,933 rows]({DATA_FILES})): every "
+                  "turn in order, from the tool definitions and the system prompt to the answer.")]
         for r in rows:
-            lines = [x.lstrip("- ").strip() for x in r["answer"].split("```")[0].splitlines() if x.strip()]
-            answer = lines[0] + (f" {lines[1]}" if len(lines) == 2 else
-                                 f" {lines[1]} … ({len(lines) - 1} rows)" if len(lines) > 2 else "")
-            out += [f"- **{source[r['source']]}**, database `{r['db']}`: 「{r['question']}」 ({GLOSS[r['question']]})",
-                    "  - tool calls: " + " → ".join(f"`{c}`" for c in r["calls"]),
-                    f"  - SQL: `{r['sql']}`",
-                    f"  - answer: {answer}"]
-        return "\n".join(out)
+            out += [md(f"**{source[r['source']]}**, database `{r['db']}`: 「{r['question']}」 ({GLOSS[r['question']]})"),
+                    row_table(ROW_TABLE.format(r["source"]), len(r["turns"]))]
+        return out
 
     return [
         # 2
         h2("Agenda"),
         md("""1. **Project overview:** the business problem and why this project
-2. **Part 1: The agent and the fine-tuned model:** inference and training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
+2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
 3. **Part 2: Evaluations and results:** the fine-tuned 27B vs gpt-oss-120b, unseen databases, what the harness adds
 4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, where the money is
 5. **Part 4: Benefits of CoreWeave Forge:** the Forge AI loop in this project, and what Forge would take off my hands
@@ -343,12 +354,6 @@ def blocks(fig_run: str, preset: str) -> list:
 
         # 7
         *part("Part 1: The agent and the fine-tuned model", "Weave traces the agent; W&B Models tracks the fine-tune"),
-        # 8
-        h2("Inference architecture: the agent, its harness and vLLM"),
-        chart("fig_inference"),
-        note("selfhosted/serve_qwen38.sh (vLLM flags; 50 GiB is what vLLM loaded), selfhosted/demo.sh (tunnel), "
-             "src/ja_sql/agent.py, src/ja_sql/sqlcheck.py, src/ja_sql/calendar_guard.py. gpt-oss-120b sizes from "
-             "OpenAI's model card."),
         # 9
         h2("Training architecture: a LoRA fine-tune on CoreWeave Serverless SFT"),
         chart("fig_training"),
@@ -405,17 +410,15 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Checked on the gold SQL:** 0 false alarms on all 390 gold queries; calendar misreads, strftime('%Y') and wrong quarters all come out as mismatches"""),
         # 12
         h2("What the training run records"),
-        chart("fig_records"),
         p(["Live in W&B: ", wr.Link("the LoRA's lineage", LORA_LINEAGE), " opens W&B's lineage graph end to end: the "
            "training data, the Serverless SFT run that used it, the LoRA it produced and the evaluation runs that "
            "loaded it. ", wr.Link("The training data's lineage", LINEAGE), " shows the datasets it was built from. "
            "Click a node to open that artifact or run."]),
-        md(training_rows_md()),
+        *training_row_tables(),
         note("Rows from the Artifact sft-mix-v3.1 (report_figures.training_rows: the first Spider and BIRD rows, and the "
-             "first 年度 calendar row, whose final query has at most 150 characters); every row also starts with the "
-             "system prompt, the glossary included, left out here. English glosses are ours. Counts from "
-             "results/mix_v3_stats.json and data/sft_measure_v31.jsonl; the targeted examples use the logistics "
-             "database, never the factory test database."),
+             "first 年度 calendar row, whose final query has at most 150 characters), every turn in full; a tool call "
+             "is written as name(arguments). English glosses are ours. Row count from results/mix_v3_stats.json and "
+             "data/sft_measure_v31.jsonl."),
         # 14
         h2("How the training data was built"),
         md("""1. **Sources:** Spider in MultiSpider's human Japanese; BIRD in English; our fiscal-calendar examples
@@ -611,8 +614,9 @@ def main() -> None:
         F.dump(figs, args.dump)
     preset = ensure_preset(api)
     print("preset:", preset)
-    fig_run = log_figures(figs, resume=args.figures_run)
-    wait_for_tables(fig_run, sorted(figs))
+    rows = F.training_rows()
+    fig_run = log_figures(figs, rows, resume=args.figures_run)
+    wait_for_tables(fig_run, sorted(figs) + [ROW_TABLE.format(r["source"]) for r in rows])
     print("report:", save(blocks(fig_run, preset)))
 
 

@@ -199,7 +199,8 @@ def test_deck_report_follows_the_deck():
                      "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 24 and slides[-1] == "What we'd do next", slides
+    assert len(slides) == 23 and slides[-1] == "What we'd do next", slides
+    assert not any(s.startswith("Inference architecture") for s in slides)  # taken out for now
     assert "What changed from the plan, and why" not in slides and "Product feedback" not in slides
     glossary, guardrail = "The glossary: what 年度 means, in six lines", "年度 guardrail: agreeing on the wrong period escalates"
     assert slides.index(glossary) < slides.index(guardrail)  # the terms are explained before the guardrail uses them
@@ -210,8 +211,15 @@ def test_deck_report_follows_the_deck():
     grids = [g for g in blocks if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
-    # the one native grid: the training run's own curves, over the training run
-    native = [g for g in grids if g not in charts]
+    # three training rows as W&B tables (not markdown tables), one per row, over the figures run
+    tables = [g for g in grids if isinstance(g.panels[0], wr.WeavePanelSummaryTable)]
+    rows = F.training_rows()  # empty without the local copy of the dataset Artifact: then no tables
+    assert [g.panels[0].table_name for g in tables] == [D.ROW_TABLE.format(r["source"]) for r in rows]
+    assert len(rows) in (0, 3) and all(len(g.panels) == 1 and g.hide_run_sets
+                                       and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in tables)
+    assert all(r["turns"][0][1] == "tools" and r["turns"][1][1] == "system" for r in rows)  # as the model saw them
+    # the one native chart grid: the training run's own curves, over the training run
+    native = [g for g in grids if g not in charts and g not in tables]
     assert len(native) == 1 and all(isinstance(x, wr.LinePlot) for x in native[0].panels), native
     assert native[0].runsets[0].filters == f"ID == '{F.TRAINING_RUN}'" and len(native[0].panels) == 6
     assert sorted(g.panels[0].query["summaryTable"]["tableKey"] for g in charts) == sorted(F.SIZES)
