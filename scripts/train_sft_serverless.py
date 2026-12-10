@@ -105,6 +105,8 @@ async def main() -> None:
                                "warmup_ratio": 0.1, "assistant_turns": "all", "max_steps": args.max_steps,
                                "val_set": "logistics_val", "git": git_rev()})
     await model.register(backend)
+    # the id finds the job's checkpoints later (GET /preview/models/{id}/checkpoints), even if this script dies
+    print(f"registered {args.name} on {args.base}: model id {model.id}")
     val = read_jsonl(DATA / "logistics_val.jsonl")
 
     if await model.get_step() > 0:

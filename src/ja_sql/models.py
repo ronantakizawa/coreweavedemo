@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 WANDB_INFERENCE = "https://api.inference.wandb.ai/v1"
-WANDB_TRAINING = "https://forge.coreweave.com/api/training/v1"  # serves ART/Serverless-trained LoRAs
+WANDB_TRAINING = "https://forge.coreweave.com/api/training/v1"  # Serverless Training API: models, jobs, checkpoints
 OLLAMA = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1")  # free local models (no Forge credits)
 os.environ.setdefault("OLLAMA_API_KEY", "ollama")  # Ollama ignores the key, but the OpenAI client needs one
 # Self-hosted vLLM (your own GPU): one server for the large model, one for the student and its LoRA adapter.
@@ -72,7 +72,8 @@ def presets() -> dict[str, dict]:
     if os.environ.get("CLOSED_MODEL"):
         p["closed"] = {"model_name": os.environ["CLOSED_MODEL"], "base_url": "https://api.openai.com/v1",
                        "api_key_env": "OPENAI_API_KEY"}
-    # A trained checkpoint, e.g. wandb-artifact:///<entity>/<project>/ja-sql-sft-rl:step30
+    # A trained checkpoint, e.g. wandb-artifact:///<entity>/<project>/ja-sql-qwen38-27b:step3984, served by Serverless
+    # Inference like any model (docs.coreweave.com, "Serve LoRAs on Serverless Inference"); billed as inference
     if os.environ.get("TRAINED_MODEL"):
-        p["trained"] = {"model_name": os.environ["TRAINED_MODEL"], "base_url": WANDB_TRAINING}
+        p["trained"] = {"model_name": os.environ["TRAINED_MODEL"], "base_url": WANDB_INFERENCE}
     return p
