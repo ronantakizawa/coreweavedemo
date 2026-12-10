@@ -5,6 +5,7 @@ Run: python tests/test_report.py
 """
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -197,7 +198,13 @@ def test_deck_report_follows_the_deck():
                      "Part 3: Business, cost and technical benefits", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 29 and slides[-1] == "What we'd do next", slides
+    assert len(slides) == 27 and slides[-1] == "What we'd do next", slides
+    assert "What changed from the plan, and why" not in slides and "Product feedback" not in slides
+    glossary, guardrail = "The glossary: what 年度 means, in six lines", "年度 guardrail: agreeing on the wrong period escalates"
+    assert slides.index(glossary) < slides.index(guardrail)  # the terms are explained before the guardrail uses them
+    # the artifact block opens on Overview whatever tab it's given: the lineage is a link to the lineage page
+    assert not any(isinstance(b, wr.WeaveBlockArtifact) for b in blocks) and D.LINEAGE.endswith("/lineage")
+    assert no_version_story("\n".join(str(b.text) for b in blocks if hasattr(b, "text")))
     grids = [g for g in blocks if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
@@ -227,6 +234,12 @@ def test_figures():
     s = F.spec()
     assert s["data"] == {"name": "wandb"} and "${field:kind}" in str(s)  # W&B fills the fields from the table
     assert "null" not in json.dumps(s)  # the report renderer drops nulls: axes would reappear, colors remap
+    # text size through a plain scale: a size computed from the view's width/height is empty in the report's renderer,
+    # which then draws every label in the canvas default (10 px, never bold)
+    assert "width /" not in json.dumps(s) and "height /" not in json.dumps(s)
+    texts = [layer for layer in s["layer"] if layer["mark"]["type"] == "text"]
+    assert len(texts) == 6 and all(t["encoding"]["size"]["scale"]["range"] == [0, 1000 * F.TEXT_SCALE] for t in texts)
+    assert s["config"]["font"] == F.FONT  # a font that isn't a string fails every label's measurement
 
 
 def test_deck_numbers():
@@ -241,6 +254,58 @@ def test_deck_numbers():
     assert not any("Nebius" in r["text"] for f in figs.values() for r in f.rows)
     assert {r["fill"] for f in figs.values() for r in f.rows} | {r["stroke"] for f in figs.values() for r in f.rows} \
         <= set(F.PALETTE)
+    assert no_version_story("\n".join(r["text"] for f in figs.values() for r in f.rows))
+
+
+def test_figure_labels_fit():
+    # every label fits its box and its figure, measured as wide as the local preview draws it (wider than the report's
+    # font); skipped without the fonts (macOS ships them) or Pillow
+    width = label_width()
+    if width is None:
+        print("skip test_figure_labels_fit: no Arial fonts or Pillow")
+        return
+    import report_figures as F
+    if (D.RESULTS / f"{D.S31}_t0.jsonl").exists():
+        figs = F.draw_all(F.numbers())
+    else:
+        figs = {k: build() for k, (build, needs) in F.FIGURES.items() if not needs}
+    bad = {k: F.label_overflows(f, width) for k, f in figs.items()}
+    assert not any(bad.values()), {k: v for k, v in bad.items() if v}
+
+
+def label_width():
+    """How wide the preview draws a label, in design units: Arial metrics + 10% (symbols such as ① from Arial
+    Unicode, CJK a full em). None without the fonts or Pillow."""
+    fonts = Path("/System/Library/Fonts/Supplemental")
+    paths = {"normal": fonts / "Arial.ttf", "bold": fonts / "Arial Bold.ttf", "symbols": fonts / "Arial Unicode.ttf"}
+    try:
+        from PIL import ImageFont
+    except ImportError:
+        return None
+    if not all(p.exists() for p in paths.values()):
+        return None
+    cache = {}
+
+    def font(kind: str, size: float):
+        key = (kind, round(size * 10))
+        if key not in cache:
+            cache[key] = ImageFont.truetype(str(paths[kind]), key[1])
+        return cache[key]
+
+    def width(text: str, size: float, weight: str) -> float:
+        w = sum(size if ord(ch) > 0x2E80 else font("symbols" if ord(ch) > 0xFF else weight, size).getlength(ch) / 10
+                for ch in text)
+        return 1.10 * w
+
+    return width
+
+
+def no_version_story(text: str) -> bool:
+    """The report shows one model and one training run: no v1/v2/v3 besides the names of real files and W&B objects
+    (the training data artifact and its run, its pipeline and stats files, the artifact's version in a URL)."""
+    for name in ("sft-mix-v3.1", "mix-v3.1-s0", "pipeline_v31", "mix_v3_stats", "sft_measure_v31", "/v0/"):
+        text = text.replace(name, "")
+    return re.search(r"\bv\d", text) is None
 
 
 def test_rescore_finds_any_test_set():

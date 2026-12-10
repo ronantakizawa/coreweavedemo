@@ -15,11 +15,14 @@ from pathlib import Path
 
 from _common import RESULTS, ROOT, read_jsonl
 
-COLUMNS = ["kind", "x", "y", "x2", "y2", "fill", "stroke", "sw", "text", "size", "align", "weight", "shape", "tip",
-           "fw", "fh"]  # fw, fh: the figure's design size, so text scales with the panel the figure is drawn in
+COLUMNS = ["kind", "x", "y", "x2", "y2", "fill", "stroke", "sw", "text", "size", "align", "weight", "shape", "tip"]
 FONT = "Source Sans Pro, Source Sans 3, Helvetica Neue, Helvetica, Arial, Hiragino Sans, sans-serif"
+# The report's fixed-width panels draw a figure's 1,000 design units 900 px wide (measured), so text is drawn at 0.9
+# of its design size, through a plain scale. A size computed from the view's width and height comes out empty in the
+# report's renderer: the canvas then falls back to its default font, 10 px and never bold, whatever the design says.
+TEXT_SCALE = 0.9
 INK, INK2, MUTED, RULE, GRID, WHITE = "#0b0b0b", "#52514e", "#8a8985", "#c9c8c3", "#e9e8e4", "#ffffff"
-V31, BIG, BASE = "#2a78d6", "#eb6834", "#1baf7a"  # fine-tuned 4B (v3.1), gpt-oss-120b, 4B not fine-tuned
+V31, BIG, BASE = "#2a78d6", "#eb6834", "#1baf7a"  # fine-tuned 4B, gpt-oss-120b, 4B not fine-tuned
 OFF, ON = "#86b6ef", "#1c5cab"  # one model with a setting off / on (ordinal pair)
 WRONG, ESCALATED = "#e34948", "#d6d5d0"
 PANEL, EDGE, HILITE, NAVY, PALE = "#f1f5fc", "#b7d3f6", "#2a78d6", "#1d2733", "#cde2fb"
@@ -30,7 +33,8 @@ KV_BIG = "#f5b39a"  # gpt-oss-120b's KV cache: its orange, lightened
 PALETTE = sorted({INK, INK2, MUTED, RULE, GRID, WHITE, V31, BIG, BASE, OFF, ON, WRONG, ESCALATED, PANEL, EDGE, HILITE,
                   NAVY, PALE, SKY, ODD, KV_BIG, "transparent"})
 SHAPES = ["circle", "triangle-down", "triangle-left", "triangle-right", "triangle-up"]
-N31, NBIG, NBASE = "fine-tuned 4B (v3.1)", "gpt-oss-120b", "4B, not fine-tuned"
+N31, NBIG, NBASE = "fine-tuned 4B", "gpt-oss-120b", "4B, not fine-tuned"
+TRAINING_DATA = "sft-mix-v3.1"  # the fine-tuned model's training data (W&B Artifact); its run is the report's one run
 
 
 def tw(s: str, size: float) -> float:
@@ -62,8 +66,7 @@ class Fig:
         self.rows.append({"kind": kind, "x": round(float(x), 2), "y": round(float(y), 2),
                           "x2": round(float(x if x2 is None else x2), 2), "y2": round(float(y if y2 is None else y2), 2),
                           "fill": fill, "stroke": stroke, "sw": float(sw), "text": text, "size": float(size),
-                          "align": align, "weight": weight, "shape": shape, "tip": tip,
-                          "fw": float(self.w), "fh": float(self.h)})
+                          "align": align, "weight": weight, "shape": shape, "tip": tip})
 
     def box(self, x, y, x2, y2, fill, stroke="transparent", sw=0.0):
         self._add("box", x, y, x2, y2, fill, stroke, sw)
@@ -189,31 +192,31 @@ def flowbox(f: Fig, x, y, w, h, title, body=""):
 def fig_inference() -> Fig:
     f = Fig(1000, 560)
     cols = [(0, "Mac (the live demo)", "evaluations run the same agent on the GPU VM"),
-            (341, "GPU VM · 1 × H200 (141 GB)", "an external GPU vendor · vLLM 0.34, OpenAI-compatible API"),
+            (341, "GPU VM · 1 × H200 (141 GB)", "external GPU vendor · vLLM 0.34 (OpenAI API)"),
             (682, "CoreWeave Forge (W&B)", "project ronantakizawa-demo/ja-text2sql")]
     for x, t, s in cols:
         column(f, x, 0, 318, 446, t, s)
     a, b, c, cw = 12, 353, 694, 294
     card(f, a, 58, cw, 66, "① Console (app/console.py)", "a question in Japanese → an answer,\nor 「担当者に確認します」")
     card(f, a, 138, cw, 136, "② Agent: SqlAgent (weave.Model)",
-         "prompt + the 6-line glossary (年度, 四半期, 令和)\n3 samples in parallel, ≤ 10 tool steps each\n"
+         "prompt + 6-line glossary (年度, 四半期, 令和)\n3 samples in parallel, ≤ 10 tool steps each\n"
          "③ vote: share of samples with the same rows\n④ 年度 guardrail (a Weave scorer)\n⑤ decide(): answer or escalate",
          hilite=True)
     card(f, a, 288, cw, 66, "SQLite tools, read-only", "list_tables · get_schema · run_sql\n10 s limit, 200 rows, writes denied")
     card(f, a, 366, cw, 66, "SSH tunnel (scripts/demo.sh)", "localhost:8001 and :8002 → the VM;\nno public ports")
-    card(f, b, 58, cw, 96, "vLLM :8002 · Qwen3-4B + LoRA v3.1",
-         "the fine-tuned model; adapter loaded at run time\n25% of GPU memory · 32k context · hermes parser\n"
-         "4B parameters, ~8 GB of bf16 weights", hilite=True)
-    card(f, b, 168, cw, 96, "vLLM :8001 · gpt-oss-120b (the baseline)",
-         "60% of GPU memory · 32k context · openai parser\n117B parameters (5.1B active per token)\n~65 GB of weights")
+    card(f, b, 58, cw, 96, "vLLM :8002 · Qwen3-4B + LoRA",
+         "fine-tuned model; adapter loaded at run time\n25% of GPU memory · 32k context\n"
+         "4B params, ~8 GB bf16 · hermes parser", hilite=True)
+    card(f, b, 168, cw, 96, "vLLM :8001 · gpt-oss-120b (baseline)",
+         "60% of GPU memory · 32k context\n117B parameters (5.1B active per token)\n~65 GB of weights · openai parser")
     card(f, b, 278, cw, 154, "Why one GPU",
-         "both models fit one H200, so the comparison\nruns on the same hardware, and the data never\n"
-         "leaves the VM and the Mac (no third-party API)\n\n$5.40 per GPU-hour on demand;\nstopped when idle")
+         "both models fit one H200, so the\ncomparison runs on the same hardware;\nthe data stays on the VM and the Mac\n"
+         "(no third-party API)\n\n$5.40 per GPU-hour on demand;\nstopped when idle")
     card(f, c, 58, cw, 96, "⑥ Weave traces",
          "draft_answer op → each model call →\neach execute_tool span (SQL, rows, errors);\n"
          "the guardrail verdict is stored on the call")
     card(f, c, 168, cw, 80, "Weave evaluations",
-         "EvaluationLogger: 117 factory questions × 3 runs,\n5 scorers; each row links to its trace")
+         "EvaluationLogger: 117 questions × 3 runs,\n5 scorers; each row links to its trace")
     card(f, c, 262, cw, 80, "W&B runs + Automations", "biz/ metrics per evaluation run;\n8 regression gates prompt ARIA")
     card(f, c, 356, cw, 76, "W&B Report", "the deploy decision and its evidence,\nbuilt from code")
     f.arrow([(a + cw / 2, 124), (a + cw / 2, 137)])
@@ -232,31 +235,31 @@ def fig_training() -> Fig:
     f = Fig(1000, 590)
     column(f, 0, 0, 268, 450, "Mac", "starts the job, then stops the VM")
     column(f, 286, 0, 400, 450, "GPU VM · 1 × H200 (141 GB)",
-           "an external GPU vendor · torch 2.11 · Transformers 5.27 · PEFT 0.22")
+           "external GPU vendor · torch 2.11 · Transformers 5.27 · PEFT 0.22")
     column(f, 704, 0, 296, 450, "CoreWeave Forge (W&B)", "Artifacts, runs and evaluations, linked by lineage")
     a, aw, b, bw, c, cw = 12, 244, 298, 376, 716, 272
     card(f, a, 58, aw, 96, "① rsync + start",
-         "copy the repo (the VM has no GitHub\naccess), then ssh … nohup\npipeline_v31.sh (runs if the laptop sleeps)")
+         "copy the repo (the VM has no GitHub\naccess), then ssh … nohup the\npipeline (runs if the laptop sleeps)")
     card(f, a, 168, aw, 132, "⑥ watch_vm.sh",
-         "polls the VM's log for V31_DONE,\ncopies the results back, then stops\nthe VM through the vendor's API\n"
-         "(a guest shutdown keeps billing)")
+         "polls the VM's log for the done\nmarker, copies the results back,\nthen stops the VM through the\n"
+         "vendor's API (a guest shutdown\nkeeps billing)")
     card(f, a, 314, aw, 112, "GPU telemetry",
          "export_gpu_telemetry.py forwards\nthe vendor's DCGM counters (SM and\ntensor-core activity, memory) into\n"
          "the same W&B project")
-    card(f, b, 58, bw, 232, "③ train_sft_local.py: the v3.1 run",
+    card(f, b, 58, bw, 232, "③ train_sft_local.py: the training run",
          "base: Qwen3-4B-Instruct-2507 in bf16, frozen\nLoRA rank 8 (alpha 16, dropout 0.05) on every\n"
          "linear layer, fp32 adapter weights\n1 epoch · batch 4 · max 3,072 tokens\nexamples grouped by length\n"
          "no gradient checkpointing (activations kept)\nloss only on the assistant's turns\n"
          "validation every 250 steps;\ntokens/s, MFU and memory every step", hilite=True)
     card(f, b, 310, bw, 116, "⑤ serve and evaluate",
          "vLLM loads the new adapter next to the base model\nrun_eval.py: factory test × 3, probe × 3, three\n"
-         "unseen databases (3,021 questions)\na trap prints V31_DONE even after a failure")
+         "unseen databases (3,021 questions)\na trap writes the done marker even after a failure")
     card(f, c, 58, cw, 96, "② Artifact: sft-mix-v3.1",
-         "15,933 examples; lineage from sft-mix-v3\nand the 42 targeted examples;\nuse_artifact: the run's input")
+         "15,933 examples, the 42 targeted\nexamples included;\nuse_artifact: the run's input")
     card(f, c, 168, cw, 96, "W&B run: …-mix-v3.1-s0",
          "config: rank, seed, batch, git, packages\ncurves: training and validation loss\ntokens/s, MFU, memory, GPU metrics")
-    card(f, c, 278, cw, 62, "④ Artifact: the adapter (model)", "LoRA weights; lineage: data → run → adapter")
-    card(f, c, 354, cw, 72, "Weave evaluations + pipeline-results",
+    card(f, c, 278, cw, 62, "④ Artifact: the adapter (model)", "LoRA weights · data → run → adapter")
+    card(f, c, 354, cw, 72, "Weave evaluations + results",
          "every score; all results versioned\nas one Artifact")
     f.arrow([(a + aw, 106), (b - 1, 106)])
     f.arrow([(c, 106), (b + bw + 1, 106)], HILITE, 1.8)
@@ -266,19 +269,20 @@ def fig_training() -> Fig:
     f.arrow([(b, 330), (277, 330), (277, 236), (a + aw + 1, 236)], MUTED)
     f.box(0, 466, 1000, 582, WHITE, EDGE, 1.2)
     f.text(14, 486, "How the training job runs", size=13.5, weight="bold", color=ON)
-    f.text(14, 509, "① the Mac starts pipeline_v31.sh on the VM → ② it downloads sft-mix-v3.1 from W&B (lineage) → "
-           "③ trains for 1 epoch, logging every step → ④ logs the adapter as a model\nArtifact → ⑤ serves it with "
-           "vLLM and runs the evaluations into Weave → ⑥ V31_DONE: the Mac copies the results back and stops the VM.\n"
-           "The whole job: ~1 GPU-hour, ~$6.", size=12.5, color=INK2, lh=19)
+    f.text(14, 509, "① the Mac starts the pipeline on the VM → ② it downloads sft-mix-v3.1 (lineage) → ③ trains 1 epoch, "
+           "logging every step →\n④ logs the adapter as a model Artifact → ⑤ serves it with vLLM, evaluates into Weave "
+           "→ ⑥ the Mac copies the results and stops the VM.\nThe whole job: ~1 GPU-hour, ~$6.", size=12.5,
+           color=INK2, lh=19)
     return f
 
 
 def fig_records() -> Fig:
     f = Fig(1000, 380)
-    flowbox(f, 0, 0, 270, 96, "Public sources",
-            "Spider 6,997 (MultiSpider's human\nJapanese) · BIRD 7,896 (our Japanese)\n· calendar examples 830")
-    flowbox(f, 0, 140, 270, 80, "Artifact: sft-mix-v3", "15,723 tool-calling conversations;\nevery gold query executed")
-    flowbox(f, 0, 264, 270, 80, "Artifact: sft-mix-v3.1", "lineage from sft-mix-v3; + 42 targeted\nexamples × 5 = 15,933")
+    flowbox(f, 0, 0, 270, 130, "Sources",
+            "Spider 6,997 (MultiSpider's human\nJapanese) · BIRD 7,896 (our Japanese)\n· calendar examples 830\n"
+            "· 42 targeted examples × 5 = 210")
+    flowbox(f, 0, 190, 270, 96, "Artifact: sft-mix-v3.1",
+            "the training data: 15,933\ntool-calling conversations, every\ngold query executed")
     f.box(320, 0, 650, 344, HILITE)
     f.text(338, 24, "LoRA training run (W&B run)", size=15, weight="bold", color=WHITE)
     f.text(338, 48, "local-Qwen3-4B-Instruct-2507-r8-nockpt-mix-v3.1-s0", size=11.5, color=PALE)
@@ -292,9 +296,8 @@ def fig_records() -> Fig:
     flowbox(f, 700, 170, 300, 112, "Evaluation (Weave)",
             "served with vLLM, glossary on: the factory\ntest (117 × 3 runs), a probe of 27 new\n"
             "phrasings (× 3) and three unseen databases")
-    f.arrow([(135, 96), (135, 139)])
-    f.arrow([(135, 220), (135, 263)])
-    f.arrow([(270, 304), (296, 304), (296, 172), (319, 172)], HILITE, 1.8)
+    f.arrow([(135, 130), (135, 189)])
+    f.arrow([(270, 238), (319, 238)], HILITE, 1.8)
     f.arrow([(650, 56), (699, 56)])
     f.arrow([(850, 112), (850, 169)])
     return f
@@ -313,7 +316,7 @@ def fig_agreement() -> Fig:
             f.box(x, y, x + 80, y + 44, ODD if odd else WHITE, WRONG if odd else EDGE, 1.4)
             f.text(x + 40, y + 22, v, size=16, weight="bold", align="center", color=WRONG if odd else INK)
         f.arrow([(434, y + 22), (488, y + 22)])
-        f.box(494, y, 494 + 22 + tw(outcome, 14), y + 44, fill)
+        f.box(494, y, 494 + 22 + 1.2 * tw(outcome, 14), y + 44, fill)  # tw() underestimates bold text
         f.text(505, y + 22, outcome, size=14, weight="bold", color=ink)
     return f
 
@@ -356,9 +359,9 @@ def fig_loop() -> Fig:
               ("Observe", "W&B Weave", "traces, scorers, guardrails",
                "16,433 answers and\n201k tool calls traced\n年度 verdict on every trace"),
               ("Curate", "W&B Artifacts", "datasets with lineage",
-               "failure rows → 42 targeted\nexamples\nsft-mix-v3 → sft-mix-v3.1"),
+               "failure rows → 42 targeted\nexamples in the training\ndata (sft-mix-v3.1)"),
               ("Improve", "W&B Models", "training runs, GPU metrics",
-               "the v3.1 LoRA run: loss,\ntokens/s, MFU\nadapter logged as a model\nArtifact"),
+               "the LoRA training run:\nloss, tokens/s, MFU\nadapter logged as a model\nArtifact"),
               ("Evaluate", "Weave, Report", "release gates on your data",
                "50 evaluations, paired tests\nthe model chosen, the\ndecision in a Report")]
     w, gap = 184, 20
@@ -398,24 +401,22 @@ def fig_bakeoff(d: dict) -> Fig:
     return f
 
 
-def fig_training_runs(d: dict | None) -> Fig:
-    f = Fig(1000, 268)
-    if not d:
-        f.text(500, 130, "training runs: not fetched (run with W&B access)", size=13, color=MUTED, align="center")
+def fig_training_run(r: dict | None) -> Fig:
+    """The training run's headline numbers, as W&B recorded them."""
+    f = Fig(1000, 180)
+    if not r:
+        f.text(500, 90, "the training run: not fetched (run with W&B access)", size=13, color=MUTED, align="center")
         return f
-    labels = [r["label"] for r in d]
-    colors = [V31 if r["label"].startswith("v3.1") else OFF for r in d]
-    panels = [("Best validation loss", "best_loss", lambda v: f"{v:.4f}"),
-              ("Tokens/s per GPU", "tokens_s", lambda v: f"{v:,.0f}"),
-              ("MFU (median)", "mfu", lambda v: f"{100 * v:.1f}%")]
-    label_w, row_h, top = 228, 36, 28
-    for i, lab in enumerate(labels):
-        f.text(label_w - 14, top + i * row_h + row_h / 2, lab, size=12.5, color=INK2, align="right")
-    pw = (1000 - label_w) / 3
-    for i, (title, key, fmt) in enumerate(panels):
-        vals = [r[key] for r in d]
-        hbars(f, label_w + i * pw, 0, pw - 26, labels, vals, colors, fmt, title=title, row_h=row_h,
-              vmax=max(vals) * 1.4)
+    tiles = [(f"{r['best_loss']:.4f}", "best validation loss", "held-out logistics questions"),
+             (f"{r['tokens_s']:,.0f}", "tokens/s per GPU", "median over the run"),
+             (f"{100 * r['mfu']:.1f}%", "MFU", "median, of the H200's peak"),
+             (f"{r['max_mem_gib']:.1f} GiB", "peak memory", "allocated by PyTorch")]
+    for i, (big, cap, sub) in enumerate(tiles):
+        x = i * 255
+        f.box(x, 0, x + 235, 170, NAVY)
+        f.text(x + 117.5, 56, big, size=34, weight="bold", color=SKY, align="center")
+        f.text(x + 117.5, 106, cap, size=16, weight="bold", color=WHITE, align="center")
+        f.text(x + 117.5, 136, sub, size=13.5, color=PALE, align="center")
     return f
 
 
@@ -504,7 +505,7 @@ def fig_guard_effect(d: dict) -> Fig:
     val = {(c, s): d["guard"]["auto"][k][i] for c, k in zip(cats, keys) for i, (s, _) in enumerate(series)}
     vbars(f, 0, 0, 600, 300, cats, series, val, pct, vmax=100, title="Safe automation at the 1% wrong limit")
     e = d["guard"]["effect"]
-    labels = ["prevented", "false alarms", "missed (other cause)"]
+    labels = ["prevented", "false alarms", "missed\n(other cause)"]
     val2 = {(c, "answers"): e[k] for c, k in zip(labels, ("prevented", "false_alarms", "missed"))}
     vbars(f, 650, 0, 350, 300, labels, [("answers", ON)], val2, lambda v: f"{v:.0f}",
           vmax=max(e.values()) * 1.25 or 1, show_legend=False, title="Agreed answers the guardrail blocked")
@@ -580,7 +581,7 @@ def fig_cost(d: dict) -> Fig:
 
 
 def fig_cards(d: dict) -> Fig:
-    f = Fig(1000, 170)
+    f = Fig(1000, 200)
     c = d["cards"]
     cards = [(f"¥{c['escalated_1pct']:,.0f}", "per 1% escalated, a month",
               f"{c['q_per_pct']:.0f} questions × {c['minutes']:.0f} min"),
@@ -588,10 +589,10 @@ def fig_cards(d: dict) -> Fig:
              (f"${c['ai_usd']:.2f}", f"AI cost of {c['questions']:,} questions", "gpt-oss-120b, 3 samples included")]
     for i, (big, cap, sub) in enumerate(cards):
         x = i * 340
-        f.box(x, 0, x + 320, 160, NAVY)
-        f.text(x + 160, 56, big, size=36, weight="bold", color=SKY, align="center")
-        f.text(x + 160, 102, cap, size=14, weight="bold", color=WHITE, align="center")
-        f.text(x + 160, 126, sub, size=12.5, color=PALE, align="center")
+        f.box(x, 0, x + 320, 190, NAVY)
+        f.text(x + 160, 62, big, size=44, weight="bold", color=SKY, align="center")
+        f.text(x + 160, 120, cap, size=19, weight="bold", color=WHITE, align="center")
+        f.text(x + 160, 154, sub, size=16, color=PALE, align="center")
     return f
 
 
@@ -748,7 +749,7 @@ def numbers(results: Path = RESULTS) -> dict:
 
     d = {"benchmark": []}
     for name, k in (("gpt-oss-120b + glossary", big), ("gpt-oss-120b, no glossary", big0),
-                    ("fine-tuned 4B (v3.1) + glossary", s31), ("4B, not fine-tuned, + glossary", base)):
+                    ("fine-tuned 4B + glossary", s31), ("4B, not fine-tuned, + glossary", base)):
         cs = [chosen(r) for r in runs[k]]
         d["benchmark"].append((name, {"auto": mean([100 * c["automation_rate"] for c in cs]),
                                       "wrong": mean([100 * c["wrong_rate"] for c in cs]),
@@ -794,35 +795,26 @@ def numbers(results: Path = RESULTS) -> dict:
                   "wrong_1pct": per_pct * wrong_yen,
                   "ai_usd": d["serving"]["big"]["summary"]["usd_per_question"] * q}
     d["memory"] = {k: vllm_memory(results / "logs" / f) for k, f in VLLM_LOGS.items()}
-    tr = results / "training_runs.json"
-    d["training_runs"] = json.loads(tr.read_text()) if tr.exists() else None
+    tr = results / "training_run.json"
+    d["training_run"] = json.loads(tr.read_text()) if tr.exists() else None
     return d
 
 
-def training_runs(api, entity: str, project: str) -> list[dict]:
-    """Per training configuration, the mean over its runs of: best validation loss, median tokens/s per GPU and
-    median MFU. The run summary's perf/tokens_per_s_per_gpu is the last step's value, so the median is taken from
-    the history, the same way train_sft_local.py takes perf/mfu_median."""
-    labels = {("sft-gold", 8, False): "v1 · rank 8", ("sft-gold", 32, False): "v1 · rank 32",
-              ("sft-gold", 8, True): "v1 · rank 8, no checkpointing", ("sft-gold-v2", 8, True): "v2",
-              ("sft-mix-v3", 8, True): "v3 · real public data", ("sft-mix-v3.1", 8, True): "v3.1 · + 42 targeted"}
-    groups: dict[str, list] = {}
-    for r in api.runs(f"{entity}/{project}", filters={"display_name": {"$regex": "^local-"}, "state": "finished"}):
-        if set(r.tags or []) & {"sandbox-superseded", "smoke"}:
-            continue
-        key = (str(r.config.get("data", "")).split(":")[0], int(r.config.get("lora_r", 0)),
-               bool(r.config.get("no_grad_ckpt", False)))
-        if key in labels and all(r.summary.get(m) is not None for m in ("eval/best_loss", "perf/mfu_median")):
-            tps = sorted(h["perf/tokens_per_s_per_gpu"] for h in r.scan_history(keys=["perf/tokens_per_s_per_gpu"])
-                         if h.get("perf/tokens_per_s_per_gpu") is not None)
-            groups.setdefault(labels[key], []).append(
-                {"best_loss": r.summary["eval/best_loss"], "mfu": r.summary["perf/mfu_median"],
-                 "tokens_s": tps[len(tps) // 2], "max_mem_gib": r.summary.get("perf/max_mem_gib") or 0.0,
-                 "gpu_mem_gib": r.summary.get("nebius/mem_used_gib_max") or 0.0})  # PyTorch peak; GPU total
-    return [{"label": label, "runs": len(ss), **{m: sum(s[m] for s in ss) / len(ss)
-                                                 for m in ("best_loss", "tokens_s", "mfu", "max_mem_gib",
-                                                           "gpu_mem_gib")}}
-            for label, ss in ((lab, groups.get(lab)) for lab in labels.values()) if ss]
+def training_run(api, entity: str, project: str) -> dict:
+    """The fine-tuned model's training run (the finished run on TRAINING_DATA): best validation loss, median MFU,
+    peak memory, and the median tokens/s per GPU from the history (the summary holds the last step's value)."""
+    runs = [r for r in api.runs(f"{entity}/{project}", filters={"display_name": {"$regex": "^local-"},
+                                                                 "state": "finished"})
+            if str(r.config.get("data", "")).split(":")[0] == TRAINING_DATA
+            and not set(r.tags or []) & {"sandbox-superseded", "smoke"}]
+    if len(runs) != 1:
+        raise SystemExit(f"expected one finished training run on {TRAINING_DATA}, found {len(runs)}")
+    r = runs[0]
+    tps = sorted(h["perf/tokens_per_s_per_gpu"] for h in r.scan_history(keys=["perf/tokens_per_s_per_gpu"])
+                 if h.get("perf/tokens_per_s_per_gpu") is not None)
+    return {"id": r.id, "name": r.name, "best_loss": r.summary["eval/best_loss"], "mfu": r.summary["perf/mfu_median"],
+            "tokens_s": tps[len(tps) // 2], "max_mem_gib": r.summary["perf/max_mem_gib"],
+            "gpu_mem_gib": r.summary["nebius/mem_used_gib_max"]}  # PyTorch's peak; the GPU's total in use
 
 
 # ---------- registry, spec, preview ----------
@@ -831,7 +823,7 @@ def training_runs(api, entity: str, project: str) -> list[dict]:
 FIGURES = {"fig_inference": (fig_inference, False), "fig_training": (fig_training, False),
            "fig_agreement": (fig_agreement, False), "fig_guardrail": (fig_guardrail, False),
            "fig_records": (fig_records, False), "fig_bakeoff": (fig_bakeoff, True),
-           "fig_training_runs": (lambda d: fig_training_runs(d["training_runs"]), True),
+           "fig_training_run": (lambda d: fig_training_run(d["training_run"]), True),
            "fig_benchmark": (fig_benchmark, True), "fig_factory_runs": (fig_factory_runs, True),
            "fig_unseen": (fig_unseen, True), "fig_safe_runs": (fig_safe_runs, True),
            "fig_glossary": (fig_glossary, True), "fig_guard_effect": (fig_guard_effect, True),
@@ -841,11 +833,31 @@ FIGURES = {"fig_inference": (fig_inference, False), "fig_training": (fig_trainin
 # the figures' sizes, so the report can size its panels without the data
 SIZES = {"fig_inference": (1000, 560), "fig_training": (1000, 590), "fig_agreement": (1000, 150),
          "fig_guardrail": (1000, 372), "fig_records": (1000, 380), "fig_bakeoff": (1000, 170),
-         "fig_training_runs": (1000, 268), "fig_benchmark": (1000, 268), "fig_factory_runs": (1000, 300),
+         "fig_training_run": (1000, 180), "fig_benchmark": (1000, 268), "fig_factory_runs": (1000, 300),
          "fig_unseen": (1000, 320), "fig_safe_runs": (1000, 290), "fig_glossary": (1000, 320),
          "fig_guard_effect": (1000, 300), "fig_serving": (1000, 300), "fig_levels": (1000, 330),
-         "fig_cost": (1000, 290), "fig_cards": (1000, 170), "fig_loop": (1000, 296), "fig_memory": (1000, 236),
+         "fig_cost": (1000, 290), "fig_cards": (1000, 200), "fig_loop": (1000, 296), "fig_memory": (1000, 236),
          "fig_gpus": (1000, 316)}
+
+
+def label_overflows(fig: Fig, width) -> list[str]:
+    """The labels that leave the box they start in (or the figure, when in no box), given width(text, size, weight)
+    in design units. One label past the figure's edge makes the renderer shrink the whole figure to fit it, and then
+    text overflows everywhere."""
+    boxes = [r for r in fig.rows if r["kind"] in ("box", "seg") and r["x2"] - r["x"] > 40]
+    out = []
+    for r in fig.rows:
+        if r["kind"] != "text" or not r["text"].strip():
+            continue
+        w = width(r["text"], r["size"], r["weight"])
+        x0 = {"left": r["x"], "center": r["x"] - w / 2, "right": r["x"] - w}[r["align"]]
+        holders = [b for b in boxes
+                   if b["x"] <= r["x"] <= b["x2"] and min(b["y"], b["y2"]) <= r["y"] <= max(b["y"], b["y2"])]
+        box = min(holders, key=lambda b: (b["x2"] - b["x"]) * abs(b["y2"] - b["y"]), default=None)
+        lo, hi = (box["x"] + 4, box["x2"] - 4) if box else (0, fig.w)
+        if x0 < lo - 0.5 or x0 + w > hi + 0.5:
+            out.append(r["text"])
+    return out
 
 
 def draw_all(d: dict) -> dict[str, Fig]:
@@ -869,7 +881,7 @@ def spec(values: list[dict] | None = None, width=None, height=None, font: str = 
             scale = {"type": "ordinal", "domain": SHAPES, "range": SHAPES}
         else:  # sizes and widths, in px
             scale = {"type": "linear", "domain": [0, 1000], "range": [0, 1000], "zero": True, "nice": False}
-        return {"field": fld(n) if n != "font_px" else n, "type": t, "scale": scale, "legend": {"disable": True}}
+        return {"field": fld(n), "type": t, "scale": scale, "legend": {"disable": True}}
 
     noaxis = {"labels": False, "ticks": False, "domain": False, "grid": False, "title": ""}
 
@@ -899,17 +911,16 @@ def spec(values: list[dict] | None = None, width=None, height=None, font: str = 
               layer(kind("dot"), {"type": "point", "filled": True, "opacity": 1, "shape": "circle", "stroke": WHITE,
                                   "strokeWidth": 1.5},
                     {"size": raw("size", "quantitative"), "color": raw("fill"), **tip})]
-    # text keeps its place in the layout at any panel size: its size scales like the shapes around it
-    scaled = {"calculate": f"datum['{fld('size')}'] * min(width / datum['{fld('fw')}'], "
-                           f"height / datum['{fld('fh')}'])", "as": "font_px"}
+    # font size: the design size × TEXT_SCALE through a plain scale; no expression over the view's size (see TEXT_SCALE)
+    text_size = {"field": fld("size"), "type": "quantitative", "legend": {"disable": True},
+                 "scale": {"type": "linear", "domain": [0, 1000], "range": [0, 1000 * TEXT_SCALE], "zero": True,
+                           "nice": False}}
     for align in ("left", "center", "right"):
         for weight in ("normal", "bold"):
             test = f"{kind('text')} && datum['{fld('align')}'] === '{align}' && datum['{fld('weight')}'] === '{weight}'"
-            t = layer(test, {"type": "text", "align": align, "baseline": "middle", "fontWeight": weight},
-                      {"text": {"field": fld("text"), "type": "nominal"},
-                       "size": raw("font_px", "quantitative"), "color": raw("fill")})
-            t["transform"].append(scaled)
-            layers.append(t)
+            layers.append(layer(test, {"type": "text", "align": align, "baseline": "middle", "fontWeight": weight},
+                                {"text": {"field": fld("text"), "type": "nominal"}, "size": text_size,
+                                 "color": raw("fill")}))
     return {"$schema": "https://vega.github.io/schema/vega-lite/v5.json",
             "data": {"name": "wandb"} if values is None else {"values": values},
             "width": width or "container", "height": height or "container",
@@ -934,9 +945,10 @@ def preview(path: Path, out: Path, scale: float = 1.6) -> list[Path]:
     paths = []
     for key, fig in json.loads(path.read_text()).items():
         p = out / f"{key}.png"
-        # Arial: the browser falls through FONT to a sans font; Arial is a little wider than the report's, so text
-        # that fits here fits there
-        p.write_bytes(vlc.vegalite_to_png(spec(fig["rows"], fig["w"], fig["h"], font="Arial"), scale=scale))
+        # As the report draws it: 900 px wide (TEXT_SCALE), the panel's height. Arial: the browser falls through FONT
+        # to a sans font; Arial is a little wider than the report's, so text that fits here fits there
+        p.write_bytes(vlc.vegalite_to_png(spec(fig["rows"], fig["w"] * TEXT_SCALE, fig["h"], font="Arial"),
+                                          scale=scale))
         paths.append(p)
     return paths
 

@@ -2,10 +2,10 @@
 
   Demo 1 - Deploy decision     evaluation runs grouped by configuration (preset + glossary): business outcome,
                                年度 guardrail, health (latency, errors, judge)
-  Demo 2 - Training            LoRA runs grouped by rank and gradient checkpointing, without smoke and superseded
-                               runs: loss, efficiency (MFU, tokens/s, memory), GPU system metrics
-  Demo 3 - Serving benchmark   throughput and latency per concurrency level (the measurements; costs are in the
-                               report, re-priced with gpu_prices.json)
+  Demo 2 - Training            the fine-tuned model's training run (the report shows one model and one run): loss,
+                               efficiency (MFU, tokens/s, memory), GPU system metrics
+  Demo 3 - Serving benchmark   the fine-tuned 4B and gpt-oss-120b: throughput and latency per concurrency level (the
+                               measurements; costs are in the report, re-priced with gpu_prices.json)
 
 Idempotent: a view with the same name is updated in place (same URL), otherwise created.
 Usage: python scripts/setup_workspaces.py [--dry-run]
@@ -14,6 +14,9 @@ import argparse
 import os
 
 from _common import ENTITY, PROJECT, require_entity
+
+TRAINING_RUN = "kvb8s6sr"  # local-Qwen3-4B-Instruct-2507-r8-nockpt-mix-v3.1-s0: the fine-tuned model's training run
+SERVING_RUNS = ["nvsd239z", "ajolorlc"]  # serving-bench-vllm-gpt-oss-120b, serving-bench-vllm-qwen3-4b-sft-v3-1
 
 
 def sys_metric(name: str) -> list[str]:
@@ -55,8 +58,7 @@ def views() -> list:
         ])
     training = ws.Workspace(
         entity=E, project=P, name="Demo 2 - Training the student",
-        runset_settings=ws.RunsetSettings(query="local-", filters="Tags() not in ['sandbox-superseded', 'smoke']",
-                                          groupby=[expr.Config("lora_r"), expr.Config("no_grad_ckpt")]),
+        runset_settings=ws.RunsetSettings(filters=f"Metric('ID') == '{TRAINING_RUN}'"),
         sections=[
             ws.Section(name="Loss", is_open=True, panels=[
                 wr.LinePlot(title="Training loss", x="train/global_step", y=["train/loss"]),
@@ -78,7 +80,7 @@ def views() -> list:
         ])
     serving = ws.Workspace(
         entity=E, project=P, name="Demo 3 - Serving benchmark",
-        runset_settings=ws.RunsetSettings(query="serving-bench-"),
+        runset_settings=ws.RunsetSettings(filters=f"Metric('ID') in {SERVING_RUNS}"),
         sections=[
             ws.Section(name="Capacity within the 8 s p95 latency limit", is_open=True, panels=[
                 wr.BarPlot(title="Total tokens/s at capacity", metrics=["capacity_total_tokens_per_s"]),
