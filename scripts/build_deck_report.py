@@ -3,22 +3,24 @@
 One section per slide, under the slide's title. Text is written out as short bullets. Every diagram and chart is
 drawn by W&B itself: report_figures.py turns the logged results into shapes, this script logs them as tables to the
 W&B run report-figures, and each panel draws one table with a custom-chart preset (a Vega-Lite spec). The training
-data's lineage links to its live W&B page, and the training and serving sections link to their live W&B views. The
-report shows one fine-tuned model and its one training run.
+section is the training run's own data: W&B draws its logged curves live from the run (CoreWeave Serverless SFT), three
+rows of its training data come straight from the dataset Artifact, and the lineage links open the live graph from the
+data to the run, the LoRA and its evaluations. The report shows one fine-tuned model and its one training run.
 
 The text's numbers are written in, so check() first recomputes them from the logged results (results/,
-results/lenient/, results/serving_*.json) and refuses to publish if any differ; the charts are computed from the
-same results. The full analysis, with every number rebuilt from the results, is results/report.md (make report).
+results/lenient/, results/training_run.json, results/gpu_telemetry/) and refuses to publish if any differ; the charts
+are computed from the same results. The full analysis, with every number rebuilt from the results, is results/report.md (make report).
 
 Usage:
   python scripts/build_deck_report.py --dry-run            # check the numbers, build the blocks; no W&B calls
   python scripts/build_deck_report.py --dry-run --dump F   # also write every figure's shapes to F for a preview
-  python scripts/build_deck_report.py                      # fetch the training runs, log the figures, publish
+  python scripts/build_deck_report.py                      # fetch the training run, log the figures, publish
   python scripts/build_deck_report.py --figures-run ID     # the same, updating that figures run instead of a new one
 Preview a dump: report_figures.py --render F --out DIR (needs vl-convert-python; see report_figures.preview).
 Publishing updates the project's report in place (same report ID).
 """
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -28,17 +30,33 @@ from pathlib import Path
 from _common import ENTITY, PROJECT, RESULTS, ROOT, read_jsonl, require_entity
 
 sys.path.insert(0, str(ROOT / "src"))
-TITLE = "A Japanese analytics assistant that answers safely and runs cheaply"
+import report_figures as F  # noqa: E402 - the figures, and the names of the run and results the report shows
+
+TITLE ="A Japanese analytics assistant that answers safely and runs cheaply"
 OLD_TITLES = ("Japanese analytics assistant: benchmark experiments report",)
 DESCRIPTION = "W&B Demo Project · Ronan Takizawa"
 WIDTH = "fixed"
 FORGE = "https://forge.coreweave.com"
-VIEWS = {"training": f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf",
-         "serving": f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql?nw=z01j01ooj3j"}
+VIEWS = {"training": f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf"}
 # The training data's lineage page. A report artifact block opens on its Overview tab whatever tab it's given, so the
 # report links straight to the lineage tab instead.
 LINEAGE = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/artifacts/dataset/sft-mix-v3.1/v0/lineage"
-S31, BIG, BASE = "vllm-qwen3-4b-sft-v3-1-glossary-n3", "vllm-gpt-oss-120b-glossary-n3", "vllm-qwen3-4b-glossary-n3"
+# The LoRA's lineage: the training data → the Serverless SFT run → the LoRA → the evaluation runs that loaded it
+LORA_LINEAGE = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/artifacts/lora/ja-sql-qwen38-27b/v1/lineage"
+DATA_FILES = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/artifacts/dataset/sft-mix-v3.1/v0/files"
+TRAINING_URL = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/runs/ja-sql-qwen38-27b"
+# English glosses of the training rows the report shows (report_figures.training_rows picks them): a newly picked row
+# without a gloss stops the build
+GLOSS = {"トランザクションのすべての日付と共有数を表示します。": "show the dates and share counts of all transactions",
+         "「BOUND CHEAPER」というタイトルの映画の出演俳優IDをリストアップしてください。":
+             "list the IDs of the actors in the film titled BOUND CHEAPER",
+         "2025年度の日用品の返品数は合計でいくつ？":
+             "how many household goods were returned in fiscal 2025, April 2025 to March 2026?"}
+S31, BIG, BASE = F.FT_RUNS, F.BIG_RUNS, F.BASE_RUNS
+# Lenient accuracy on the databases never seen in training (base 27B, fine-tuned 27B, gpt-oss), and the share right
+# when the 3 samples agree there (fine-tuned 27B, gpt-oss): the numbers the text states
+UNSEEN = {"manufacturing_ja": [42.7, 53.8, 50.4], "spider_dev_ja": [57.4, 74.7, 68.8], "bird_dev_ja": [47.4, 54.2, 51.4]}
+UNSEEN_AGREED = [80.0, 76.5]
 # Panel height for a figure: report panel grids use 32 px rows with 16 px gaps; a figure is drawn to fill an assumed
 # ~1,000 px wide panel, plus ~44 px for the panel's title bar.
 PANEL_PX, CHROME_PX, ROW_PX = 1000, 44, 48
@@ -47,6 +65,7 @@ PANEL_PX, CHROME_PX, ROW_PX = 1000, 44, 48
 def check() -> None:
     """The numbers written into the text, recomputed from the logged results; exits if any differ."""
     from ja_sql.business import load_assumptions, summarize
+    from ja_sql.serving import load_gpu_price
     from ja_sql.stats import mcnemar_exact
 
     def rows(name: str) -> list[dict]:
@@ -58,15 +77,42 @@ def check() -> None:
     a = load_assumptions(ROOT / "business_assumptions.json")
     safe = lambda name: 100 * summarize(rows(name), a, guard="mismatch")["chosen"]["automation_rate"]  # noqa: E731
     pct = 0.05  # the text shows one decimal
-    checks = [("factory accuracy, v3.1 runs", [97.4, 96.6, 97.4], [acc(rows(f"{S31}_t{t}")) for t in range(3)], pct),
+    checks = [("factory accuracy, fine-tuned 27B runs", [94.0, 93.2, 95.7], [acc(rows(f"{S31}_t{t}")) for t in range(3)],
+               pct),
               ("factory accuracy, gpt-oss runs", [94.9, 93.2, 94.9], [acc(rows(f"{BIG}_t{t}")) for t in range(3)], pct),
-              ("factory accuracy, base 4B mean", [32.2], [sum(acc(rows(f"{BASE}_t{t}")) for t in range(3)) / 3], pct),
-              ("safe automation, v3.1 runs", [0.0, 94.0, 92.3], [safe(f"{S31}_t{t}") for t in range(3)], pct),
-              ("safe automation, gpt-oss runs", [89.7, 90.6, 88.9], [safe(f"{BIG}_t{t}") for t in range(3)], pct)]
-    for split, want in (("manufacturing_ja", [26.2, 49.6, 50.4]), ("spider_dev_ja", [17.4, 71.0, 68.8]),
-                        ("bird_dev_ja", [22.7, 45.7, 51.4])):
-        checks.append((f"lenient {split}: base 4B, v3.1, gpt-oss", want,
-                       [acc(read_jsonl(RESULTS / "lenient" / f"{m}-{split}_t0.jsonl")) for m in (BASE, S31, BIG)], pct))
+              ("factory accuracy, means: fine-tuned 27B, gpt-oss, base 27B", [94.3, 94.3, 88.3],
+               [sum(acc(rows(f"{m}_t{t}")) for t in range(3)) / 3 for m in (S31, BIG, BASE)], pct),
+              ("factory accuracy, base 27B with thinking (1 run)", [82.9], [acc(rows(f"{F.THINK_RUNS}_t0"))], pct),
+              ("probe accuracy, fine-tuned 27B runs", [100.0, 100.0, 100.0],
+               [acc(rows(f"{S31}-factory_probe_t{t}")) for t in range(3)], pct),
+              ("safe automation, fine-tuned 27B runs", [82.1, 81.2, 80.3], [safe(f"{S31}_t{t}") for t in range(3)], pct),
+              ("safe automation, gpt-oss runs", [89.7, 90.6, 88.9], [safe(f"{BIG}_t{t}") for t in range(3)], pct),
+              ("safe automation, base 27B runs", [0.0, 0.0, 0.0], [safe(f"{BASE}_t{t}") for t in range(3)], pct),
+              ("safe automation, means: fine-tuned 27B, gpt-oss", [81.2, 89.7],
+               [sum(safe(f"{m}_t{t}") for t in range(3)) / 3 for m in (S31, BIG)], pct)]
+    unseen_p, ahead = {}, {}  # the fine-tuned 27B against gpt-oss and the base 27B: paired lenient p, points ahead
+    for split, want in UNSEEN.items():
+        ok = {m: {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{m}-{split}_t0.jsonl")}
+              for m in (BASE, S31, BIG)}
+        got = {m: 100 * sum(ok[m].values()) / len(ok[m]) for m in (BASE, S31, BIG)}
+        checks.append((f"lenient {split}: base 27B, fine-tuned 27B, gpt-oss", want, [got[m] for m in (BASE, S31, BIG)],
+                       pct))
+        ids = sorted(ok[S31])
+        unseen_p[split] = [mcnemar_exact([ok[o][i] for i in ids], [ok[S31][i] for i in ids])["p_value"]
+                           for o in (BIG, BASE)]
+        ahead[split] = [got[S31] - got[o] for o in (BIG, BASE)]
+    strict = {m: acc(rows(f"{m}-manufacturing_ja_t0")) for m in (BIG, S31)}
+    checks += [("unseen, points the fine-tuned 27B is ahead of gpt-oss: manufacturing, Spider dev, BIRD dev",
+                [3.4, 5.9, 2.8], [ahead[s][0] for s in UNSEEN], pct),
+               ("unseen, points the fine-tuned 27B is ahead of the base 27B: manufacturing, Spider dev, BIRD dev",
+                [11.1, 17.3, 6.8], [ahead[s][1] for s in UNSEEN], pct),
+               ("strict manufacturing: gpt-oss, fine-tuned 27B", [32.0, 52.9], [strict[BIG], strict[S31]], pct),
+               ("unseen, paired p, fine-tuned 27B vs gpt-oss: manufacturing", [0.15],
+                [unseen_p["manufacturing_ja"][0]], 0.005),
+               ("unseen, paired p, fine-tuned 27B vs gpt-oss: Spider dev, BIRD dev", [0.0002, 0.046],
+                [unseen_p[s][0] for s in ("spider_dev_ja", "bird_dev_ja")], 0.0005),
+               ("unseen, paired p, fine-tuned 27B vs base 27B: all below 0.0001", [0, 0, 0],
+                [unseen_p[s][1] for s in UNSEEN], 0.0001)]
     big, small = [], []
     for t in range(3):
         b = {r["id"]: r["correct"] for r in rows(f"{BIG}_t{t}")}
@@ -74,41 +120,34 @@ def check() -> None:
         big += [b[i] for i in sorted(b)]
         small += [s[i] for i in sorted(b)]
     m = mcnemar_exact(big, small)
-    checks.append(("factory, runs pooled: only v3.1 right, only gpt-oss right", [20, 10], [m["only_b"], m["only_a"]], 0))
-    sb, s31 = (json.loads((RESULTS / f"serving_{p}.json").read_text())
-               for p in ("vllm-gpt-oss-120b", "vllm-qwen3-4b-sft-v3-1"))
-    for key, want, tol in (("capacity_total_tokens_per_s", [13752, 104904], 0.5),
-                           ("capacity_e2e_p95_s", [6.4, 3.3], 0.05),
-                           ("selfhosted_usd_per_m_tokens_at_capacity", [0.109, 0.014], 0.0005),
-                           ("serverless_usd_per_m_tokens_same_mix", [0.054, 0.151], 0.0005),
-                           ("usd_per_question", [0.00075, 0.0021], 0.00005)):
-        checks.append((f"serving {key}: gpt-oss, v3.1", want, [sb["summary"][key], s31["summary"][key]], tol))
-    p95_64 = next(r["e2e_p95_s"] for r in s31["levels"] if r["concurrency"] == 64)
-    ratio = s31["summary"]["capacity_total_tokens_per_s"] / sb["summary"]["capacity_total_tokens_per_s"]
-    checks.append(("v3.1 p95 at 64 concurrent; throughput ratio", [1.8, 7.6], [p95_64, ratio], 0.05))
-    import report_figures as F
-    mem = {k: F.vllm_memory(RESULTS / "logs" / f) for k, f in F.VLLM_LOGS.items()}
-    on80, l4 = F.gpu_estimate(mem, "big", 79.6), F.gpu_estimate(mem, "v31", 22.5)
-    cap = next(r for r in sb["levels"] if r["concurrency"] == sb["summary"]["capacity_concurrency"])
-    checks += [("H200 weights and runtime: gpt-oss, 4B", [61.4, 7.9, 3.5, 2.9],
-                [mem["big_alone"]["weights"], mem["v31_alone"]["weights"], mem["big_alone"]["runtime"],
-                 mem["v31_alone"]["runtime"]], 0.05),
-               ("H200 KV GiB: shared, alone", [20.2, 25.3, 62.1, 109.2],
-                [mem[k]["kv_gib"] for k in ("big_shared", "v31_shared", "big_alone", "v31_alone")], 0.05),
-               ("H200 KV tokens: shared, alone", [365845, 174592, 1176417, 785408],
-                [mem[k]["kv_tokens"] for k in ("big_shared", "v31_shared", "big_alone", "v31_alone")], 0),
-               ("H200 free when shared; 80 GB left for both", [18.6, 3.9], [F.shared_free(mem), F.both_left(mem, 79.6)],
-                0.05),
-               ("80 GB gpt-oss KV GiB, L4 4B KV GiB", [7.9, 10.6], [on80["kv_gib"], l4["kv_gib"]], 0.05),
-               ("80 GB gpt-oss k tokens; L4 4B k tokens; gpt-oss capacity k tokens", [150, 76, 51],
-                [on80["tokens"] / 1e3, l4["tokens"] / 1e3,
-                 cap["concurrency"] * (cap["mean_input_tokens"] + cap["mean_output_tokens"]) / 1e3], 1),
-               ("80 GB full 32k contexts", [4], [on80["tokens"] // 32768], 0)]
+    checks.append(("factory, runs pooled: only the fine-tuned 27B right, only gpt-oss right; p", [20, 20, 1.0],
+                   [m["only_b"], m["only_a"], m["p_value"]], 0.005))
+    cost = {k: sum(r["cost_usd"] for t in range(3) for r in rows(f"{k}_t{t}")) / (3 * len(rows(f"{k}_t0")))
+            for k in (BIG, S31)}
+    checks += [("AI cost per question, $: gpt-oss, fine-tuned 27B", [0.00075, 0.0081], [cost[BIG], cost[S31]], 0.00005),
+               ("AI cost per question: the fine-tuned 27B's multiple of gpt-oss", [11], [cost[S31] / cost[BIG]], 0.5)]
     run_file = RESULTS / "training_run.json"  # written when publishing (report_figures.training_run)
     if run_file.exists():
         run = json.loads(run_file.read_text())
-        checks.append(("training run peak memory: allocated, on the GPU", [110.1, 117.7],
-                       [run["max_mem_gib"], run["gpu_mem_gib"]], 0.05))
+        checks.append(("training run: steps, LoRA rank, minutes training, minutes from submission to the first step",
+                       [3984, 8, 103, 90], [run["steps"], run["lora_r"], round(run["wall_s"] / 60),
+                                            round(run["to_first_step_s"] / 60)], 0))
+        checks.append(("training at the Serverless SFT list price ($2.70 per active GPU-hour), $", [4.60],
+                       [2.70 * run["wall_s"] / 3600], 0.05))
+    # GPU spend at the GPU vendor: how long the VMs ran, from their GPU telemetry (a sample every ~20 s while a VM
+    # runs; a gap over 5 minutes means it was stopped)
+    spans: dict[str, list[list[float]]] = {}
+    with open(RESULTS / "gpu_telemetry" / "nebius_dcgm.csv", newline="") as fh:
+        for vm, t in sorted({(r["vm"], float(r["unix"])) for r in csv.DictReader(fh)}):
+            s = spans.setdefault(vm, [])
+            if s and t - s[-1][1] <= 300:
+                s[-1][1] = t
+            else:
+                s.append([t, t])
+    gpu_h = sum(b - a for s in spans.values() for a, b in s) / 3600
+    h200 = load_gpu_price(ROOT / "gpu_prices.json", "nebius-h200-on-demand")
+    checks += [("GPU spend: H200-hours the VMs ran, $ at the on-demand price", [17, 92], [gpu_h, h200 * gpu_h], 0.5),
+               ("GPU spend: the H200's on-demand price, $ per hour", [5.40], [h200], 0.005)]
 
     def agreed(r: dict) -> bool:  # all 3 samples returned the same rows, with SQL: decide()'s condition to answer
         return r.get("confidence", 0.0) >= 1 - 1e-3 and bool(r.get("sql"))
@@ -127,10 +166,12 @@ def check() -> None:
     mix = json.loads((RESULTS / "mix_v3_stats.json").read_text())
     targeted = len(read_jsonl(ROOT / "data" / "sft_measure_v31.jsonl"))
     minutes = a["analyst_minutes_per_question"]
-    checks += [("factory, right when the samples agree / disagree: 4B, gpt-oss", [99.4, 61.9, 100.0, 44.4],
+    checks += [("factory, right when the samples agree / disagree: fine-tuned 27B, gpt-oss", [99.3, 71.9, 100.0, 44.4],
                 [acc_where(factory[m], f) for m in (S31, BIG) for f in (agreed, lambda r: not agreed(r))], pct),
-               ("unseen databases, right when the samples agree (text: about 75%): 4B, gpt-oss", [75.3, 76.5],
+               ("unseen databases, right when the samples agree: fine-tuned 27B, gpt-oss", UNSEEN_AGREED,
                 [acc_where(unseen[m], agreed) for m in (S31, BIG)], pct),
+               ("factory, answers where the samples disagree, of 351: fine-tuned 27B, gpt-oss", [64, 36],
+                [sum(not agreed(r) for r in factory[m]) for m in (S31, BIG)], 0),
                ("glossary, gpt-oss: 年度 and 四半期 right without it, 年度 with it", [43, 64, 100],
                 [by_cat(no_g, "fiscal_year"), by_cat(no_g, "quarter"), by_cat(with_g, "fiscal_year")], 0.5),
                ("glossary, gpt-oss: accuracy without, with", [72.6, 94.9], [acc(no_g), acc(with_g)], pct),
@@ -140,7 +181,7 @@ def check() -> None:
                 [mix["spider/kept"], mix["bird/kept"], mix["calendar/kept"], 5 * targeted,
                  mix["train_examples"] + 5 * targeted], 0)]
     bad =[(label, want, [round(g, 4) for g in got]) for label, want, got, tol in checks
-           if any(abs(g - w) > tol + 1e-9 for g, w in zip(got, want))]
+           if any(w is None or abs(g - w) > tol + 1e-9 for g, w in zip(got, want))]  # None: not filled in yet
     if bad:
         raise SystemExit("the report's numbers differ from the results:\n" + "\n".join(f"  {b}" for b in bad))
     print(f"check: the report's numbers match the logged results ({len(checks)} groups)")
@@ -223,13 +264,47 @@ def blocks(fig_run: str, preset: str) -> list:
     def part(title: str, subtitle: str = "") -> list:  # the deck's dark section slides
         return [wr.HorizontalRule(), h1(title)] + ([p(subtitle)] if subtitle else [])
 
+    def training_charts():
+        """The training run's own curves, drawn live by W&B from the run's per-step history (sft/*). GPU utilization
+        is a system metric keyed by the training worker's name, so it is matched by a pattern."""
+        smooth = {"smoothing_factor": 0.8, "smoothing_type": "exponential", "smoothing_show_original": True}
+        plots = [("Training loss", "sft/loss/train", smooth), ("Learning rate", "sft/loss/learning_rate", {}),
+                 ("Gradient norm", "sft/loss/grad_norm", smooth),
+                 ("Tokens per second", "sft/throughput/train_logical_tok_per_s", smooth),
+                 ("Peak GPU memory (bytes)", "sft/pipeline/peak_memory_bytes", {})]
+        panels = [wr.LinePlot(title=t, x="sft/gradient_step", y=[k], **kw,
+                              layout=wr.Layout(x=8 * (i % 3), y=6 * (i // 3), w=8, h=6))
+                  for i, (t, k, kw) in enumerate(plots)]
+        panels.append(wr.LinePlot(title="GPU utilization (%)", x="WallTime", metric_regex=r"^system[./]gpu\.0\.gpu/",
+                                  layout=wr.Layout(x=16, y=6, w=8, h=6)))
+        return wr.PanelGrid(runsets=[wr.Runset(E, P, "Training run", filters=f"ID == '{F.TRAINING_RUN}'")],
+                            panels=panels, hide_run_sets=True)
+
+    def training_rows_md() -> str:
+        """Three rows of the training data, straight from the dataset Artifact: question, tool calls, SQL, answer."""
+        rows = F.training_rows()
+        if not rows:
+            return "*Three rows of the training data appear here when the dataset Artifact is downloaded (publishing does).*"
+        source = {"spider": "Spider (MultiSpider's Japanese)", "bird": "BIRD (our Japanese)",
+                  "calendar": "Fiscal-calendar example"}
+        out = [f"**Three rows of sft-mix-v3.1, as the model saw them** ([all 15,933 rows]({DATA_FILES})):", ""]
+        for r in rows:
+            lines = [x.lstrip("- ").strip() for x in r["answer"].split("```")[0].splitlines() if x.strip()]
+            answer = lines[0] + (f" {lines[1]}" if len(lines) == 2 else
+                                 f" {lines[1]} … ({len(lines) - 1} rows)" if len(lines) > 2 else "")
+            out += [f"- **{source[r['source']]}**, database `{r['db']}`: 「{r['question']}」 ({GLOSS[r['question']]})",
+                    "  - tool calls: " + " → ".join(f"`{c}`" for c in r["calls"]),
+                    f"  - SQL: `{r['sql']}`",
+                    f"  - answer: {answer}"]
+        return "\n".join(out)
+
     return [
         # 2
         h2("Agenda"),
         md("""1. **Project overview:** the business problem and why this project
-2. **Part 1: The agent and the fine-tuned model:** inference and training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run
-3. **Part 2: Evaluations and results:** the fine-tuned 4B vs gpt-oss-120b, unseen databases, what the harness adds
-4. **Part 3: Business, cost and technical benefits:** throughput and cost per GPU, own GPU or per token, where the money is
+2. **Part 1: The agent and the fine-tuned model:** inference and training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
+3. **Part 2: Evaluations and results:** the fine-tuned 27B vs gpt-oss-120b, unseen databases, what the harness adds
+4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, where the money is
 5. **Part 4: Benefits of CoreWeave Forge:** the Forge AI loop in this project, and what Forge would take off my hands
 6. **Final remarks:** next steps"""),
 
@@ -239,10 +314,10 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""- **Build:** a tool-calling agent that answers Japanese questions by running SQL on SQLite; a synthetic factory database (evaluation only) and a logistics database (training only)
 - **Evaluate:** Weave evaluations of 117 held-out questions, 3 runs each, scored by executing the SQL; measured as safe automation and monthly saving
 - **Guard:** escalate (hand the question to an analyst instead of answering) when the 3 samples disagree, or when they agree on the wrong 年度 period (the 年度 guardrail)
-- **Train:** LoRA on Qwen3-4B on one H200; MFU and GPU metrics in W&B Models, data and adapters as Artifacts
-- **Result:** the fine-tuned 4B (1/30 of the size) answers 97.2% of the factory questions right, against 94.3% for gpt-oss-120b, and serves 7.6× more tokens per GPU
+- **Train:** a LoRA on Qwen3.8-27B with CoreWeave Serverless SFT, nothing to provision; the run's loss, throughput and GPU metrics in W&B Models, the data and the LoRA as Artifacts
+- **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions, 94.3% each; fine-tuning takes the same 27B from 88.3% and no safe automation to 81.2% answered automatically and correctly. gpt-oss-120b still automates more (89.7%), at 1/11 of the cost per question
 - **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 89.7% answered automatically and correctly, with 0 wrong
-- **Real data:** the fine-tuned 4B, trained on Spider and BIRD in Japanese, ties gpt-oss-120b on unseen manufacturing databases (49.6% vs 50.4%)"""),
+- **Real data:** on databases never seen in training, the fine-tuned 27B is ahead of gpt-oss-120b on Spider dev (74.7% vs 68.8%) and BIRD dev (54.2% vs 51.4%), and level on manufacturing (53.8% vs 50.4%)"""),
         # 4
         h2("Why this project: trust, time and cost"),
         md("""- **Today:** plant managers ask analysts and wait days: 1,000 questions × 30 min × ¥6,000/h = ¥3,000,000 a month
@@ -255,7 +330,7 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("The four parts"),
         md("""1. **Part 1:** The agent and the fine-tuned model
 2. **Part 2:** Evaluations and results
-3. **Part 3:** Business, cost and technical benefits
+3. **Part 3:** Business and cost
 4. **Part 4:** Benefits of CoreWeave Forge"""),
 
         # 7
@@ -263,13 +338,14 @@ def blocks(fig_run: str, preset: str) -> list:
         # 8
         h2("Inference architecture: the agent, its harness and vLLM"),
         chart("fig_inference"),
-        note("scripts/demo_up.sh (vLLM flags), scripts/demo.sh (tunnel), src/ja_sql/agent.py, src/ja_sql/sqlcheck.py, "
-             "src/ja_sql/calendar_guard.py. gpt-oss-120b sizes from OpenAI's model card."),
+        note("scripts/serve_qwen38.sh (vLLM flags; 50 GiB is what vLLM loaded), scripts/demo.sh (tunnel), "
+             "src/ja_sql/agent.py, src/ja_sql/sqlcheck.py, src/ja_sql/calendar_guard.py. gpt-oss-120b sizes from "
+             "OpenAI's model card."),
         # 9
-        h2("Training architecture: a LoRA fine-tune on one H200"),
+        h2("Training architecture: a LoRA fine-tune on CoreWeave Serverless SFT"),
         chart("fig_training"),
-        note("scripts/pipeline_v31.sh, scripts/train_sft_local.py, scripts/watch_vm.sh, scripts/export_gpu_telemetry.py, "
-             "requirements-local-gpu.txt."),
+        note("scripts/train_sft_serverless.py (ART 0.5.24, ServerlessBackend), scripts/serve_qwen38.sh, "
+             "scripts/run_eval.py. The LoRA's settings are in its Artifact (adapter_config.json)."),
         # added: the glossary
         h2("The glossary: what 年度 means, in six lines"),
         p("The harness is everything around the model that isn't the model: the system prompt with this glossary, the "
@@ -294,10 +370,10 @@ def blocks(fig_run: str, preset: str) -> list:
         chart("fig_agreement"),
         md("""**Why agreement:** the model can't say when it's wrong, so answering or escalating needs a signal measured on every answer:
 
-- **It separates right from wrong:** on the factory test (3 runs), answers all 3 samples agreed on were right 99.4% of the time for the fine-tuned 4B and 100% for gpt-oss-120b; when the samples disagreed, 61.9% and 44.4%
+- **It separates right from wrong:** on the factory test (3 runs), answers all 3 samples agreed on were right 99.3% of the time for the fine-tuned 27B and 100% for gpt-oss-120b; when the samples disagreed, 71.9% and 44.4%
 - **It works for any model:** it compares the rows the queries return, not the SQL text or the model's internals, so two different queries that return the same rows agree
 - **It's cheap:** the 3 samples run in parallel; with gpt-oss-120b a question costs $0.00075, all 3 samples included
-- **Its blind spot:** all 3 samples can agree on the same mistake (a misread 年度, or the wrong column), hence the guardrail (next section). On databases it has never seen, agreed answers are right only about 75% of the time, so a new database starts with an analyst checking the answers
+- **Its blind spot:** all 3 samples can agree on the same mistake (a misread 年度, or the wrong column), hence the guardrail (next section). On databases never seen in training, agreed answers are right only 80.0% of the time for the fine-tuned 27B (gpt-oss-120b: 76.5%), so a new database starts with an analyst checking the answers
 
 **Escalate = hand to an analyst:** the assistant doesn't answer. It replies 「担当者に確認します」 ("I'll check with the person in charge") with the reason (the samples disagree, or the period check failed), and the question goes to an analyst, who answers it the way it's done today: about 30 minutes, ¥3,000 of their time.
 
@@ -322,11 +398,15 @@ def blocks(fig_run: str, preset: str) -> list:
         # 12
         h2("What the training run records"),
         chart("fig_records"),
-        p(["Live in W&B: ", wr.Link("the lineage of the training data", LINEAGE), " opens on W&B's lineage graph of "
-           "sft-mix-v3.1: the datasets it was built from, the training run that used it and the adapter it produced. "
+        p(["Live in W&B: ", wr.Link("the LoRA's lineage", LORA_LINEAGE), " opens W&B's lineage graph end to end: the "
+           "training data, the Serverless SFT run that used it, the LoRA it produced and the evaluation runs that "
+           "loaded it. ", wr.Link("The training data's lineage", LINEAGE), " shows the datasets it was built from. "
            "Click a node to open that artifact or run."]),
-        note("Settings from scripts/pipeline_v31.sh (train_sft_local.py arguments). Counts from "
-             "results/mix_v3_stats.json and data/sft_measure_v31.jsonl. The targeted examples use the logistics "
+        md(training_rows_md()),
+        note("Rows from the Artifact sft-mix-v3.1 (report_figures.training_rows: the first Spider and BIRD rows, and the "
+             "first 年度 calendar row, whose final query has at most 150 characters); every row also starts with the "
+             "system prompt, the glossary included, left out here. English glosses are ours. Counts from "
+             "results/mix_v3_stats.json and data/sft_measure_v31.jsonl; the targeted examples use the logistics "
              "database, never the factory test database."),
         # 14
         h2("How the training data was built"),
@@ -334,7 +414,7 @@ def blocks(fig_run: str, preset: str) -> list:
 2. **Translate BIRD:** a bake-off on Spider dev against human Japanese; value preservation decides (below)
 3. **Add targeted examples:** 42 logistics questions where the measure named (不良数 defects, not 停止分 downtime) decides the table, every phrasing for every measure, each × 5
 4. **Build the training data:** 15,933 tool-calling conversations (Spider 6,997, BIRD 7,896, calendar 830, targeted 210), every gold query executed; two manufacturing databases held out for testing; Artifact sft-mix-v3.1
-5. **Train and test:** LoRA rank 8, 1 epoch on one H200, then databases never seen in training. The whole job: ~1 GPU-hour, ~$6"""),
+5. **Train and test:** a rank-8 LoRA on Qwen3.8-27B, 1 epoch on CoreWeave Serverless SFT (1 h 43 min on one GPU), then databases never seen in training"""),
         chart("fig_bakeoff"),
         callout("Why value preservation decides: quality was close (COMET and chrF are translation-quality scores). Lumen "
                 "translated database values ('France' → フランス), which breaks the gold SQL: the translated question no "
@@ -345,46 +425,52 @@ def blocks(fig_run: str, preset: str) -> list:
         # 15
         h2("In W&B: the training run"),
         chart("fig_training_run"),
-        note("From the W&B training run local-Qwen3-4B-Instruct-2507-r8-nockpt-mix-v3.1-s0: best validation loss on "
-             "held-out logistics questions; tokens/s per GPU and MFU, medians over the run; peak memory allocated by "
-             "PyTorch."),
-        live("the training run (loss, efficiency, GPU system metrics)", VIEWS["training"]),
+        training_charts(),
+        note(f"The charts are the run's own logged data ({F.TRAINING_RUN}), drawn live by W&B: the training job on "
+             "CoreWeave logged one row per step; smoothed curves show the raw values faint. GPU utilization comes from the "
+             "run's system metrics. Tiles: report_figures.training_run() over the 3,984 steps; loss = mean of the first "
+             "10 and the last 100 steps. The job started its first step 1 h 30 min after it was submitted (the queue and "
+             "the start-up)."),
+        p(["Live in W&B: ", wr.Link("the training run", TRAINING_URL), " and ",
+           wr.Link("its workspace view (every logged metric, GPU system metrics)", VIEWS["training"]), "."]),
 
         # 16
-        *part("Part 2: Evaluations and results", "The fine-tuned 4B against gpt-oss-120b, on the same questions"),
+        *part("Part 2: Evaluations and results", "The fine-tuned 27B against gpt-oss-120b, on the same questions"),
         # 17
         h2("Benchmark: which configuration to deploy"),
         chart("fig_benchmark"),
         callout("Deploy now: gpt-oss-120b + glossary + guardrail: 89.7% answered automatically and correctly (88.9%–90.6% "
                 "over 3 runs), 0 wrong, 10.3% to an analyst; $0.00075 a question, ¥2.69M a month saved (at W&B Inference "
-                "prices). The untrained 4B can't automate anything at the 1% limit. The fine-tuned 4B is the most accurate "
-                "(97.2%); its mean automation is lower because one run of 3 automates nothing (two sections on)."),
+                "prices). The untrained 27B can't automate anything at the 1% limit. The fine-tuned 27B is as accurate as "
+                "gpt-oss-120b (94.3%) but automates less, 81.2%: its samples disagree more often (two sections on)."),
         note("Share of all questions, mean of runs, guardrail on. 117 questions × 3 runs (gpt-oss without glossary: 1 run). "
              "Thresholds are chosen on the same questions, so automation is slightly optimistic."),
         # 18
-        h2("A fine-tuned 4B matches gpt-oss-120b at 1/30 of the size"),
+        h2("A fine-tuned 27B matches gpt-oss-120b at a quarter of the size"),
         chart("fig_factory_runs"),
-        md("""- **Ahead in every run, not yet significant:** 97.2% vs 94.3%. Over the 3 runs, the 4B alone was right on 20 questions and gpt-oss alone on 10: McNemar p = 0.099. 117 questions are too few to call it; 3× more would settle it.
-- **On databases it never saw:** a tie on manufacturing and Spider dev (p = 0.82, 0.18); gpt-oss is ahead on BIRD dev (−5.6 points for the 4B)
-- **At a fraction of the size:** 4B vs 117B parameters; 25% vs 60% of the H200's memory; 7.6× the tokens per second on the same GPU (Part 3)
-- **What made it work:** the harness (the glossary in every training example, the vote, the guardrail) and real public data: the same 4B untrained scores 32.2%"""),
+        md("""- **A tie:** 94.3% each. Over the 3 runs, each was right on 20 questions the other got wrong: McNemar p = 1.0
+- **On databases it never saw:** the fine-tuned 27B is ahead on Spider dev and BIRD dev (+5.9 and +2.8 points, p = 0.0002 and 0.046) and level on manufacturing (+3.4, p = 0.15)
+- **A quarter of the size, not of the cost:** 27B vs 117B parameters, but a dense 27B computes with all 27B for every token, where gpt-oss-120b uses 5.1B: 11× the price per question at W&B Inference rates (Part 3)
+- **What fine-tuning added:** the same 27B untrained scores 88.3% and can't automate at the 1% limit; fine-tuned, 94.3% and 81.2%. Thinking on doesn't help the untrained 27B: 82.9% in one run, so the LoRA is trained and served without it"""),
         note("Paired McNemar test on the same questions, runs pooled (src/ja_sql/stats.py). Unseen databases: lenient "
              "scoring, one run each."),
         # 19
-        h2("Unseen real databases: the 4B ties gpt-oss-120b on two of three"),
+        h2("Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on two of three"),
         chart("fig_unseen"),
-        md("""- **The fine-tuned 4B vs gpt-oss-120b (paired, lenient):** manufacturing −0.7 points (p = 0.82): a tie · Spider dev +2.2 points (p = 0.18): a tie · BIRD dev −5.6 points (p = 8e-5): gpt-oss ahead
-- **Why lenient scoring:** strict scoring counts extra columns as wrong. The fine-tuned 4B learned the benchmarks' answer format; gpt-oss didn't. Strict, gpt-oss scores 32.0% on manufacturing; lenient (the gold rows appear in its answer), 50.4%."""),
-        callout("Fine-tuning roughly doubles the same 4B here (26.2% → 49.6% on manufacturing)."),
+        md("""- **The fine-tuned 27B vs gpt-oss-120b (paired, lenient):** manufacturing +3.4 points (p = 0.15): a tie · Spider dev +5.9 points (p = 0.0002): the 27B ahead · BIRD dev +2.8 points (p = 0.046): the 27B ahead, narrowly
+- **What fine-tuning added:** against the same 27B untrained, +11.1, +17.3 and +6.8 points (p < 0.0001 on each)
+- **Why lenient scoring:** strict scoring counts extra columns as wrong. The fine-tuned 27B learned the benchmarks' answer format; gpt-oss and the untrained 27B didn't. Strict, on manufacturing, gpt-oss scores 32.0% and the fine-tuned 27B 52.9%; lenient (the gold rows appear in the answer), 50.4% and 53.8%. Lenient is the fair comparison, so the results above use it"""),
+        callout("Fine-tuned on Spider and BIRD in Japanese, the 27B gains on every database it never saw, and beats "
+                "gpt-oss-120b, 4× its size, on two of three."),
         note("One run per model per database (t0). Paired test = McNemar on the same questions (src/ja_sql/stats.py). "
              "Lenient = the answer's columns, in some order, reproduce the gold rows exactly (scripts/rescore_lenient.py). "
              "BIRD is machine-translated."),
         # 20
-        h2("Safe automation: the fine-tuned 4B wins 2 runs of 3 and fails 1"),
+        h2("Safe automation: gpt-oss-120b automates more in every run"),
         chart("fig_safe_runs"),
-        md("""- **Why run 1 automates nothing:** for 「YYYY年の不良数」 the 4B sometimes sums downtime minutes (停止分) instead of defects, with all 3 samples agreeing. Its confidence is 1.0 and the date guardrail can't see a wrong column, so the only way to stay within the 1% limit in that run is to send every question to an analyst.
-- **How the training data already fights it:** 42 targeted examples where the measure named decides the table. On 27 new phrasings: 85.2% (mean of 3 runs).
-- **Next:** a measure check in the harness (the column summed must match the measure the question names), like the 年度 guardrail for dates."""),
+        md("""- **Why the fine-tuned 27B automates less:** its 3 samples disagree on 64 of 351 answers (gpt-oss-120b: 36), and a disagreement goes to an analyst. The 27B's split answers are still right 71.9% of the time, so the vote sends right answers away too
+- **The targeted examples work:** 42 training examples where the measure named decides the table (不良数 defects, not 停止分 downtime). On 27 new phrasings the fine-tuned 27B scores 100% in all 3 runs
+- **Next:** read the 64 split answers in Weave, the questions the 27B finds ambiguous, and add training examples for them"""),
         note("117 factory questions × 3 runs; the threshold is chosen per run on the same questions. Probe: "
              "data/factory_probe.jsonl."),
         # 21
@@ -396,61 +482,27 @@ def blocks(fig_run: str, preset: str) -> list:
         chart("fig_guard_effect"),
         note("Totals over these configurations' factory runs that meet the 1% limit. Without the glossary gpt-oss misreads "
              "年度, and the guardrail is what makes it safe (0.0% → 53.0%). With the glossary, gpt-oss and the "
-             "fine-tuned 4B read the periods right, so the guardrail had nothing to block: it stays on as the safety "
+             "fine-tuned 27B read the periods right, so the guardrail had nothing to block: it stays on as the safety "
              "net."),
 
         # 23
-        *part("Part 3: Business, cost and technical benefits"),
-        # 24
-        h2("Technical benefits: the 4B serves 7.6× more per GPU"),
-        chart("fig_serving"),
-        callout("7.6× the throughput and 7.6× cheaper per token on the same GPU, with lower latency: p95 3.3 s vs 6.4 s at "
-                "each model's capacity, and 1.8 s vs 6.4 s at the same load of 64 requests. The 4B also fits a quarter of "
-                "the H200, so it can share a GPU, run on a smaller one, or run inside a customer's own network; the adapter "
-                "is a small LoRA file on an open model."),
-        note("scripts/bench_serving.py on one H200, each model alone, agent-shaped requests; capacity = the highest "
-             "throughput with p95 ≤ 8 s per call. The fine-tuned 4B was tested at loads up to 1,024 concurrent "
-             "requests; GPU $5.40/h."),
-        # 25
-        h2("In W&B: the serving benchmark"),
-        chart("fig_levels"),
-        note("One benchmark run per model, logged to W&B (serving-bench-<preset>), with every load level in "
-             "runs.summary[\"levels\"]. gpt-oss-120b was tested up to 128 concurrent requests, past its 8 s limit."),
-        live("the serving benchmark runs", VIEWS["serving"]),
-        # added: GPU memory
-        h2("GPU memory: weights and KV cache, on the H200 and on other GPUs"),
-        chart("fig_memory"),
-        md("""- **Measured on the H200 (139.8 GiB):** gpt-oss-120b's weights take 61.4 GiB and the fine-tuned 4B's 7.9 GiB; vLLM's runtime (activations, CUDA graphs, other buffers) adds 3.5 and 2.9 GiB. The rest of each model's share goes to its KV cache, the memory that holds the tokens of the requests in flight.
-- **Both on one H200 (the live demo):** a 20.2 GiB KV cache for gpt-oss-120b (365,845 tokens) and 25.3 GiB for the 4B (174,592 tokens), with 18.6 GiB left free
-- **Alone:** gpt-oss-120b gets a 62.1 GiB KV cache (1,176,417 tokens) and the 4B 109.2 GiB (785,408 tokens). A request here is about 800 tokens, so on the H200 the KV cache is not what limits throughput"""),
-        chart("fig_gpus"),
-        md("""- **Other GPUs are estimated, not run:** each model alone at 90% of the GPU with the same vLLM settings (32k context), minus the weights and runtime measured on the H200; the same arithmetic gives the H200's measured KV caches exactly
-- **80 GB (H100, A100):** gpt-oss-120b fits alone with a 7.9 GiB KV cache (~150k tokens): enough for its measured capacity of 64 concurrent agent requests (~51k tokens), but only 4 full 32k-token contexts. Both models on one 80 GB GPU would leave 3.9 GiB for both KV caches: not workable
-- **The 4B fits every GPU listed,** down to a 24 GB L4 (a 10.6 GiB KV cache, ~76k tokens); gpt-oss-120b needs 80 GB
-- **A100:** vLLM runs gpt-oss-120b's MXFP4 weights on Ampere through fallback kernels (Triton attention, Marlin MXFP4 MoE): it fits one 80 GB A100 but is less optimized than on Hopper or Blackwell
-- **Throughput wasn't measured on other GPUs:** memory bandwidth is the first-order guide to decoding speed; an H100 has 70% of the H200's
-- **Training:** the training run peaked at 110.1 GiB allocated (117.7 GiB on the GPU) with gradient checkpointing off and batches of 4 × 3,072 tokens, so as configured it needs the H200. On an 80 GB GPU, turn gradient checkpointing on (far less memory, slower steps) or halve the batch with gradient accumulation"""),
-        note("vLLM 0.34 start-up logs (results/logs/vllm-*.log: the model's share, weights, activations, CUDA graphs and KV "
-             "cache); training peaks from the W&B training runs. GPU memory and bandwidth from NVIDIA's spec pages (the "
-             "A100's and L4's bandwidth from third-party spec pages); the memory CUDA sees is about 1% under the memory "
-             "sold (139.8 GiB on the H200). gpt-oss-120b on Ampere: vLLM's GPT-OSS recipe."),
+        *part("Part 3: Business and cost"),
         # 26
-        h2("Serving cost: own GPU or per token"),
+        h2("AI cost: per token on W&B Inference"),
         chart("fig_cost"),
-        md("""- **Per token (W&B Inference):** gpt-oss-120b + harness: $0.00075 a question, $0.75 a month for this customer's 1,000 questions: **the cheapest today**
-- **Data must stay in-house:** both models fit one H200; the 4B uses a quarter of it
-- **A dedicated GPU for the 4B:** $3,942 a month; it beats per-token gpt-oss above ~5.2M questions a month
-
-gpt-oss-120b serves 13,752 tokens/s on one H200 (p95 within 6.4 s), yet costs 2× the per-token price, so one GPU never pays. **A dedicated H200 is $3,942 a month; 1,000 questions cost under $1 per token.**"""),
-        note("vLLM 0.34, agent-shaped requests, best throughput with p95 ≤ 8 s per call. GPU $5.40/hour (an external GPU "
-             "vendor's on-demand H200 rate)."),
+        md("""- **gpt-oss-120b + harness:** $0.00075 a question, $0.75 a month for this customer's 1,000 questions: **the cheapest**
+- **The fine-tuned 27B:** $0.0081 a question, 11× gpt-oss-120b: a LoRA is billed at its base model's price, and a dense 27B reads all 27B parameters for every token, where gpt-oss-120b reads 5.1B
+- **Either way the AI is a rounding error:** under $10 a month, against ¥3,000,000 of analyst time (next section)"""),
+        note("W&B Inference list prices (prices.json, from the Forge pricing page): gpt-oss-120b $0.03 / $0.17 per 1M "
+             "input / output tokens, Qwen3.8-27B $0.40 / $3.00. Tokens measured on the factory test: 3 samples a "
+             "question, mean of 3 runs."),
         # 27
         h2("Cost analysis: all the money is analyst time"),
         callout("Monthly saving = today − (escalated work + wrong answers + AI cost). Today: 1,000 × 30 min × ¥6,000/h = "
                 "¥3,000,000 a month."),
         chart("fig_cards"),
         md("""- **So:** a wrong answer costs 17× an escalation: when unsure, escalate, and invest in what raises safe automation (the glossary, the guardrail, fine-tuning)
-- **GPU spend:** about 14 H200-hours at an external GPU vendor, ~$78, for the whole project (incl. 3 idle hours); the training job itself: ~1 GPU-hour, ~$6
+- **GPU spend:** about 17 H200-hours at an external GPU vendor, ~$92 at $5.40 an hour, for the whole project: translating BIRD, serving the models for the evaluations, earlier experiments, idle time. The training job ran on Serverless SFT: 1 h 43 min, about $4.60 at list price
 - **Assumptions:** all invented; measure the customer's volume and time first"""),
 
         # 28
@@ -465,18 +517,18 @@ gpt-oss-120b serves 13,752 tokens/s on one H200 (p95 within 6.4 s), yet costs 2�
              "(Sept 30, 2026)."),
         # 30
         h2("How this project captured the benefits of CoreWeave Forge"),
-        md("""- **One system of record:** every dataset, run, evaluation and trace connected, so you can see what changed and whether it helped. *Here:* sft-mix-v3.1 → the training run → its adapter → its evaluations → the Report; make report rebuilds every number from the logged results, byte for byte.
+        md("""- **One system of record:** every dataset, run, evaluation and trace connected, so you can see what changed and whether it helped. *Here:* sft-mix-v3.1 → the Serverless SFT run → its LoRA → the evaluation runs that loaded it → the Report; make report rebuilds every number from the logged results, byte for byte.
 - **Confidence on your own workload:** evaluate before shipping and keep checking while it runs. *Here:* the factory test, a probe of new phrasings and 3 unseen databases; paired tests decide; 8 Automations watch for regressions and prompt ARIA.
 - **Production behavior feeds the next version:** flagged traces become training data and release-gate evaluations. *Here:* a repeated mistake seen in the evaluation rows (summing downtime for defects) became 42 targeted training examples and a probe of 27 new phrasings that checks it.
-- **Open to any model, framework and cloud:** connect workloads wherever they run, keep assets portable. *Here:* open models served by vLLM on an H200 at an external GPU vendor, Transformers + PEFT training, all tracked in Forge; adapters are plain LoRA files.
+- **Open to any model, framework and cloud:** connect workloads wherever they run, keep assets portable. *Here:* training on Forge's Serverless SFT, serving by vLLM on an H200 at an external GPU vendor, all tracked in Forge; the LoRA is a plain PEFT file that vLLM loads by its W&B name.
 - **Guardrails and agents on the same data:** scorers that block outputs; agents that read your runs. *Here:* the 年度 check runs as a Weave scorer on each draft (0 false alarms on 390 gold queries); Claude Code answered questions over the W&B MCP server."""),
         note("Benefits paraphrased from coreweave.com/products/coreweave-forge, the launch blog and press release (Sept 30, "
              "2026). My first W&B project, built and benchmarked for this demo (not run in production)."),
         # 31
-        h2("What Forge would take off my hands, with credits"),
-        md("""- **Model Distillation (private preview):** Forge's version of what I built by hand: train a small open model on your task, score it head-to-head against the model you run today on your own traffic, move traffic in slices, keep the old model as a reference. *Here:* the fine-tuned 4B vs gpt-oss-120b, paired tests on the same questions, by script.
-- **Serverless SFT:** fine-tuning with nothing to provision, $2.70 per GPU-hour (only active training time is billed). *Here:* a rented H200 at $5.40/h, a watcher script to stop it, and one night of 3 idle GPU hours. Needs a supported base model.
-- **Serverless Inference:** open models from a catalogue, pay per token, traces and evaluations attached. *Here:* two vLLM servers to start before every demo; at per-token prices 1,000 questions a month cost under $1.
+        h2("What Forge took off my hands, and what it would with credits"),
+        md("""- **Serverless SFT (used here):** fine-tuning with nothing to provision: register the model, submit the data, get a W&B run and a LoRA Artifact. *Here:* the job waited 1 h 30 min for its first step (jobs start in the order submitted), then trained 1 h 43 min on one GPU: about $4.60 at the list price of $2.70 per active GPU-hour.
+- **Model Distillation (private preview):** Forge's version of what I built by hand: train a small open model on your task, score it head-to-head against the model you run today on your own traffic, move traffic in slices, keep the old model as a reference. *Here:* the fine-tuned 27B vs gpt-oss-120b, paired tests on the same questions, by script.
+- **Serverless Inference:** open models from a catalogue, pay per token, traces and evaluations attached, and a trained LoRA served by its name. *Here:* vLLM on our H200 loaded the LoRA under that same name; at per-token prices 1,000 questions a month cost under $10.
 - **Agent Lens and ARIA:** Agent Lens scores live traffic and clusters failures (CoreWeave claims 20% better failure detection). ARIA, now GA, analyzes runs and proposes the next experiment. *Here:* failure analysis by script and over MCP; the Automations already send prompts to ARIA."""),
         note("Prices and features from coreweave.com (Forge product pages, Model Distillation page, Forge launch blog), "
              "checked Dec 9, 2026. Not tested here: the account had no inference credits (W&B Inference returned 402)."),
@@ -488,10 +540,10 @@ gpt-oss-120b serves 13,752 tokens/s on one H200 (p95 within 6.4 s), yet costs 2�
         md("""- **More evaluation:** 0 wrong on 117 only bounds the rate at ~3%; showing 1% needs ~380 with no errors; start with 50–100 questions the customer's staff write
 - **Choose thresholds on other questions:** choose on run 1, report on runs 2 and 3
 - **Start on the customer's questions:** draft-for-analyst mode on a new database until an evaluation on their own questions meets the limit
-- **Fine-tune again:** a measure check in the harness, more targeted examples, checkpoints chosen on the probe
-- **Scaling point (optional):** Qwen3-30B-A3B on the same mix (3B active, serves at about the 4B's cost; ~3–4 h, ~$20)
-- **Production:** the fine-tuned 4B on Dedicated Inference (or gpt-oss-120b on Serverless Inference) with the harness on every answer, Agent Lens scoring live traffic, corrected escalations back into training data
-- **Scale:** on a customer's GPUs the same training runs multi-node on SUNK; per token, Serverless SFT"""),
+- **A cheaper student:** the same data on a 3B-active model (Qwen3.6-35B-A3B, also on Serverless SFT), to bring the cost per question near gpt-oss-120b's
+- **Fewer split answers:** training examples for the questions where the 27B's samples disagree (Weave shows them)
+- **Production:** gpt-oss-120b on Serverless Inference with the harness on every answer (the fine-tuned LoRA once it automates as much), Agent Lens scoring live traffic, corrected escalations back into training data
+- **Scale:** Serverless SFT for the next students; on a customer's own GPUs, the same training multi-node on SUNK"""),
         # 35
         *part("Thank you!"),
         p("Ronan Takizawa"),
@@ -539,6 +591,12 @@ def main() -> None:
     import wandb
     api = wandb.Api(timeout=120)
     (RESULTS / "training_run.json").write_text(json.dumps(F.training_run(api, ENTITY, PROJECT), indent=1))
+    data = ROOT / "artifacts" / f"{F.TRAINING_DATA}:v0"  # the training rows the report shows come from this copy
+    if not (data / "sft_mix_v31.jsonl").exists():
+        api.artifact(f"{ENTITY}/{PROJECT}/{F.TRAINING_DATA}:v0", type="dataset").download(root=str(data))
+    if len(F.training_rows()) != 3:
+        raise SystemExit(f"expected 3 training rows from {data}")
+    check()  # again, now with this training run's numbers
     figs = F.draw_all(F.numbers())
     if args.dump:
         F.dump(figs, args.dump)

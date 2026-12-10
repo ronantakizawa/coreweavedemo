@@ -2,8 +2,8 @@
 
   Demo 1 - Deploy decision     evaluation runs grouped by configuration (preset + glossary): business outcome,
                                年度 guardrail, health (latency, errors, judge)
-  Demo 2 - Training            the fine-tuned model's training run (the report shows one model and one run): loss,
-                               efficiency (MFU, tokens/s, memory), GPU system metrics
+  Demo 2 - Training            the fine-tuned model's training run on CoreWeave Serverless SFT (the report shows one
+                               model and one run): loss, learning rate, grad norm, throughput, memory, GPU metrics
   Demo 3 - Serving benchmark   the fine-tuned 4B and gpt-oss-120b: throughput and latency per concurrency level (the
                                measurements; costs are in the report, re-priced with gpu_prices.json)
 
@@ -14,15 +14,16 @@ import argparse
 import os
 
 from _common import ENTITY, PROJECT, require_entity
+from report_figures import TRAINING_RUN  # the fine-tuned model's training run (CoreWeave Serverless SFT)
 
-TRAINING_RUN = "kvb8s6sr"  # local-Qwen3-4B-Instruct-2507-r8-nockpt-mix-v3.1-s0: the fine-tuned model's training run
 SERVING_RUNS = ["nvsd239z", "ajolorlc"]  # serving-bench-vllm-gpt-oss-120b, serving-bench-vllm-qwen3-4b-sft-v3-1
 
 
-def sys_metric(name: str) -> list[str]:
-    """GPU system metrics, under both spellings (system.gpu.0.x in the API, system/gpu.0.x in some app versions);
-    only the one that exists draws."""
-    return [f"system.gpu.0.{name}", f"system/gpu.0.{name}"]
+def worker_gpu(name: str) -> str:
+    """A GPU system metric of the training run, as a pattern: the training job logs it keyed by its worker
+    (system.gpu.0.<name>/l:<worker>; system/gpu.0.x in some app versions). Unkeyed values come from the Mac's
+    client, which only submitted the job."""
+    return rf"^system[./]gpu\.0\.{name}/"
 
 
 def views() -> list:
@@ -56,26 +57,32 @@ def views() -> list:
                 wr.BarPlot(title="LLM judge vs execution accuracy", metrics=["judge_precision", "judge_recall"]),
             ]),
         ])
+    step = "sft/gradient_step"  # the training job logs one row per step against this axis
+    smooth = {"smoothing_factor": 0.8, "smoothing_type": "exponential", "smoothing_show_original": True}
     training = ws.Workspace(
         entity=E, project=P, name="Demo 2 - Training the student",
         runset_settings=ws.RunsetSettings(filters=f"Metric('ID') == '{TRAINING_RUN}'"),
         sections=[
             ws.Section(name="Loss", is_open=True, panels=[
-                wr.LinePlot(title="Training loss", x="train/global_step", y=["train/loss"]),
-                wr.LinePlot(title="Validation loss", x="train/global_step", y=["eval/loss"]),
-                wr.BarPlot(title="Best validation loss", metrics=["eval/best_loss"]),
+                wr.LinePlot(title="Training loss", x=step, y=["sft/loss/train"], **smooth),
+                wr.LinePlot(title="Learning rate", x=step, y=["sft/loss/learning_rate"]),
+                wr.LinePlot(title="Gradient norm", x=step, y=["sft/loss/grad_norm"], **smooth),
             ]),
-            ws.Section(name="Efficiency", is_open=True, panels=[
-                wr.BarPlot(title="MFU (median)", metrics=["perf/mfu_median"]),
-                wr.BarPlot(title="Tokens/s per GPU", metrics=["perf/tokens_per_s_per_gpu"]),
-                wr.BarPlot(title="Peak GPU memory (GiB)", metrics=["perf/max_mem_gib"]),
-                wr.LinePlot(title="MFU per logging window", x="train/global_step", y=["perf/mfu"]),
+            ws.Section(name="Throughput and memory", is_open=True, panels=[
+                wr.LinePlot(title="Tokens per second", x=step, y=["sft/throughput/train_logical_tok_per_s"], **smooth),
+                wr.LinePlot(title="Tokens per step: all, and the ones the loss is on", x=step,
+                            y=["sft/data/gradient_step_nonpadding_logical_tokens",
+                               "sft/data/gradient_step_loss_bearing_tokens"]),
+                wr.LinePlot(title="Peak GPU memory (bytes)", x=step, y=["sft/pipeline/peak_memory_bytes"]),
+                wr.LinePlot(title="Time per step (s)", x=step, y=["sft/pipeline/schedule_wall_s"], **smooth),
             ]),
-            ws.Section(name="GPU (system metrics)", is_open=True, panels=[
-                wr.LinePlot(title="GPU utilization (%)", x="_runtime", y=sys_metric("gpu")),
-                wr.LinePlot(title="Tensor cores active", x="_runtime", y=sys_metric("pipeTensorActive")),
-                wr.LinePlot(title="GPU memory allocated (%)", x="_runtime", y=sys_metric("memoryAllocated")),
-                wr.LinePlot(title="GPU power (W)", x="_runtime", y=sys_metric("powerWatts")),
+            ws.Section(name="GPU (system metrics of the training worker)", is_open=True, panels=[
+                wr.LinePlot(title="GPU utilization (%)", x="WallTime", metric_regex=worker_gpu("gpu")),
+                wr.LinePlot(title="SMs active (%)", x="WallTime", metric_regex=worker_gpu("smActive")),
+                wr.LinePlot(title="Tensor cores active (%)", x="WallTime", metric_regex=worker_gpu("pipeTensorActive")),
+                wr.LinePlot(title="Memory bandwidth in use (%)", x="WallTime", metric_regex=worker_gpu("dramActive")),
+                wr.LinePlot(title="GPU memory allocated (%)", x="WallTime", metric_regex=worker_gpu("memoryAllocated")),
+                wr.LinePlot(title="GPU power (W)", x="WallTime", metric_regex=worker_gpu("powerWatts")),
             ]),
         ])
     serving = ws.Workspace(

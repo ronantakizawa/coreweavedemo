@@ -188,26 +188,32 @@ def test_gate_section():
 
 def test_deck_report_follows_the_deck():
     # the W&B Report tells the deck's story from the agenda to "Thank you!", one section per slide; every figure is a
-    # W&B custom chart over the figures run; no screenshots, no markdown tables, no GPU vendor name
+    # W&B custom chart over the figures run, and the training run's curves are native W&B charts over that run itself;
+    # no screenshots, no markdown tables, no GPU vendor name
     import wandb_workspaces.reports.v2 as wr
     import report_figures as F
     blocks = D.blocks("abc123", "ent/report-figure-x")
     assert isinstance(blocks[0], wr.H2) and blocks[0].text == "Agenda"  # no cover block before the agenda
     parts = [b.text for b in blocks if isinstance(b, wr.H1)]
     assert parts == ["Project overview", "Part 1: The agent and the fine-tuned model", "Part 2: Evaluations and results",
-                     "Part 3: Business, cost and technical benefits", "Part 4: Benefits of CoreWeave Forge",
+                     "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 27 and slides[-1] == "What we'd do next", slides
+    assert len(slides) == 24 and slides[-1] == "What we'd do next", slides
     assert "What changed from the plan, and why" not in slides and "Product feedback" not in slides
     glossary, guardrail = "The glossary: what 年度 means, in six lines", "年度 guardrail: agreeing on the wrong period escalates"
     assert slides.index(glossary) < slides.index(guardrail)  # the terms are explained before the guardrail uses them
-    # the artifact block opens on Overview whatever tab it's given: the lineage is a link to the lineage page
-    assert not any(isinstance(b, wr.WeaveBlockArtifact) for b in blocks) and D.LINEAGE.endswith("/lineage")
+    # the artifact block opens on Overview whatever tab it's given: the lineages are links to the lineage pages
+    assert not any(isinstance(b, wr.WeaveBlockArtifact) for b in blocks)
+    assert D.LINEAGE.endswith("/lineage") and D.LORA_LINEAGE.endswith("/lineage")
     assert no_version_story("\n".join(str(b.text) for b in blocks if hasattr(b, "text")))
     grids = [g for g in blocks if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
+    # the one native grid: the training run's own curves, over the training run
+    native = [g for g in grids if g not in charts]
+    assert len(native) == 1 and all(isinstance(x, wr.LinePlot) for x in native[0].panels), native
+    assert native[0].runsets[0].filters == f"ID == '{F.TRAINING_RUN}'" and len(native[0].panels) == 6
     assert sorted(g.panels[0].query["summaryTable"]["tableKey"] for g in charts) == sorted(F.SIZES)
     assert all(g.panels[0].chart_name == "ent/report-figure-x" and g.hide_run_sets
                and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in charts)
@@ -215,7 +221,7 @@ def test_deck_report_follows_the_deck():
     text = "\n".join(str(b.text) for b in blocks if hasattr(b, "text"))
     assert "|---" not in text and "Nebius" not in text
     md = "\n".join(b.text for b in blocks if isinstance(b, wr.MarkdownBlock))
-    assert "\\$5.40/h" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
+    assert "\\$0.00075" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
 
 
 def test_figures():
@@ -302,10 +308,10 @@ def label_width():
 
 def no_version_story(text: str) -> bool:
     """The report shows one model and one training run: no v1/v2/v3 besides the names of real files and W&B objects
-    (the training data artifact and its run, its pipeline and stats files, the artifact's version in a URL)."""
-    for name in ("sft-mix-v3.1", "mix-v3.1-s0", "pipeline_v31", "mix_v3_stats", "sft_measure_v31", "/v0/"):
+    (the training data artifact, its stats files, an artifact's version in a URL)."""
+    for name in ("sft-mix-v3.1", "mix_v3_stats", "sft_measure_v31"):
         text = text.replace(name, "")
-    return re.search(r"\bv\d", text) is None
+    return re.search(r"\bv\d", re.sub(r"/v\d+/", "/", text)) is None
 
 
 def test_rescore_finds_any_test_set():
