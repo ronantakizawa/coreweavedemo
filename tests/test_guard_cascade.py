@@ -271,8 +271,8 @@ def test_prices():
     prices = load_prices()
     assert not any(k.startswith("_") for k in prices), "metadata keys must not be read as models"
     assert price_for("Qwen/Qwen3.6-35B-A3B", prices) == [0.10, 0.89]
-    # A trained LoRA is billed at Serverless Inference rates: priced as its base model.
-    assert price_for("wandb-artifact:///team/ja-text2sql/ja-sql-s2:step20", prices) == [0.10, 0.89]
+    # A trained LoRA is billed at Serverless Inference rates: priced as its base model (the student, Qwen3.8-27B).
+    assert price_for("wandb-artifact:///team/ja-text2sql/ja-sql-qwen38-27b:step1", prices) == prices["Qwen/Qwen3.8-27B"]
     assert price_for("unknown/model", prices) is None
     print(f"prices: {len(prices)} models; trained LoRA priced as its base model")
 
