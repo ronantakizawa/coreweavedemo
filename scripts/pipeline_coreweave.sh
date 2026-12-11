@@ -7,27 +7,30 @@
 #
 # What it runs (3 samples a question; glossary on unless noted):
 #   factory_eval (117 questions): fine-tuned, untrained and gpt-oss-120b, 3 runs each; the untrained model with the
-#     LLM judge (gpt-oss-120b), since it has the most wrong answers to detect; gpt-oss-120b without the glossary, 1 run
+#     LLM judge (gpt-oss-120b), since it has the most wrong answers to detect; gpt-oss-120b without the glossary, 1 run;
+#     the untrained model with thinking on (the Qwen presets ask for it off, as our vLLM served them), 1 run
 #   factory_probe (27 new phrasings): fine-tuned, 3 runs
 #   manufacturing_ja, spider_dev_ja, bird_dev_ja, bird_dev_ja_flagged: the three models, 1 run each
 # then the lenient rescoring, the paired tests, the cascades and the business report.
 #
 # Usage: V3DB=~/v3db scripts/pipeline_coreweave.sh [> results/logs/coreweave.log 2>&1]
-#   V3DB: the test databases (BIRD dev, works_cycles, beer_factory, Spider dev); CONC: concurrent questions (16)
+#   V3DB: the test databases (BIRD dev, works_cycles, beer_factory, Spider dev); CONC: concurrent questions (6).
+#   Serverless Inference allows 20 requests in flight per user and model, and each question runs its 3 samples at
+#   once: 6 questions stay under it (the LoRA counts against its base model's limit).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 PY=.venv/bin/python
 : "${V3DB:?set V3DB to the local copy of the test databases}"
 export V3DB
 FT=sft-qwen38-27b BASE=qwen3.8-27b BIG=gpt-oss-120b G=-glossary-n3
-CONC=${CONC:-16}
+CONC=${CONC:-6}
 R=results L=results/lenient
 step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; [ $rc -eq 0 ] || echo "===== exit=$rc $*"; return $rc; }
 ev() { step $PY scripts/run_eval.py "$@" || { sleep 60; step $PY scripts/run_eval.py "$@"; }; }
 f() { echo "$R/$1_t${2:-0}.jsonl"; }
 
 # 0. one request per model: stop on 402 (no Inference credit) or a missing preset
-step $PY - $FT $BASE $BIG <<'EOF' || exit 1
+step $PY - $FT $BASE $BIG $BASE-think <<'EOF' || exit 1
 import asyncio, sys
 sys.path[:0] = ["scripts", "src"]
 from _common import WEAVE_PROJECT  # loads .env
@@ -57,6 +60,7 @@ EOF
 ev --models $FT,$BIG --glossary --trials 3 --concurrency $CONC
 ev --models $BASE --glossary --trials 3 --concurrency $CONC --judge $BIG
 ev --models $BIG --concurrency $CONC
+ev --models $BASE-think --glossary --concurrency $CONC
 # 2. the probe
 ev --models $FT --glossary --split factory_probe --trials 3 --concurrency $CONC
 # 3. the unseen databases and the flagged BIRD dev questions

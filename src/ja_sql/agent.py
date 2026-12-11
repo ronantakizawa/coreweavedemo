@@ -273,7 +273,9 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
 
 
 def make_client(base_url: str, api_key_env: str = "WANDB_API_KEY", project: str | None = None) -> AsyncOpenAI:
-    kw = {"base_url": base_url, "api_key": os.environ[api_key_env]}
+    # Serverless Inference allows each user 20 requests in flight per model and answers the rest with 429 at once
+    # (measured Dec 11, 2026). 8 retries (backoff 0.5 s doubling to 8 s) turn a burst into a wait, not a lost sample.
+    kw = {"base_url": base_url, "api_key": os.environ[api_key_env], "max_retries": 8}
     if project:
         kw["project"] = project  # W&B Inference: attributes usage to team/project (OpenAI-Project header)
     return AsyncOpenAI(**kw)

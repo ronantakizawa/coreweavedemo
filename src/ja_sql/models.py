@@ -47,10 +47,16 @@ def presets() -> dict[str, dict]:
         "nemotron-3.5-lightning": {"model_name": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B",
                                    "base_url": WANDB_INFERENCE},
         # Mid-size dense model, and the student: its LoRA from Serverless SFT (train_sft_serverless.py,
-        # Dec 10, 2026: 3,984 steps on sft-mix-v3.1), served by Serverless Inference like any model.
-        "qwen3.8-27b": {"model_name": "Qwen/Qwen3.8-27B", "base_url": WANDB_INFERENCE},
+        # Dec 10, 2026: 3,984 steps on sft-mix-v3.1), served by Serverless Inference like any model. Serverless
+        # Inference runs Qwen3.8 with thinking on unless told otherwise; these ask for it off, as our vLLM served them.
+        "qwen3.8-27b": {"model_name": "Qwen/Qwen3.8-27B", "base_url": WANDB_INFERENCE,
+                        "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
         "sft-qwen38-27b": {"model_name": "wandb-artifact:///ronantakizawa-demo/ja-text2sql/ja-sql-qwen38-27b:step1",
-                           "base_url": WANDB_INFERENCE},
+                           "base_url": WANDB_INFERENCE,
+                           "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
+        # the same base model with thinking on, as vllm-qwen3.8-27b-think: does reasoning beat the fine-tuning?
+        "qwen3.8-27b-think": {"model_name": "Qwen/Qwen3.8-27B", "base_url": WANDB_INFERENCE,
+                              "extra_body": {"chat_template_kwargs": {"enable_thinking": True}}},
         # Large open models for the open-vs-closed comparison.
         "deepseek-v4.1-flash": {"model_name": "deepseek-ai/DeepSeek-V4.1-Flash", "base_url": WANDB_INFERENCE},
         "gpt-oss-120b": {"model_name": "openai/gpt-oss-120b", "base_url": WANDB_INFERENCE},

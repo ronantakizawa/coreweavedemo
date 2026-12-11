@@ -194,7 +194,7 @@ def main() -> None:
                                 "escalation_reason": out.get("escalation_reason"),
                                 **{k: out.get(k, 0) for k in ("steps", "tool_calls", "tool_errors", "truncated",
                                                               "recovered_tool_calls", "input_tokens",
-                                                              "output_tokens", "latency_s")}})
+                                                              "output_tokens", "latency_s", "failed_samples")}})
                 by_cat[r["category"]].append(acc["correct"])
             k = sum(x["correct"] for x in records)
             n = len(records)
@@ -209,6 +209,8 @@ def main() -> None:
                 "recovered_tool_calls": sum(x["recovered_tool_calls"] for x in records),
                 # API failures are reported separately so a rate limit isn't read as a model weakness
                 "api_errors": sum(x["api_error"] for x in records),
+                # samples lost to API errors while the question still got an answer: each one costs a vote
+                "failed_samples": sum(x["failed_samples"] for x in records),
                 "latency_p50_s": lat[n // 2], "latency_p95_s": lat[min(n - 1, int(0.95 * n))],
                 # Categories have different sizes (quarter questions are about a third), so also report
                 # the macro average: every category weighted equally.
