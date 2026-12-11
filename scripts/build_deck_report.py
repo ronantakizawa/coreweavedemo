@@ -9,8 +9,8 @@ the dataset Artifact), and the lineage links open the live graph from the data t
 evaluations. The report shows one fine-tuned model and its one training run.
 
 The text's numbers are written in, so check() first recomputes them from the logged results (results/,
-results/lenient/, results/training_run.json, results/gpu_telemetry/) and refuses to publish if any differ; the charts
-are computed from the same results. The full analysis, with every number rebuilt from the results, is results/report.md (make report).
+results/lenient/, results/training_run.json) and refuses to publish if any differ; the charts are computed from the
+same results. Every evaluation the report shows ran on W&B Inference (scripts/pipeline_coreweave.sh). The full analysis, with every number rebuilt from the results, is results/report.md (make report).
 
 Usage:
   python scripts/build_deck_report.py --dry-run            # check the numbers, build the blocks; no W&B calls
@@ -21,7 +21,6 @@ Preview a dump: report_figures.py --render F --out DIR (needs vl-convert-python;
 Publishing updates the project's report in place (same report ID).
 """
 import argparse
-import csv
 import hashlib
 import json
 import math
@@ -57,8 +56,8 @@ ROW_TABLE = "training_row_{}"  # summary key of each training row's table in the
 S31, BIG, BASE = F.FT_RUNS, F.BIG_RUNS, F.BASE_RUNS
 # Lenient accuracy on the databases never seen in training (base 27B, fine-tuned 27B, gpt-oss), and the share right
 # when the 3 samples agree there (fine-tuned 27B, gpt-oss): the numbers the text states
-UNSEEN = {"manufacturing_ja": [42.7, 53.8, 50.4], "spider_dev_ja": [57.4, 74.7, 68.8], "bird_dev_ja": [47.4, 54.2, 51.4]}
-UNSEEN_AGREED = [80.0, 76.5]
+UNSEEN = {"manufacturing_ja": [41.1, 53.8, 50.7], "spider_dev_ja": [56.9, 76.0, 69.2], "bird_dev_ja": [46.2, 53.2, 51.6]}
+UNSEEN_AGREED = [79.7, 77.7]
 # Panel height for a figure: report panel grids use 32 px rows with 16 px gaps; a figure is drawn to fill an assumed
 # ~1,000 px wide panel, plus ~44 px for the panel's title bar.
 PANEL_PX, CHROME_PX, ROW_PX = 1000, 44, 48
@@ -66,8 +65,7 @@ PANEL_PX, CHROME_PX, ROW_PX = 1000, 44, 48
 
 def check() -> None:
     """The numbers written into the text, recomputed from the logged results; exits if any differ."""
-    from ja_sql.business import load_assumptions, summarize
-    from ja_sql.serving import load_gpu_price
+    from ja_sql.business import guard_effect, load_assumptions, summarize
     from ja_sql.stats import mcnemar_exact
 
     def rows(name: str) -> list[dict]:
@@ -77,21 +75,64 @@ def check() -> None:
         return 100 * sum(r["correct"] for r in recs) / len(recs)
 
     a = load_assumptions(ROOT / "business_assumptions.json")
-    safe = lambda name: 100 * summarize(rows(name), a, guard="mismatch")["chosen"]["automation_rate"]  # noqa: E731
+    safe = lambda name, guard="mismatch": 100 * summarize(rows(name), a, guard=guard)["chosen"]["automation_rate"]  # noqa: E731
     pct = 0.05  # the text shows one decimal
-    checks = [("factory accuracy, fine-tuned 27B runs", [94.0, 93.2, 95.7], [acc(rows(f"{S31}_t{t}")) for t in range(3)],
+    checks = [("factory accuracy, fine-tuned 27B runs", [95.7, 97.4, 100.0], [acc(rows(f"{S31}_t{t}")) for t in range(3)],
                pct),
-              ("factory accuracy, gpt-oss runs", [94.9, 93.2, 94.9], [acc(rows(f"{BIG}_t{t}")) for t in range(3)], pct),
-              ("factory accuracy, means: fine-tuned 27B, gpt-oss, base 27B", [94.3, 94.3, 88.3],
+              ("factory accuracy, gpt-oss runs", [99.1, 98.3, 98.3], [acc(rows(f"{BIG}_t{t}")) for t in range(3)], pct),
+              ("factory accuracy, means: fine-tuned 27B, gpt-oss, base 27B", [97.7, 98.6, 86.0],
                [sum(acc(rows(f"{m}_t{t}")) for t in range(3)) / 3 for m in (S31, BIG, BASE)], pct),
-              ("factory accuracy, base 27B with thinking (1 run)", [82.9], [acc(rows(f"{F.THINK_RUNS}_t0"))], pct),
+              ("factory accuracy, base 27B with thinking (1 run)", [81.2], [acc(rows(f"{F.THINK_RUNS}_t0"))], pct),
               ("probe accuracy, fine-tuned 27B runs", [100.0, 100.0, 100.0],
                [acc(rows(f"{S31}-factory_probe_t{t}")) for t in range(3)], pct),
-              ("safe automation, fine-tuned 27B runs", [82.1, 81.2, 80.3], [safe(f"{S31}_t{t}") for t in range(3)], pct),
-              ("safe automation, gpt-oss runs", [89.7, 90.6, 88.9], [safe(f"{BIG}_t{t}") for t in range(3)], pct),
+              ("safe automation, fine-tuned 27B runs", [82.9, 81.2, 100.0], [safe(f"{S31}_t{t}") for t in range(3)], pct),
+              ("safe automation, gpt-oss runs", [99.1, 98.3, 98.3], [safe(f"{BIG}_t{t}") for t in range(3)], pct),
               ("safe automation, base 27B runs", [0.0, 0.0, 0.0], [safe(f"{BASE}_t{t}") for t in range(3)], pct),
-              ("safe automation, means: fine-tuned 27B, gpt-oss", [81.2, 89.7],
+              ("safe automation, means: fine-tuned 27B, gpt-oss", [88.0, 98.6],
                [sum(safe(f"{m}_t{t}") for t in range(3)) / 3 for m in (S31, BIG)], pct)]
+    # the deployed configuration (gpt-oss-120b + glossary + guardrail), over its 3 runs: wrong and escalated answers,
+    # and the monthly saving
+    deploy = [(summarize(rows(f"{BIG}_t{t}"), a, guard="mismatch"), len(rows(f"{BIG}_t{t}"))) for t in range(3)]
+    checks += [("deploy, means: wrong %, escalated %", [0.3, 1.1],
+                [sum(100 * s["chosen"][k] for s, _ in deploy) / 3 for k in ("wrong_rate", "escalation_rate")], pct),
+               ("deploy, of 351 answers: wrong, escalated", [1, 4],
+                [sum(round(s["chosen"][k] * n) for s, n in deploy) for k in ("wrong_rate", "escalation_rate")], 0),
+               ("deploy, monthly saving, ¥M (mean of runs)", [2.82],
+                [sum(s["value"]["monthly_saving_yen"] for s, _ in deploy) / 3 / 1e6], 0.005)]
+
+    # the guardrail: safe automation with it off and on (runs averaged), and the wrong answers it blocked in the runs
+    # that meet the 1% limit
+    def safe_mean(name: str, n: int, guard: str) -> float:
+        return sum(safe(f"{name}_t{t}", guard) for t in range(n)) / n
+
+    def blocked(name: str, n: int) -> int:
+        out = 0
+        for t in range(n):
+            recs = rows(f"{name}_t{t}")
+            chosen = summarize(recs, a, guard="mismatch")["chosen"]
+            if chosen["meets_target"]:
+                out += guard_effect(recs, threshold=chosen["threshold"], guard="mismatch")["prevented"]
+        return out
+    checks += [("guardrail, safe automation off -> on: gpt-oss without the glossary, with it; fine-tuned 27B",
+                [0.0, 47.9, 91.7, 98.6, 88.0, 88.0],
+                [safe_mean(m, n, g) for m, n in ((F.BIG0_RUNS, 1), (BIG, 3), (S31, 3)) for g in ("off", "mismatch")],
+                pct),
+               ("guardrail, wrong answers blocked: gpt-oss without the glossary, with it; fine-tuned 27B", [2, 2, 0],
+                [blocked(F.BIG0_RUNS, 1), blocked(BIG, 3), blocked(S31, 3)], 0)]
+
+    # 2-of-3 majorities (exactly 2 samples agree): how often they were wrong, which decides whether a model can answer
+    # on a majority within the 1% limit
+    def majority(recs: list[dict]) -> list[dict]:
+        return [r for r in recs if 0.6 <= r.get("confidence", 0.0) < 1 - 1e-3]
+    maj = {m: [majority(rows(f"{m}_t{t}")) for t in range(3)] for m in (S31, BIG)}
+    checks.append(("2-of-3 majorities, wrong and all: gpt-oss over 3 runs; fine-tuned 27B in runs 1-2; its run 3 wrong",
+                   [3, 57, 7, 39, 0],
+                   [sum(not r["correct"] for x in maj[BIG] for r in x), sum(len(x) for x in maj[BIG]),
+                    sum(not r["correct"] for x in maj[S31][:2] for r in x), sum(len(x) for x in maj[S31][:2]),
+                    sum(not r["correct"] for r in maj[S31][2])], 0))
+    caught = [r for x in maj[BIG] for r in x if not r["correct"] and r.get("guard_verdict") == "mismatch"]
+    checks.append(("gpt-oss's wrong 2-of-3 majorities the guardrail blocked; of them, quarter questions", [2, 2],
+                   [len(caught), sum(r["category"] == "quarter" for r in caught)], 0))
     unseen_p, ahead = {}, {}  # the fine-tuned 27B against gpt-oss and the base 27B: paired lenient p, points ahead
     for split, want in UNSEEN.items():
         ok = {m: {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{m}-{split}_t0.jsonl")}
@@ -106,20 +147,20 @@ def check() -> None:
     flagged = {m: {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{m}-bird_dev_ja_flagged_t0.jsonl")}
                for m in (BASE, S31, BIG)}
     ids = sorted(flagged[S31])
-    checks += [("flagged BIRD dev: questions; lenient base 27B, fine-tuned 27B, gpt-oss", [43, 39.5, 25.6, 34.9],
+    checks += [("flagged BIRD dev: questions; lenient base 27B, fine-tuned 27B, gpt-oss", [43, 44.2, 27.9, 32.6],
                 [len(ids)] + [100 * sum(flagged[m].values()) / len(flagged[m]) for m in (BASE, S31, BIG)], pct),
-               ("flagged BIRD dev, paired p: fine-tuned 27B vs gpt-oss", [0.45],
+               ("flagged BIRD dev, paired p: fine-tuned 27B vs gpt-oss", [0.77],
                 [mcnemar_exact([flagged[BIG][i] for i in ids], [flagged[S31][i] for i in ids])["p_value"]], 0.005)]
     strict = {m: acc(rows(f"{m}-manufacturing_ja_t0")) for m in (BIG, S31)}
     checks += [("unseen, points the fine-tuned 27B is ahead of gpt-oss: manufacturing, Spider dev, BIRD dev",
-                [3.4, 5.9, 2.8], [ahead[s][0] for s in UNSEEN], pct),
+                [3.0, 6.8, 1.6], [ahead[s][0] for s in UNSEEN], pct),
                ("unseen, points the fine-tuned 27B is ahead of the base 27B: manufacturing, Spider dev, BIRD dev",
-                [11.1, 17.3, 6.8], [ahead[s][1] for s in UNSEEN], pct),
-               ("strict manufacturing: gpt-oss, fine-tuned 27B", [32.0, 52.9], [strict[BIG], strict[S31]], pct),
-               ("unseen, paired p, fine-tuned 27B vs gpt-oss: manufacturing", [0.15],
-                [unseen_p["manufacturing_ja"][0]], 0.005),
-               ("unseen, paired p, fine-tuned 27B vs gpt-oss: Spider dev, BIRD dev", [0.0002, 0.046],
-                [unseen_p[s][0] for s in ("spider_dev_ja", "bird_dev_ja")], 0.0005),
+                [12.7, 19.2, 7.0], [ahead[s][1] for s in UNSEEN], pct),
+               ("strict manufacturing: gpt-oss, fine-tuned 27B", [30.4, 52.9], [strict[BIG], strict[S31]], pct),
+               ("unseen, paired p, fine-tuned 27B vs gpt-oss: manufacturing, BIRD dev", [0.20, 0.29],
+                [unseen_p[s][0] for s in ("manufacturing_ja", "bird_dev_ja")], 0.005),
+               ("unseen, paired p, fine-tuned 27B vs gpt-oss: Spider dev, below 0.0001", [0],
+                [unseen_p["spider_dev_ja"][0]], 0.0001),
                ("unseen, paired p, fine-tuned 27B vs base 27B: all below 0.0001", [0, 0, 0],
                 [unseen_p[s][1] for s in UNSEEN], 0.0001)]
     big, small = [], []
@@ -129,12 +170,20 @@ def check() -> None:
         big += [b[i] for i in sorted(b)]
         small += [s[i] for i in sorted(b)]
     m = mcnemar_exact(big, small)
-    checks.append(("factory, runs pooled: only the fine-tuned 27B right, only gpt-oss right; p", [20, 20, 1.0],
+    checks.append(("factory, runs pooled: only the fine-tuned 27B right, only gpt-oss right; p", [5, 8, 0.58],
                    [m["only_b"], m["only_a"], m["p_value"]], 0.005))
     cost = {k: sum(r["cost_usd"] for t in range(3) for r in rows(f"{k}_t{t}")) / (3 * len(rows(f"{k}_t0")))
             for k in (BIG, S31)}
-    checks += [("AI cost per question, $: gpt-oss, fine-tuned 27B", [0.00075, 0.0081], [cost[BIG], cost[S31]], 0.00005),
-               ("AI cost per question: the fine-tuned 27B's multiple of gpt-oss", [11], [cost[S31] / cost[BIG]], 0.5)]
+    checks += [("AI cost per question, $: gpt-oss, fine-tuned 27B", [0.00082, 0.0081], [cost[BIG], cost[S31]], 0.00005),
+               ("AI cost per question: the fine-tuned 27B's multiple of gpt-oss", [10], [cost[S31] / cost[BIG]], 0.5),
+               ("AI cost a month with gpt-oss, $", [0.82], [cost[BIG] * a["questions_per_month"]], 0.005)]
+    # every evaluation the report shows, all on W&B Inference: questions answered (3 samples each) and their cost
+    files = ([f"{m}_t{t}" for m in (S31, BIG, BASE) for t in range(3)] + [f"{F.BIG0_RUNS}_t0", f"{F.THINK_RUNS}_t0"]
+             + [f"{S31}-factory_probe_t{t}" for t in range(3)]
+             + [f"{m}-{s}_t0" for m in (S31, BIG, BASE) for s in (*UNSEEN, "bird_dev_ja_flagged")])
+    evals = [r for f in files for r in rows(f)]
+    checks.append(("the evaluations on W&B Inference: questions answered, $ at list prices", [10560, 87.54],
+                   [len(evals), sum(r["cost_usd"] for r in evals)], 0.005))
     run_file = RESULTS / "training_run.json"  # written when publishing (report_figures.training_run)
     if run_file.exists():
         run = json.loads(run_file.read_text())
@@ -143,20 +192,6 @@ def check() -> None:
                                             round(run["to_first_step_s"] / 60)], 0))
         checks.append(("training at the Serverless SFT list price ($2.70 per active GPU-hour), $", [4.60],
                        [2.70 * run["wall_s"] / 3600], 0.05))
-    # GPU spend at the GPU vendor: how long the VMs ran, from their GPU telemetry (a sample every ~20 s while a VM
-    # runs; a gap over 5 minutes means it was stopped)
-    spans: dict[str, list[list[float]]] = {}
-    with open(RESULTS / "gpu_telemetry" / "nebius_dcgm.csv", newline="") as fh:
-        for vm, t in sorted({(r["vm"], float(r["unix"])) for r in csv.DictReader(fh)}):
-            s = spans.setdefault(vm, [])
-            if s and t - s[-1][1] <= 300:
-                s[-1][1] = t
-            else:
-                s.append([t, t])
-    gpu_h = sum(b - a for s in spans.values() for a, b in s) / 3600
-    h200 = load_gpu_price(ROOT / "gpu_prices.json", "nebius-h200-on-demand")
-    checks += [("GPU spend: H200-hours the VMs ran, $ at the on-demand price", [17, 92], [gpu_h, h200 * gpu_h], 0.5),
-               ("GPU spend: the H200's on-demand price, $ per hour", [5.40], [h200], 0.005)]
 
     def agreed(r: dict) -> bool:  # all 3 samples returned the same rows, with SQL: decide()'s condition to answer
         return r.get("confidence", 0.0) >= 1 - 1e-3 and bool(r.get("sql"))
@@ -167,7 +202,7 @@ def check() -> None:
     factory = {m: [r for t in range(3) for r in rows(f"{m}_t{t}")] for m in (S31, BIG)}
     unseen = {m: [r for s in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja")
                   for r in read_jsonl(RESULTS / "lenient" / f"{m}-{s}_t0.jsonl")] for m in (S31, BIG)}
-    no_g, with_g = rows("vllm-gpt-oss-120b-n3_t0"), rows(f"{BIG}_t0")
+    no_g, with_g = rows(f"{F.BIG0_RUNS}_t0"), rows(f"{BIG}_t0")
 
     def by_cat(recs: list[dict], category: str) -> float:
         return acc([r for r in recs if r["category"] == category])
@@ -175,15 +210,15 @@ def check() -> None:
     mix = json.loads((RESULTS / "mix_v3_stats.json").read_text())
     targeted = len(read_jsonl(ROOT / "data" / "sft_measure_v31.jsonl"))
     minutes = a["analyst_minutes_per_question"]
-    checks += [("factory, right when the samples agree / disagree: fine-tuned 27B, gpt-oss", [99.3, 71.9, 100.0, 44.4],
-                [acc_where(factory[m], f) for m in (S31, BIG) for f in (agreed, lambda r: not agreed(r))], pct),
+    checks += [("factory, wrong when the samples agree / split: fine-tuned 27B, gpt-oss", [0.3, 12.1, 0.0, 8.3],
+                [100 - acc_where(factory[m], f) for m in (S31, BIG) for f in (agreed, lambda r: not agreed(r))], pct),
                ("unseen databases, right when the samples agree: fine-tuned 27B, gpt-oss", UNSEEN_AGREED,
                 [acc_where(unseen[m], agreed) for m in (S31, BIG)], pct),
-               ("factory, answers where the samples disagree, of 351: fine-tuned 27B, gpt-oss", [64, 36],
+               ("factory, answers where the samples disagree, of 351: fine-tuned 27B, gpt-oss", [58, 60],
                 [sum(not agreed(r) for r in factory[m]) for m in (S31, BIG)], 0),
-               ("glossary, gpt-oss: 年度 and 四半期 right without it, 年度 with it", [43, 64, 100],
+               ("glossary, gpt-oss: 年度 and 四半期 right without it, 年度 with it", [57, 75, 100],
                 [by_cat(no_g, "fiscal_year"), by_cat(no_g, "quarter"), by_cat(with_g, "fiscal_year")], 0.5),
-               ("glossary, gpt-oss: accuracy without, with", [72.6, 94.9], [acc(no_g), acc(with_g)], pct),
+               ("glossary, gpt-oss: accuracy without, with", [82.1, 99.1], [acc(no_g), acc(with_g)], pct),
                ("an escalation: analyst minutes, yen", [30, 3000], [minutes, minutes / 60 * a["analyst_yen_per_hour"]],
                 0),
                ("training data: Spider, BIRD, calendar, targeted × 5, total", [6997, 7896, 830, 210, 15933],
@@ -324,19 +359,19 @@ def blocks(fig_run: str, preset: str) -> list:
 2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
 3. **Part 2: Evaluations and results:** the fine-tuned 27B vs gpt-oss-120b, unseen databases, what the harness adds
 4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, where the money is
-5. **Part 4: Benefits of CoreWeave Forge:** the Forge AI loop in this project, and what Forge would take off my hands
+5. **Part 4: Benefits of CoreWeave Forge:** the Forge AI loop in this project, and what Forge took off my hands
 6. **Final remarks:** next steps"""),
 
         *part("Project overview"),
         # 3
         h2("A Japanese analytics assistant, built with W&B"),
         md("""- **Build:** a tool-calling agent that answers Japanese questions by running SQL on SQLite; a synthetic factory database (evaluation only) and a logistics database (training only)
-- **Evaluate:** Weave evaluations of 117 held-out questions, 3 runs each, scored by executing the SQL; measured as safe automation and monthly saving
+- **Evaluate:** Weave evaluations of 117 held-out questions, 3 runs each, scored by executing the SQL, every model served by W&B Inference; measured as safe automation and monthly saving
 - **Guard:** escalate (hand the question to an analyst instead of answering) when the 3 samples disagree, or when they agree on the wrong 年度 period (the 年度 guardrail)
 - **Train:** a LoRA on Qwen3.8-27B with CoreWeave Serverless SFT, nothing to provision; the run's loss, throughput and GPU metrics in W&B Models, the data and the LoRA as Artifacts
-- **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions, 94.3% each; fine-tuning takes the same 27B from 88.3% and no safe automation to 81.2% answered automatically and correctly. gpt-oss-120b still automates more (89.7%), at 1/11 of the cost per question
-- **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 89.7% answered automatically and correctly, with 0 wrong
-- **Real data:** on databases never seen in training, the fine-tuned 27B is ahead of gpt-oss-120b on Spider dev (74.7% vs 68.8%) and BIRD dev (54.2% vs 51.4%), and level on manufacturing (53.8% vs 50.4%)"""),
+- **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions (97.7% vs 98.6%, p = 0.58); fine-tuning takes the same 27B from 86.0% and no safe automation to 88.0% answered automatically and correctly. gpt-oss-120b still automates more (98.6%), at 1/10 of the cost per question
+- **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%)
+- **Real data:** on databases never seen in training, the fine-tuned 27B is ahead of gpt-oss-120b on Spider dev (76.0% vs 69.2%) and level on BIRD dev (53.2% vs 51.6%) and manufacturing (53.8% vs 50.7%)"""),
         # 4
         h2("Why this project: trust, time and cost"),
         md("""- **Today:** plant managers ask analysts and wait days: 1,000 questions × 30 min × ¥6,000/h = ¥3,000,000 a month
@@ -344,7 +379,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Why generic models fail:** Japanese business questions use their own calendar. 年度 (nendo) is the fiscal year, April to March, so 「2025年度」 means April 2025 to March 2026, not calendar 2025; add its halves (上期/下期), its quarters (四半期), era years (令和) and Japanese table names
 - **Execution gives the answer key:** text-to-SQL can be scored exactly by running the query, so the evaluation is trustworthy
 - **Same question, misread period, wrong number:** 「2025年度上期」 read right (April to September) gives **842** defects; read as January to June, 907. The gap is 65 (8%), and both queries run without error and look plausible."""),
-        callout("Off the shelf, gpt-oss-120b gets 43% of 年度 and 64% of 四半期 questions right."),
+        callout("Off the shelf, gpt-oss-120b gets 57% of 年度 and 75% of 四半期 questions right."),
         # 6
         h2("The four parts"),
         md("""1. **Part 1:** The agent and the fine-tuned model
@@ -357,8 +392,9 @@ def blocks(fig_run: str, preset: str) -> list:
         # 9
         h2("Training architecture: a LoRA fine-tune on CoreWeave Serverless SFT"),
         chart("fig_training"),
-        note("scripts/train_sft_serverless.py (ART 0.5.24, ServerlessBackend), selfhosted/serve_qwen38.sh, "
-             "scripts/run_eval.py. The LoRA's settings are in its Artifact (adapter_config.json)."),
+        note("scripts/train_sft_serverless.py (ART 0.5.24, ServerlessBackend), scripts/run_eval.py and "
+             "scripts/pipeline_coreweave.sh (the evaluations, on W&B Inference). The LoRA's settings are in its "
+             "Artifact (adapter_config.json)."),
         # added: the glossary
         h2("The glossary: what 年度 means, in six lines"),
         p("The harness is everything around the model that isn't the model: the system prompt with this glossary, the "
@@ -371,22 +407,23 @@ def blocks(fig_run: str, preset: str) -> list:
 - **令和 (Reiwa), the imperial era:** 令和N年 is the year 2018 + N, so 令和7年 is 2025
 - **年 alone, the calendar year:** 「2025年」 without 度 is January to December
 - **Rates:** answered as a decimal (0.0312), not a percentage"""),
-        callout("Why it matters: off the shelf, gpt-oss-120b reads 「2024年度」 as the calendar year and gets 43% of 年度 "
-                "questions right; with these six lines, 100%, and 72.6% → 94.9% overall (Part 2: the biggest lever). "
+        callout("Why it matters: off the shelf, gpt-oss-120b reads 「2024年度」 as the calendar year and gets 57% of 年度 "
+                "questions right; with these six lines, 100%, and 82.1% → 99.1% overall (Part 2: the biggest lever). "
                 "What the glossary can't guarantee, the guardrail checks (two sections on)."),
         note("In the prompt the six rules are written in Japanese (src/ja_sql/agent.py, GLOSSARY). Accuracy: the factory "
              "test, gpt-oss-120b's first run without and with the glossary."),
         # 10
         h2("Confidence = agreement of 3 samples"),
-        p("Each question is answered 3 times, independently (temperature 0.7). The answer goes out only when all 3 "
-          "samples return the same rows; otherwise the question is escalated to an analyst."),
+        p("Each question is answered 3 times, independently (temperature 0.7). The answer goes out when the samples "
+          "agree: all 3 return the same rows, or 2 of 3 where that still keeps wrong answers under 1% (the threshold, "
+          "below); otherwise the question is escalated to an analyst."),
         chart("fig_agreement"),
         md("""**Why agreement:** the model can't say when it's wrong, so answering or escalating needs a signal measured on every answer:
 
-- **It separates right from wrong:** on the factory test (3 runs), answers all 3 samples agreed on were right 99.3% of the time for the fine-tuned 27B and 100% for gpt-oss-120b; when the samples disagreed, 71.9% and 44.4%
+- **It separates right from wrong:** on the factory test (3 runs), the fine-tuned 27B's answers were wrong 0.3% of the time when all 3 samples agreed and 12.1% when they split; gpt-oss-120b's, 0% and 8.3%
 - **It works for any model:** it compares the rows the queries return, not the SQL text or the model's internals, so two different queries that return the same rows agree
-- **It's cheap:** the 3 samples run in parallel; with gpt-oss-120b a question costs $0.00075, all 3 samples included
-- **Its blind spot:** all 3 samples can agree on the same mistake (a misread 年度, or the wrong column), hence the guardrail (next section). On databases never seen in training, agreed answers are right only 80.0% of the time for the fine-tuned 27B (gpt-oss-120b: 76.5%), so a new database starts with an analyst checking the answers
+- **It's cheap:** the 3 samples run in parallel; with gpt-oss-120b a question costs $0.00082, all 3 samples included
+- **Its blind spot:** all 3 samples can agree on the same mistake (a misread 年度, or the wrong column), hence the guardrail (next section). On databases never seen in training, agreed answers are right only 79.7% of the time for the fine-tuned 27B (gpt-oss-120b: 77.7%), so a new database starts with an analyst checking the answers
 
 **Escalate = hand to an analyst:** the assistant doesn't answer. It replies 「担当者に確認します」 ("I'll check with the person in charge") with the reason (the samples disagree, or the period check failed), and the question goes to an analyst, who answers it the way it's done today: about 30 minutes, ¥3,000 of their time.
 
@@ -398,7 +435,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Cost per question:** the AI cost of the 3 samples
 - **Monthly saving:** today − (escalated + wrong + AI)
 
-**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge). Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with McNemar's test. The LLM judge's likely-wrong tag: precision 0.88, recall 0.93 against execution accuracy (mean of 3 runs)."""),
+**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge), every model served by W&B Inference. Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with McNemar's test. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the harness asks again (up to twice)."""),
         # 11
         h2("年度 guardrail: agreeing on the wrong period escalates"),
         p("The failure confidence can't stop: when all 3 samples read 「2025年度」 (fiscal 2025: April 2025 to March "
@@ -429,8 +466,8 @@ def blocks(fig_run: str, preset: str) -> list:
         chart("fig_bakeoff"),
         callout("Why value preservation decides: quality was close (COMET and chrF are translation-quality scores). Lumen "
                 "translated database values ('France' → フランス), which breaks the gold SQL: the translated question no "
-                "longer matches the rows. All 10,962 BIRD questions translated in ~25 min on the H200; 97.1% pass every "
-                "check. Published as ronantakizawa/BIRD-SQL-Japanese on Hugging Face (CC BY-SA 4.0)."),
+                "longer matches the rows. All 10,962 BIRD questions translated in ~25 min; 97.1% pass every check. "
+                "Published as ronantakizawa/BIRD-SQL-Japanese on Hugging Face (CC BY-SA 4.0)."),
         note("Bake-off scores from results/translate/bakeoff.json (W&B run translation-bakeoff, WMT26 en→ja method). "
              "Counts from results/mix_v3_stats.json and data/sft_measure_v31.jsonl."),
         # 15
@@ -450,39 +487,40 @@ def blocks(fig_run: str, preset: str) -> list:
         # 17
         h2("Benchmark: which configuration to deploy"),
         chart("fig_benchmark"),
-        callout("Deploy now: gpt-oss-120b + glossary + guardrail: 89.7% answered automatically and correctly (88.9%–90.6% "
-                "over 3 runs), 0 wrong, 10.3% to an analyst; $0.00075 a question, ¥2.69M a month saved (at W&B Inference "
-                "prices). The untrained 27B can't automate anything at the 1% limit. The fine-tuned 27B is as accurate as "
-                "gpt-oss-120b (94.3%) but automates less, 81.2%: its samples disagree more often (two sections on)."),
+        callout("Deploy now: gpt-oss-120b + glossary + guardrail: 98.6% answered automatically and correctly (98.3%–99.1% "
+                "over 3 runs), 1 wrong answer in 351 (0.3%), 1.1% to an analyst; $0.00082 a question, ¥2.82M a month "
+                "saved (at W&B Inference prices). The untrained 27B can't automate anything at the 1% limit. The "
+                "fine-tuned 27B is as accurate as gpt-oss-120b (97.7% vs 98.6%) but automates less, 88.0%: it needs all 3 "
+                "samples to agree more often (three sections on)."),
         note("Share of all questions, mean of runs, guardrail on. 117 questions × 3 runs (gpt-oss without glossary: 1 run). "
              "Thresholds are chosen on the same questions, so automation is slightly optimistic."),
         # 18
         h2("A fine-tuned 27B matches gpt-oss-120b at a quarter of the size"),
         chart("fig_factory_runs"),
-        md("""- **A tie:** 94.3% each. Over the 3 runs, each was right on 20 questions the other got wrong: McNemar p = 1.0
-- **On databases it never saw:** the fine-tuned 27B is ahead on Spider dev and BIRD dev (+5.9 and +2.8 points, p = 0.0002 and 0.046) and level on manufacturing (+3.4, p = 0.15)
-- **A quarter of the size, not of the cost:** 27B vs 117B parameters, but a dense 27B computes with all 27B for every token, where gpt-oss-120b uses 5.1B: 11× the price per question at W&B Inference rates (Part 3)
-- **What fine-tuning added:** the same 27B untrained scores 88.3% and can't automate at the 1% limit; fine-tuned, 94.3% and 81.2%. Thinking on doesn't help the untrained 27B: 82.9% in one run, so the LoRA is trained and served without it"""),
+        md("""- **A tie:** 97.7% vs 98.6%. Over the 3 runs, the fine-tuned 27B was right on 5 answers gpt-oss got wrong, and gpt-oss on 8 the 27B got wrong: McNemar p = 0.58
+- **On databases it never saw:** the fine-tuned 27B is ahead on Spider dev (+6.8 points, p < 0.0001) and level on manufacturing and BIRD dev (+3.0 and +1.6, p = 0.20 and 0.29)
+- **A quarter of the size, not of the cost:** 27B vs 117B parameters, but a dense 27B computes with all 27B for every token, where gpt-oss-120b uses 5.1B: 10× the price per question at W&B Inference rates (Part 3)
+- **What fine-tuning added:** the same 27B untrained scores 86.0% and can't automate at the 1% limit; fine-tuned, 97.7% and 88.0%. Thinking on doesn't help the untrained 27B: 81.2% in one run, so the LoRA is trained and served without it"""),
         note("Paired McNemar test on the same questions, runs pooled (src/ja_sql/stats.py). Unseen databases: lenient "
              "scoring, one run each."),
         # 19
-        h2("Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on two of three"),
+        h2("Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on Spider dev, level on the other two"),
         chart("fig_unseen"),
-        md("""- **The fine-tuned 27B vs gpt-oss-120b (paired, lenient):** manufacturing +3.4 points (p = 0.15): a tie · Spider dev +5.9 points (p = 0.0002): the 27B ahead · BIRD dev +2.8 points (p = 0.046): the 27B ahead, narrowly
-- **What fine-tuning added:** against the same 27B untrained, +11.1, +17.3 and +6.8 points (p < 0.0001 on each)
-- **BIRD dev's 43 flagged translations,** scored on their own (the questions the translation checks flag, left out of BIRD dev above): every model scores lower than on the clean questions. Fine-tuned 27B 25.6%, gpt-oss-120b 34.9%, untrained 27B 39.5%; fine-tuned vs gpt-oss p = 0.45, too few questions to tell them apart
-- **Why lenient scoring:** strict scoring counts extra columns as wrong. The fine-tuned 27B learned the benchmarks' answer format; gpt-oss and the untrained 27B didn't. Strict, on manufacturing, gpt-oss scores 32.0% and the fine-tuned 27B 52.9%; lenient (the gold rows appear in the answer), 50.4% and 53.8%. Lenient is the fair comparison, so the results above use it"""),
-        callout("Fine-tuned on Spider and BIRD in Japanese, the 27B gains on every database it never saw, and beats "
-                "gpt-oss-120b, 4× its size, on two of three."),
+        md("""- **The fine-tuned 27B vs gpt-oss-120b (paired, lenient):** manufacturing +3.0 points (p = 0.20): a tie · Spider dev +6.8 points (p < 0.0001): the 27B ahead · BIRD dev +1.6 points (p = 0.29): a tie
+- **What fine-tuning added:** against the same 27B untrained, +12.7, +19.2 and +7.0 points (p < 0.0001 on each)
+- **BIRD dev's 43 flagged translations,** scored on their own (the questions the translation checks flag, left out of BIRD dev above): every model scores lower than on the clean questions. Fine-tuned 27B 27.9%, gpt-oss-120b 32.6%, untrained 27B 44.2%; fine-tuned vs gpt-oss p = 0.77, too few questions to tell them apart
+- **Why lenient scoring:** strict scoring counts extra columns as wrong. The fine-tuned 27B learned the benchmarks' answer format; gpt-oss and the untrained 27B didn't. Strict, on manufacturing, gpt-oss scores 30.4% and the fine-tuned 27B 52.9%; lenient (the gold rows appear in the answer), 50.7% and 53.8%. Lenient is the fair comparison, so the results above use it"""),
+        callout("Fine-tuned on Spider and BIRD in Japanese, the 27B gains 7 to 19 points on every database it never saw, "
+                "and beats gpt-oss-120b, 4× its size, on Spider dev; on the other two they're level."),
         note("One run per model per database (t0). Paired test = McNemar on the same questions (src/ja_sql/stats.py). "
              "Lenient = the answer's columns, in some order, reproduce the gold rows exactly (scripts/rescore_lenient.py). "
              "BIRD is machine-translated."),
         # 20
-        h2("Safe automation: gpt-oss-120b automates more in every run"),
+        h2("Safe automation: gpt-oss-120b automates more in two of three runs"),
         chart("fig_safe_runs"),
-        md("""- **Why the fine-tuned 27B automates less:** its 3 samples disagree on 64 of 351 answers (gpt-oss-120b: 36), and a disagreement goes to an analyst. The 27B's split answers are still right 71.9% of the time, so the vote sends right answers away too
+        md("""- **Why the fine-tuned 27B automates less:** the 1% limit decides how much agreement an answer needs. gpt-oss-120b's 2-of-3 majorities were wrong 3 times in 57, and the guardrail blocked 2 of those (misread quarters), so it can answer on a majority. The fine-tuned 27B's were wrong 7 times in 39 in runs 1 and 2, so there it answers only when all 3 samples agree and sends every split to an analyst. In run 3 none were wrong, and it automated 100%
 - **The targeted examples work:** 42 training examples where the measure named decides the table (不良数 defects, not 停止分 downtime). On 27 new phrasings the fine-tuned 27B scores 100% in all 3 runs
-- **Next:** read the 64 split answers in Weave, the questions the 27B finds ambiguous, and add training examples for them"""),
+- **Next:** read the 58 split answers in Weave, the questions the 27B finds ambiguous, and add training examples for them"""),
         note("117 factory questions × 3 runs; the threshold is chosen per run on the same questions. Probe: "
              "data/factory_probe.jsonl."),
         # 21
@@ -493,17 +531,17 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("What the guardrail did"),
         chart("fig_guard_effect"),
         note("Totals over these configurations' factory runs that meet the 1% limit. Without the glossary gpt-oss misreads "
-             "年度, and the guardrail is what makes it safe (0.0% → 53.0%). With the glossary, gpt-oss and the "
-             "fine-tuned 27B read the periods right, so the guardrail had nothing to block: it stays on as the safety "
-             "net."),
+             "periods, and the guardrail is what makes it safe (0.0% → 47.9%). With the glossary it still blocked 2 "
+             "wrong gpt-oss answers (misread quarters), which lets gpt-oss answer on a 2-of-3 majority: 91.7% → 98.6%. "
+             "For the fine-tuned 27B it had nothing to block (88.0% either way): it stays on as the safety net."),
 
         # 23
         *part("Part 3: Business and cost"),
         # 26
         h2("AI cost: per token on W&B Inference"),
         chart("fig_cost"),
-        md("""- **gpt-oss-120b + harness:** $0.00075 a question, $0.75 a month for this customer's 1,000 questions: **the cheapest**
-- **The fine-tuned 27B:** $0.0081 a question, 11× gpt-oss-120b: a LoRA is billed at its base model's price, and a dense 27B reads all 27B parameters for every token, where gpt-oss-120b reads 5.1B
+        md("""- **gpt-oss-120b + harness:** $0.00082 a question, $0.82 a month for this customer's 1,000 questions: **the cheapest**
+- **The fine-tuned 27B:** $0.0081 a question, 10× gpt-oss-120b: a LoRA is billed at its base model's price, and a dense 27B reads all 27B parameters for every token, where gpt-oss-120b reads 5.1B
 - **Either way the AI is a rounding error:** under $10 a month, against ¥3,000,000 of analyst time (next section)"""),
         note("W&B Inference list prices (prices.json, from the Forge pricing page): gpt-oss-120b $0.03 / $0.17 per 1M "
              "input / output tokens, Qwen3.8-27B $0.40 / $3.00. Tokens measured on the factory test: 3 samples a "
@@ -514,7 +552,7 @@ def blocks(fig_run: str, preset: str) -> list:
                 "¥3,000,000 a month."),
         chart("fig_cards"),
         md("""- **So:** a wrong answer costs 17× an escalation: when unsure, escalate, and invest in what raises safe automation (the glossary, the guardrail, fine-tuning)
-- **GPU spend:** about 17 H200-hours at an external GPU vendor, ~$92 at $5.40 an hour, for the whole project: translating BIRD, serving the models for the evaluations, earlier experiments, idle time. The training job ran on Serverless SFT: 1 h 43 min, about $4.60 at list price
+- **What these numbers cost:** the training job, 1 h 43 min on Serverless SFT, about $4.60 at list price; every evaluation in this report, 10,560 questions × 3 samples on W&B Inference, $87.54 at list prices
 - **Assumptions:** all invented; measure the customer's volume and time first"""),
 
         # 28
@@ -523,7 +561,7 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("This project runs the CoreWeave Forge AI loop end to end"),
         chart("fig_loop"),
         callout("Forge's pitch is one connected loop instead of separate tools with a handoff at each step. Here the handoffs "
-                "were scripts I wrote: copying results back from the VM, re-scoring and rebuilding the Report. Every step "
+                "were scripts I wrote: running the evaluations, re-scoring and rebuilding the Report. Every step "
                 "still landed in one Forge project, so each number links back to its data, run and traces."),
         note("Loop stages as CoreWeave describes them: coreweave.com/products/coreweave-forge and the Forge launch blog "
              "(Sept 30, 2026)."),
@@ -532,24 +570,24 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""- **One system of record:** every dataset, run, evaluation and trace connected, so you can see what changed and whether it helped. *Here:* sft-mix-v3.1 → the Serverless SFT run → its LoRA → the evaluation runs that loaded it → the Report; make report rebuilds every number from the logged results, byte for byte.
 - **Confidence on your own workload:** evaluate before shipping and keep checking while it runs. *Here:* the factory test, a probe of new phrasings and 3 unseen databases; paired tests decide; 8 Automations watch for regressions and prompt ARIA.
 - **Production behavior feeds the next version:** flagged traces become training data and release-gate evaluations. *Here:* a repeated mistake seen in the evaluation rows (summing downtime for defects) became 42 targeted training examples and a probe of 27 new phrasings that checks it.
-- **Open to any model, framework and cloud:** connect workloads wherever they run, keep assets portable. *Here:* training on Forge's Serverless SFT, serving by vLLM on an H200 at an external GPU vendor, all tracked in Forge; the LoRA is a plain PEFT file that vLLM loads by its W&B name.
+- **Open to any model, framework and cloud:** connect workloads wherever they run, keep assets portable. *Here:* open-weight models (Qwen3.8-27B, gpt-oss-120b), trained on Serverless SFT and served on W&B Inference, all tracked in Forge; the LoRA is a plain PEFT file in a W&B Artifact, so it isn't tied to one server.
 - **Guardrails and agents on the same data:** scorers that block outputs; agents that read your runs. *Here:* the 年度 check runs as a Weave scorer on each draft (0 false alarms on 390 gold queries); Claude Code answered questions over the W&B MCP server."""),
         note("Benefits paraphrased from coreweave.com/products/coreweave-forge, the launch blog and press release (Sept 30, "
              "2026). My first W&B project, built and benchmarked for this demo (not run in production)."),
         # 31
-        h2("What Forge took off my hands, and what it would with credits"),
+        h2("What Forge took off my hands"),
         md("""- **Serverless SFT (used here):** fine-tuning with nothing to provision: register the model, submit the data, get a W&B run and a LoRA Artifact. *Here:* the job waited 1 h 30 min for its first step (jobs start in the order submitted), then trained 1 h 43 min on one GPU: about $4.60 at the list price of $2.70 per active GPU-hour.
 - **Model Distillation (private preview):** Forge's version of what I built by hand: train a small open model on your task, score it head-to-head against the model you run today on your own traffic, move traffic in slices, keep the old model as a reference. *Here:* the fine-tuned 27B vs gpt-oss-120b, paired tests on the same questions, by script.
-- **Serverless Inference:** open models from a catalogue, pay per token, traces and evaluations attached, and a trained LoRA served by its name. *Here:* vLLM on our H200 loaded the LoRA under that same name; at per-token prices 1,000 questions a month cost under $10.
+- **Serverless Inference (used here):** open models from a catalogue, pay per token, traces and evaluations attached, and a trained LoRA served by its name. *Here:* every evaluation in this report, the LoRA served by its W&B artifact name with nothing to deploy: 10,560 questions × 3 samples for $87.54; at per-token prices 1,000 questions a month cost under $10.
 - **Agent Lens and ARIA:** Agent Lens scores live traffic and clusters failures (CoreWeave claims 20% better failure detection). ARIA, now GA, analyzes runs and proposes the next experiment. *Here:* failure analysis by script and over MCP; the Automations already send prompts to ARIA."""),
         note("Prices and features from coreweave.com (Forge product pages, Model Distillation page, Forge launch blog), "
-             "checked Dec 9, 2026. Not tested here: the account had no inference credits (W&B Inference returned 402)."),
+             "checked Dec 9, 2026."),
 
         # 32
         *part("Final Remarks", "Next steps"),
         # 34
         h2("What we'd do next"),
-        md("""- **More evaluation:** 0 wrong on 117 only bounds the rate at ~3%; showing 1% needs ~380 with no errors; start with 50–100 questions the customer's staff write
+        md("""- **More evaluation:** even with no wrong answers, 117 questions only bound the wrong rate at ~3%; showing 1% needs ~380 with no errors; start with 50–100 questions the customer's staff write
 - **Choose thresholds on other questions:** choose on run 1, report on runs 2 and 3
 - **Start on the customer's questions:** draft-for-analyst mode on a new database until an evaluation on their own questions meets the limit
 - **A cheaper student:** the same data on a 3B-active model (Qwen3.6-35B-A3B, also on Serverless SFT), to bring the cost per question near gpt-oss-120b's

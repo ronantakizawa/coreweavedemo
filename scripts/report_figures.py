@@ -38,12 +38,11 @@ TRAINING_DATA = "sft-mix-v3.1"  # the fine-tuned model's training data (W&B Arti
 # ID is its name; it logs one row per step under sft/* (x axis sft/gradient_step) and its LoRA as this Artifact.
 TRAINING_RUN = "ja-sql-qwen38-27b"
 TRAINING_LORA = "ja-sql-qwen38-27b:v1"  # alias step1: the end of the epoch
-# The results the report compares (run_eval.py names; _t0.._t2 = runs 1-3): the fine-tuned 27B, the same 27B
-# untrained, gpt-oss-120b with and without the glossary (Dec 8-9, same GPU and harness), and the untrained 27B with
-# thinking on (one run)
-FT_RUNS, BIG_RUNS, BASE_RUNS = ("vllm-sft-qwen38-27b-glossary-n3", "vllm-gpt-oss-120b-glossary-n3",
-                                "vllm-qwen3.8-27b-glossary-n3")
-BIG0_RUNS, THINK_RUNS = "vllm-gpt-oss-120b-n3", "vllm-qwen3.8-27b-think-glossary-n3"
+# The results the report compares (run_eval.py names; _t0.._t2 = runs 1-3), every model served by W&B Inference with
+# the same harness (scripts/pipeline_coreweave.sh, Dec 12, 2026): the fine-tuned 27B, the same 27B untrained,
+# gpt-oss-120b with and without the glossary, and the untrained 27B with thinking on (one run)
+FT_RUNS, BIG_RUNS, BASE_RUNS = "sft-qwen38-27b-glossary-n3", "gpt-oss-120b-glossary-n3", "qwen3.8-27b-glossary-n3"
+BIG0_RUNS, THINK_RUNS = "gpt-oss-120b-n3", "qwen3.8-27b-think-glossary-n3"
 
 
 def tw(s: str, size: float) -> float:
@@ -241,47 +240,51 @@ def fig_inference() -> Fig:
 
 
 def fig_training() -> Fig:
-    """The training job on CoreWeave Serverless SFT (scripts/train_sft_serverless.py), and where its outputs go."""
+    """The training job on CoreWeave Serverless SFT (scripts/train_sft_serverless.py), where its outputs go, and how the
+    LoRA is evaluated: W&B Inference serves it by its artifact name to the agent running on the Mac."""
     f = Fig(1000, 590)
-    column(f, 0, 0, 268, 450, "Our side", "the Mac submits; an H200 VM evaluates")
-    column(f, 286, 0, 400, 450, "CoreWeave Serverless Training", "Forge's training API · the service runs the GPU")
+    column(f, 0, 0, 268, 450, "Our side", "the Mac submits and evaluates")
+    column(f, 286, 0, 400, 450, "CoreWeave Serverless", "training and inference APIs · it runs the GPUs")
     column(f, 704, 0, 296, 450, "CoreWeave Forge (W&B)", "Artifacts, runs and evaluations, linked by lineage")
     a, aw, b, bw, c, cw = 12, 244, 298, 376, 716, 272
     card(f, a, 58, aw, 114, "① train_sft_serverless.py",
          "ART's ServerlessBackend:\nregisters ja-sql-qwen38-27b on\nQwen3.8-27B, uploads the data,\nstarts the SFT job")
     card(f, a, 186, aw, 114, "Nothing to provision",
-         "no GPU, drivers or training stack\nto set up; the laptop can sleep:\nthe job goes on, and its progress\n"
-         "is in the W&B run")
-    card(f, a, 314, aw, 112, "⑤ serve and evaluate",
-         "vLLM on our H200 loads the\nLoRA by its W&B artifact name;\nrun_eval.py: factory test and\n"
-         "probe × 3, three unseen databases")
-    card(f, b, 58, bw, 262, "③ the SFT job: the training run",
+         "no GPU, drivers or serving\nstack to set up: training and\ninference are API calls; the job\n"
+         "runs on while the laptop sleeps")
+    card(f, a, 314, aw, 112, "⑥ evaluate",
+         "run_eval.py on the Mac: the\nagent, its tools and SQLite;\nfactory test and probe × 3,\n"
+         "three unseen databases")
+    card(f, b, 58, bw, 230, "③ the SFT job: the training run",
          "base: Qwen3.8-27B in bf16, frozen\nLoRA rank 8 (alpha 32) on 10 projection types:\n"
          "attention, linear attention and the MLP\n1 epoch · batch 4 · 3,984 steps\n"
          "peak learning rate 2e-4, 10% warm-up, cosine\nloss on every assistant turn\n"
          "one GPU (141 GB), chosen by the service\nresume checkpoints every 500 steps\n"
          "every step to the W&B run: loss, learning\nrate, grad norm, tokens, tokens/s, memory", hilite=True)
+    flowbox(f, b, 304, bw, 66, "⑤ W&B Inference",
+            "serves the LoRA by its artifact name, per token:\nnothing to deploy")
     card(f, c, 58, cw, 80, "② Artifact: sft-mix-v3.1", "15,933 conversations, the 42\ntargeted examples included")
     card(f, c, 152, cw, 96, f"W&B run: {TRAINING_RUN}",
          "config: base, batch, lr, schedule, git\nper step: loss, lr, grad norm, tokens,\ntokens/s, peak memory · GPU metrics")
     card(f, c, 262, cw, 62, "④ Artifact: the LoRA (model)", "ja-sql-qwen38-27b:step1")
-    card(f, c, 338, cw, 88, "⑥ Weave evaluations + results",
+    card(f, c, 338, cw, 88, "⑦ Weave evaluations + results",
          "every score; each evaluation run lists\nthe LoRA and its test set as inputs")
     f.arrow([(a + aw, 100), (b - 1, 100)])
     f.arrow([(c, 98), (b + bw + 1, 98)], HILITE, 1.8)
     f.arrow([(b + bw, 200), (c - 1, 200)])
-    f.arrow([(b + bw, 293), (c - 1, 293)])
-    # ④ → ⑤ and ⑤ → ⑥ cross the training column below its card
-    f.arrow([(c, 316), (695, 316), (695, 352), (a + aw + 1, 352)])
-    f.arrow([(a + aw, 400), (c - 1, 400)])
-    f.text(b + bw / 2, 340, "the LoRA, loaded by its artifact name", size=11.5, color=MUTED, align="center")
-    f.text(b + bw / 2, 388, "evaluations: scores and traces", size=11.5, color=MUTED, align="center")
+    f.arrow([(b + bw, 276), (c - 1, 276)])
+    # ④ → ⑤: W&B Inference loads the LoRA by name; ⑤ → ⑥: the agent on the Mac calls it; ⑥ → ⑦ crosses below ⑤
+    f.arrow([(c, 316), (695, 316), (695, 337), (b + bw + 1, 337)])
+    f.arrow([(b, 337), (a + aw + 1, 337)])
+    f.arrow([(a + aw, 404), (c - 1, 404)])
+    f.text(b + bw / 2, 391, "evaluations: scores and traces", size=11.5, color=MUTED, align="center")
     f.box(0, 466, 1000, 582, WHITE, EDGE, 1.2)
     f.text(14, 486, "How the training job runs", size=13.5, weight="bold", color=ON)
     f.text(14, 509, "① the Mac registers the model and submits the job → ② the job reads sft-mix-v3.1 (lineage) → ③ "
            "CoreWeave trains the LoRA on one GPU,\nlogging every step to the W&B run → ④ the LoRA is saved as a model "
-           "Artifact → ⑤ vLLM on our H200 loads it by that name and\nrun_eval.py evaluates it → ⑥ the evaluations land in "
-           "Weave, each listing the LoRA and its test set as inputs.", size=12.5, color=INK2, lh=19)
+           "Artifact → ⑤ W&B Inference serves it by that name →\n⑥ run_eval.py on the Mac evaluates it → ⑦ the "
+           "evaluations land in Weave, each listing the LoRA and its test set as inputs.", size=12.5, color=INK2,
+           lh=19)
     return f
 
 
@@ -363,7 +366,7 @@ def fig_guardrail() -> Fig:
 
 def fig_loop() -> Fig:
     f = Fig(1000, 296)
-    stages = [("Run", "vLLM on an H200", "Forge connects to any cloud",
+    stages = [("Run", "W&B Inference", "open models, per token",
                "the agent: tool calls,\n3 samples a question\nthe fine-tuned 27B and\ngpt-oss-120b"),
               ("Observe", "W&B Weave", "traces, scorers, guardrails",
                "every answer and tool\ncall traced\n年度 verdict on every trace"),

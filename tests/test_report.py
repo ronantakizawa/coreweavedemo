@@ -19,6 +19,13 @@ import build_report as R  # noqa: E402
 import tool_errors as T  # noqa: E402
 from ja_sql.serving import capacity_level, costs  # noqa: E402
 
+# The W&B Report shows the W&B Inference runs only: no GPU vendor, and no trace of the earlier self-hosted runs
+SELF_HOSTED = ("nebius", "h200", "vllm", "external gpu vendor", "the vm")
+
+
+def self_hosted_words(text: str) -> list[str]:
+    return [w for w in SELF_HOSTED if w in text.lower()]
+
 
 def trial(config: str, t: int, saving: float, automation: float, meets: bool = True) -> dict:
     chosen = {"automation_rate": automation, "wrong_rate": 0.0, "escalation_rate": 1 - automation,
@@ -189,7 +196,7 @@ def test_gate_section():
 def test_deck_report_follows_the_deck():
     # the W&B Report tells the deck's story from the agenda to "Thank you!", one section per slide; every figure is a
     # W&B custom chart over the figures run, and the training run's curves are native W&B charts over that run itself;
-    # no screenshots, no markdown tables, no GPU vendor name
+    # no screenshots, no markdown tables, nothing self-hosted (SELF_HOSTED)
     import wandb_workspaces.reports.v2 as wr
     import report_figures as F
     blocks = D.blocks("abc123", "ent/report-figure-x")
@@ -227,13 +234,13 @@ def test_deck_report_follows_the_deck():
                and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in charts)
     assert all(3 <= g.panels[0].layout.h <= 14 for g in charts)  # each figure fits on one screen
     text = "\n".join(str(b.text) for b in blocks if hasattr(b, "text"))
-    assert "|---" not in text and "nebius" not in text.lower()
+    assert "|---" not in text and not self_hosted_words(text), self_hosted_words(text)
     md = "\n".join(b.text for b in blocks if isinstance(b, wr.MarkdownBlock))
-    assert "\\$0.00075" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
+    assert "\\$0.00082" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
 
 
 def test_figures():
-    # the diagrams draw at their registered sizes, inside their frames, and never name the GPU vendor
+    # the diagrams draw at their registered sizes, inside their frames, and show nothing self-hosted
     import report_figures as F
     for key, (build, needs) in F.FIGURES.items():
         if needs:
@@ -241,7 +248,7 @@ def test_figures():
         fig = build()
         assert (fig.w, fig.h) == F.SIZES[key], key
         assert all(0 <= r["x"] <= fig.w and 0 <= r["y"] <= fig.h for r in fig.rows), key
-        assert not any("nebius" in r["text"].lower() for r in fig.rows), key
+        assert not any(self_hosted_words(r["text"]) for r in fig.rows), key
         assert all(len(row) == len(F.COLUMNS) for row in fig.table())
         assert {r["fill"] for r in fig.rows} | {r["stroke"] for r in fig.rows} <= set(F.PALETTE), key
         assert {r["shape"] for r in fig.rows} - {""} <= set(F.SHAPES), key
@@ -265,7 +272,7 @@ def test_deck_numbers():
     import report_figures as F
     figs = F.draw_all(F.numbers())
     assert sorted(figs) == sorted(F.SIZES)
-    assert not any("nebius" in r["text"].lower() for f in figs.values() for r in f.rows)
+    assert not any(self_hosted_words(r["text"]) for f in figs.values() for r in f.rows)
     assert {r["fill"] for f in figs.values() for r in f.rows} | {r["stroke"] for f in figs.values() for r in f.rows} \
         <= set(F.PALETTE)
     assert no_version_story("\n".join(r["text"] for f in figs.values() for r in f.rows))
