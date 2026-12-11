@@ -53,7 +53,10 @@ async def ping(key: str) -> bool:
         print(f"{key}: {type(e).__name__}: {str(e)[:200]}")
         return False
 
-sys.exit(0 if all(asyncio.run(asyncio.gather(*(ping(k) for k in sys.argv[1:])))) else 1)
+async def main() -> bool:
+    return all(await asyncio.gather(*(ping(k) for k in sys.argv[1:])))
+
+sys.exit(0 if asyncio.run(main()) else 1)
 EOF
 
 # 1. the factory test
