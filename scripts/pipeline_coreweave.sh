@@ -1,8 +1,8 @@
 #!/bin/bash
-# Every evaluation behind the W&B Report, run from the Mac against CoreWeave's serverless endpoints: W&B Inference
-# for gpt-oss-120b and the untrained Qwen3.8-27B, Forge's Serverless Training API for the fine-tuned LoRA
-# (train_sft_serverless.py). No GPU of our own: traces and runs go straight to W&B, and results/ is versioned as the
-# Artifact pipeline-results. W&B Inference needs credit; with a $0 allowance every call returns 402, so step 0 checks
+# Every evaluation behind the W&B Report, run from the Mac against CoreWeave's Serverless Inference: gpt-oss-120b,
+# the untrained Qwen3.8-27B and its LoRA from Serverless SFT (train_sft_serverless.py), served under its W&B Artifact
+# name. No GPU of our own: traces and runs go straight to W&B, and results/ is versioned as the Artifact
+# pipeline-results. Serverless Inference needs credit; with a $0 allowance every call returns 402, so step 0 checks
 # one request per model first.
 #
 # What it runs (3 samples a question; glossary on unless noted):
@@ -17,6 +17,8 @@
 #   V3DB: the test databases (BIRD dev, works_cycles, beer_factory, Spider dev); CONC: concurrent questions (6).
 #   Serverless Inference allows 20 requests in flight per user and model, and each question runs its 3 samples at
 #   once: 6 questions stay under it (the LoRA counts against its base model's limit).
+# Resumable: a stopped run starts again where it stopped, since every evaluation skips a trial whose results file
+# already has every question (run_eval.py --skip-done). To redo one, move its results file aside first.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 PY=.venv/bin/python
@@ -26,7 +28,7 @@ FT=sft-qwen38-27b BASE=qwen3.8-27b BIG=gpt-oss-120b G=-glossary-n3
 CONC=${CONC:-6}
 R=results L=results/lenient
 step() { echo; echo "===== $(date +%T) $*"; "$@"; local rc=$?; [ $rc -eq 0 ] || echo "===== exit=$rc $*"; return $rc; }
-ev() { step $PY scripts/run_eval.py "$@" || { sleep 60; step $PY scripts/run_eval.py "$@"; }; }
+ev() { step $PY scripts/run_eval.py --skip-done "$@" || { sleep 60; step $PY scripts/run_eval.py --skip-done "$@"; }; }
 f() { echo "$R/$1_t${2:-0}.jsonl"; }
 
 # 0. one request per model: stop on 402 (no Inference credit) or a missing preset

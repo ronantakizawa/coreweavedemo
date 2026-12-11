@@ -152,6 +152,8 @@ def main() -> None:
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--split", default="factory_eval")
     ap.add_argument("--judge", help="preset used as the LLM judge, e.g. gpt-oss-120b; measures Signal agreement")
+    ap.add_argument("--skip-done", action="store_true",
+                    help="skip a trial whose results file already has every question (resume a stopped pipeline)")
     args = ap.parse_args()
 
     require_entity()
@@ -176,6 +178,10 @@ def main() -> None:
         jc = ps[args.judge] if args.judge else None
         judge = (jc["base_url"], jc.get("api_key_env", "WANDB_API_KEY"), jc["model_name"]) if jc else None
         for t in range(args.trials):
+            done = RESULTS / f"{name}_t{t}.jsonl"
+            if args.skip_done and done.exists() and sum(1 for _ in done.open(encoding="utf-8")) == len(rows):
+                print(f"skip {done.name}: already complete ({len(rows)} rows)")
+                continue
             ev = EvaluationLogger(name=f"{name}-t{t}", model=agent, dataset=rows,
                                   eval_attributes={"split": args.split, "trial": t, "limit": args.limit or 0,
                                                    "sample": args.sample or 0,
@@ -193,8 +199,9 @@ def main() -> None:
                                 "guard_verdict": out.get("guard_verdict", "n/a"),
                                 "escalation_reason": out.get("escalation_reason"),
                                 **{k: out.get(k, 0) for k in ("steps", "tool_calls", "tool_errors", "truncated",
-                                                              "recovered_tool_calls", "input_tokens",
-                                                              "output_tokens", "latency_s", "failed_samples")}})
+                                                              "recovered_tool_calls", "empty_replies",
+                                                              "input_tokens", "output_tokens", "latency_s",
+                                                              "failed_samples")}})
                 by_cat[r["category"]].append(acc["correct"])
             k = sum(x["correct"] for x in records)
             n = len(records)
@@ -207,6 +214,8 @@ def main() -> None:
                 "truncated_turns": sum(x["truncated"] for x in records),
                 # Tool calls the model wrote as text and the harness recovered (see agent.recover_tool_calls)
                 "recovered_tool_calls": sum(x["recovered_tool_calls"] for x in records),
+                # replies with neither a tool call nor text, asked again (see agent.EMPTY_REPLY_RETRIES)
+                "empty_replies": sum(x["empty_replies"] for x in records),
                 # API failures are reported separately so a rate limit isn't read as a model weakness
                 "api_errors": sum(x["api_error"] for x in records),
                 # samples lost to API errors while the question still got an answer: each one costs a vote

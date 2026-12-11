@@ -69,8 +69,8 @@ def answer_grounded(output: dict) -> dict:
 @weave.op
 def efficiency(output: dict) -> dict:
     """Cost and speed proxies; Weave averages them across the dataset."""
-    keys = ("steps", "tool_calls", "tool_errors", "truncated", "recovered_tool_calls", "input_tokens",
-            "output_tokens", "latency_s")
+    keys = ("steps", "tool_calls", "tool_errors", "truncated", "recovered_tool_calls", "empty_replies",
+            "input_tokens", "output_tokens", "latency_s")
     return {k: output.get(k, 0) for k in keys} | {"finished": output.get("finished", False)}
 
 

@@ -191,6 +191,13 @@ def recover_tool_calls(content: str, step: int) -> list[dict]:
     return calls
 
 
+# A reply with neither a tool call nor text is not an answer, so the step is asked again (up to this many times).
+# gpt-oss-120b on Serverless Inference sends such replies when its server fails to parse a tool call the model wrote:
+# the call is left in the reasoning ("... to=functions.get_schema<|channel|>commentary ... {"table": ...}"), measured
+# Dec 12, 2026 in about 1 step in 10. Without the retry those samples ended unanswered.
+EMPTY_REPLY_RETRIES = 2
+
+
 async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *, glossary: bool = False,
                       max_steps: int = 10, temperature: float = 0.0, agent_spans: bool = False,
                       provider_name: str = "wandb", extra_body: dict | None = None) -> tuple[dict, list]:
@@ -204,31 +211,35 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
                 {"role": "user", "content": question}]
     transcript: list = list(messages)
     last_sql, last_rows, answer = None, None, ""
-    steps = tool_calls = tool_errors = in_tok = out_tok = truncated = recovered = 0
+    steps = tool_calls = tool_errors = in_tok = out_tok = truncated = recovered = empty = 0
     tool_log: list[dict] = []  # compact record of each tool call, for the console and the trace output
     t0 = time.monotonic()
     for steps in range(1, max_steps + 1):
-        with _span(agent_spans, weave.start_llm, model=model, provider_name=provider_name,
-                   system_instructions=[messages[0]["content"]]) as llm:
-            resp = await client.chat.completions.create(model=model, messages=messages, tools=TOOLS,
-                                                        temperature=temperature, max_completion_tokens=4096,  # room for reasoning models
-                                                        extra_body=extra_body)  # e.g. vLLM chat_template_kwargs
-            choice = resp.choices[0]
-            msg = choice.message
-            if resp.usage:
-                in_tok += resp.usage.prompt_tokens or 0
-                out_tok += resp.usage.completion_tokens or 0
-            if agent_spans:
-                # Agent Lens reads the messages of every model call (its instrumentation check requires them):
-                # what the model saw (messages so far, before this reply is appended) and what it answered.
-                extra = msg.model_extra or {}
-                llm.record(input_messages=span_messages(messages[1:]),
-                           output_messages=span_messages([msg.model_dump(exclude_none=True)]),
-                           usage=weave.Usage(input_tokens=resp.usage.prompt_tokens,
-                                             output_tokens=resp.usage.completion_tokens) if resp.usage else None,
-                           reasoning=extra.get("reasoning_content") or extra.get("reasoning") or None,
-                           finish_reasons=[choice.finish_reason] if choice.finish_reason else None,
-                           response_id=resp.id, response_model=resp.model)
+        for _ in range(1 + EMPTY_REPLY_RETRIES):
+            with _span(agent_spans, weave.start_llm, model=model, provider_name=provider_name,
+                       system_instructions=[messages[0]["content"]]) as llm:
+                resp = await client.chat.completions.create(model=model, messages=messages, tools=TOOLS,
+                                                            temperature=temperature, max_completion_tokens=4096,  # room for reasoning models
+                                                            extra_body=extra_body)  # e.g. vLLM chat_template_kwargs
+                choice = resp.choices[0]
+                msg = choice.message
+                if resp.usage:
+                    in_tok += resp.usage.prompt_tokens or 0
+                    out_tok += resp.usage.completion_tokens or 0
+                if agent_spans:
+                    # Agent Lens reads the messages of every model call (its instrumentation check requires them):
+                    # what the model saw (messages so far, before this reply is appended) and what it answered.
+                    extra = msg.model_extra or {}
+                    llm.record(input_messages=span_messages(messages[1:]),
+                               output_messages=span_messages([msg.model_dump(exclude_none=True)]),
+                               usage=weave.Usage(input_tokens=resp.usage.prompt_tokens,
+                                                 output_tokens=resp.usage.completion_tokens) if resp.usage else None,
+                               reasoning=extra.get("reasoning_content") or extra.get("reasoning") or None,
+                               finish_reasons=[choice.finish_reason] if choice.finish_reason else None,
+                               response_id=resp.id, response_model=resp.model)
+            if msg.tool_calls or (msg.content or "").strip():
+                break
+            empty += 1  # neither a tool call nor an answer: ask again (see EMPTY_REPLY_RETRIES)
         if choice.finish_reason == "length":
             truncated += 1  # a cut-off generation is a harness problem, not a model answer: count it
         if msg.tool_calls:
@@ -266,7 +277,7 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
     result = {
         "answer": answer, "sql": last_sql, "rows": last_rows, "finished": bool(answer),
         "steps": steps, "tool_calls": tool_calls, "tool_errors": tool_errors, "truncated": truncated,
-        "recovered_tool_calls": recovered, "tool_log": tool_log,
+        "recovered_tool_calls": recovered, "empty_replies": empty, "tool_log": tool_log,
         "input_tokens": in_tok, "output_tokens": out_tok, "latency_s": round(time.monotonic() - t0, 3),
     }
     return result, transcript
@@ -306,7 +317,8 @@ async def run_voted(client: AsyncOpenAI, model: str, question: str, db: str, n: 
     # the answer shown: a sample of the winning group that finished with an answer, if any
     best = next((o for o in top if o["finished"]), top[0]) if top else outs[0]
     total = {k: sum(o[k] for o in outs) for k in ("steps", "tool_calls", "tool_errors", "truncated",
-                                                     "recovered_tool_calls", "input_tokens", "output_tokens")}
+                                                     "recovered_tool_calls", "empty_replies", "input_tokens",
+                                                     "output_tokens")}
     return best | total | {"latency_s": max(o["latency_s"] for o in outs), "samples": n,
                            "failed_samples": n - len(outs), "vote_share": len(top) / n}
 

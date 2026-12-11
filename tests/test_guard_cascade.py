@@ -221,6 +221,34 @@ async def test_voting_robustness():
     print("voting: a failed sample costs a vote; column order doesn't split votes; list arguments -> tool error")
 
 
+class EmptyFirst(FakeEpisode):
+    """The scripted episode, after `empties` replies with neither text nor a tool call: what gpt-oss-120b on
+    Serverless Inference sends when its server fails to parse a tool call (the call is left in the reasoning)."""
+
+    def __init__(self, sql: str, empties: int):
+        super().__init__(sql)
+        self.empties, self.chat, self.completions = empties, self, self
+
+    async def create(self, **kw):
+        if self.empties:
+            self.empties -= 1
+            return ChatCompletion.model_validate({
+                "id": "x", "object": "chat.completion", "created": 0, "model": "fake",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                    "role": "assistant", "content": None, "reasoning": "... to=functions.list_tables"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}})
+        return await super().create(**kw)
+
+
+async def test_empty_reply_retry():
+    """A reply with neither a tool call nor text is asked again, not taken as the final answer, and counted."""
+    res, _ = await A.run_episode(EmptyFirst(ROW["gold_sql"], 1), "m", ROW["question"], ROW["db"])
+    assert res["finished"] and res["sql"] and res["empty_replies"] == 1 and res["steps"] == 3, res
+    res, _ = await A.run_episode(EmptyFirst(ROW["gold_sql"], 99), "m", ROW["question"], ROW["db"])
+    assert not res["finished"] and res["empty_replies"] == 1 + A.EMPTY_REPLY_RETRIES and res["steps"] == 1, res
+    print("empty replies: asked again and counted; still empty after the retries -> unfinished")
+
+
 def test_unfinished_and_ties():
     """A run that stopped without an answer is escalated; threshold ties go to fewer wrong answers."""
     from ja_sql.business import answers, choose
@@ -310,6 +338,7 @@ async def main():
     await test_agreement()
     test_agreement_records()
     await test_voting_robustness()
+    await test_empty_reply_retry()
     test_unfinished_and_ties()
     await test_weave_paths()
     print("ALL OFFLINE TESTS PASSED")
