@@ -1,14 +1,12 @@
 """Business case: the CFO's what-if page.
 
-Move the business assumptions and see, from the logged evaluations in results/: each configuration's monthly saving
-(repeated runs averaged, the confidence threshold re-chosen for the wrong-answer limit you set), the recommended
-configuration, and whether serverless inference or dedicated GPUs is cheaper at that volume. Same math as the W&B
-Report (ja_sql.business, ja_sql.serving), so the two always agree.
+Move the business assumptions and see, from the factory-test evaluations on W&B Inference in results/ (the ones the
+W&B Report shows): each configuration's monthly saving (repeated runs averaged, the confidence threshold re-chosen for
+the wrong-answer limit you set) and the recommended configuration. Same math as the W&B Report (ja_sql.business), so
+the two always agree.
 
-Run with the console: streamlit run app/console.py (this page appears in the sidebar).
+Run with the console: make demo (this page appears in the sidebar).
 """
-import json
-import math
 import re
 import sys
 from pathlib import Path
@@ -18,27 +16,26 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from _common import RESULTS, read_jsonl  # noqa: E402  (loads .env and puts src/ on the path)
-from build_report import config_of, label, preset_of  # noqa: E402
+from build_report import config_of, label, split_of  # noqa: E402
 from ja_sql.business import load_assumptions, summarize  # noqa: E402
-from ja_sql.serving import HOURS_PER_MONTH, capacity_level, load_gpu_price  # noqa: E402
 
 st.set_page_config(page_title="Business case", page_icon="💴", layout="wide")
+# The report's names for its configurations (report_figures.FT_RUNS and the rest); any other falls back to label()
+NAMES = {"gpt-oss-120b-glossary-n3": "gpt-oss-120b + glossary", "gpt-oss-120b-n3": "gpt-oss-120b, no glossary",
+         "sft-qwen38-27b-glossary-n3": "fine-tuned 27B + glossary", "qwen3.8-27b-glossary-n3": "27B, not fine-tuned, + glossary",
+         "qwen3.8-27b-think-glossary-n3": "27B, not fine-tuned, thinking on, + glossary"}
 
 
 @st.cache_data
 def evaluations() -> dict[str, list[list[dict]]]:
-    """configuration -> the records of each repeated run"""
+    """configuration -> the records of each repeated run: the factory test (117 questions) on W&B Inference, as in the
+    report. The other test sets (the probe, the unseen databases) and the earlier self-hosted runs (vllm-*) are left
+    out, so every configuration is judged on the same questions."""
     out: dict[str, list[list[dict]]] = {}
     for p in sorted(RESULTS.glob("*_t*.jsonl")):
-        if re.search(r"_t\d+$", p.stem):
+        if re.search(r"_t\d+$", p.stem) and split_of(p.stem) == "factory_eval" and not p.stem.startswith("vllm-"):
             out.setdefault(config_of(p.stem), []).append(read_jsonl(p))
     return out
-
-
-@st.cache_data
-def benchmarks() -> dict[str, dict]:
-    return {json.loads(p.read_text())["setup"]["preset"]: json.loads(p.read_text())
-            for p in sorted(RESULTS.glob("serving_*.json"))}
 
 
 def yen(x: float) -> str:
@@ -47,7 +44,7 @@ def yen(x: float) -> str:
 
 base = load_assumptions(ROOT / "business_assumptions.json")
 st.title("💴 Business case: what is it worth, and how should we run it?")
-st.caption("Every number comes from the logged evaluations (117 held-out factory questions, repeated runs). "
+st.caption("Every number comes from the evaluations on W&B Inference (117 held-out factory questions, repeated runs). "
            "The starting assumptions are invented for the demo customer: replace them with the customer's.")
 
 sb = st.sidebar
@@ -75,14 +72,13 @@ rows = []
 for cfg, trials in evals.items():
     s = [summarize(recs, a) for recs in trials]
     avg = lambda f: sum(f(x) for x in s) / len(s)  # noqa: E731
-    rows.append({"configuration": cfg, "Configuration": label(cfg), "Runs": len(s),
+    rows.append({"configuration": cfg, "Configuration": NAMES.get(cfg, label(cfg)), "Runs": len(s),
                  "Safe automation": avg(lambda x: x["chosen"]["automation_rate"]),
                  "Wrong": avg(lambda x: x["chosen"]["wrong_rate"]),
                  "Escalated": avg(lambda x: x["chosen"]["escalation_rate"]),
                  "AI cost a month": avg(lambda x: x["value"]["ai_cost_yen"] or 0),
                  "Monthly saving": avg(lambda x: x["value"]["monthly_saving_yen"]),
                  "Analyst hours saved": avg(lambda x: x["value"]["analyst_hours_saved"]),
-                 "usd_per_question": avg(lambda x: x["usd_per_question"] or 0),
                  "Meets the limit": all(x["chosen"]["meets_target"] for x in s)})
 rows.sort(key=lambda r: -r["Monthly saving"])
 ok = [r for r in rows if r["Meets the limit"]]
@@ -99,7 +95,7 @@ else:
     st.warning(f"No configuration keeps wrong answers under {a['max_wrong_rate']:.1%}: every question goes to an analyst.")
 
 st.dataframe(
-    [{k: v for k, v in r.items() if k not in ("configuration", "usd_per_question")} for r in rows],
+    [{k: v for k, v in r.items() if k != "configuration"} for r in rows],
     hide_index=True, width="stretch",
     column_config={"Safe automation": st.column_config.NumberColumn(format="percent"),
                    "Wrong": st.column_config.NumberColumn(format="percent"),
@@ -108,37 +104,3 @@ st.dataframe(
                    "Monthly saving": st.column_config.NumberColumn(format="¥%,.0f"),
                    "Analyst hours saved": st.column_config.NumberColumn(format="%,.0f")})
 st.caption("A configuration that misses the limit escalates every question, so its saving is about zero or negative.")
-
-st.subheader("Serverless inference or dedicated GPUs?")
-bench = benchmarks()
-lines = []
-per_model = {}  # one row per served model: its best configuration (rows are sorted by saving)
-for r in rows:
-    per_model.setdefault(preset_of(r["configuration"]), r)
-for preset, r in per_model.items():
-    b = bench.get(preset)
-    if not b:
-        continue
-    st_ = b["setup"]
-    gpu_usd = load_gpu_price(ROOT / "gpu_prices.json", st_["gpu_platform"]) if st_.get("gpu_platform") \
-        else st_["gpu_usd_per_hour"]
-    cap = capacity_level(b["levels"], st_["slo_s"])
-    tok_q = b["summary"].get("tokens_per_question")
-    if not cap or not tok_q:
-        continue
-    monthly_tokens = tok_q * a["questions_per_month"]
-    gpus = max(1, math.ceil(monthly_tokens / (cap["total_tokens_per_s"] * 3600 * HOURS_PER_MONTH)))
-    dedicated = gpus * gpu_usd * HOURS_PER_MONTH
-    serverless = r["usd_per_question"] * a["questions_per_month"]
-    lines.append({"Configuration": r["Configuration"], "Tokens a month": f"{monthly_tokens / 1e6:,.1f} M",
-                  "Serverless ($ a month)": round(serverless, 2), "GPUs needed": gpus,
-                  "Dedicated GPUs ($ a month)": round(dedicated), "Cheaper": "serverless" if serverless <= dedicated
-                  else "dedicated GPUs"})
-if lines:
-    st.dataframe(lines, hide_index=True, width="stretch")
-    st.caption(f"Dedicated GPUs: one {bench[next(iter(bench))]['setup'].get('gpu') or 'GPU'} per "
-               f"{HOURS_PER_MONTH} hours at the on-demand price in gpu_prices.json, sized for the average load at the "
-               "measured capacity (p95 latency per model call under the benchmark's limit); peaks need more. "
-               "Serverless: the evaluation's measured cost per question at W&B Inference prices.")
-else:
-    st.info("No serving benchmark in results/ yet: run scripts/bench_serving.py.")

@@ -1,6 +1,6 @@
 """Self-hosted serving cost from measured throughput, against serverless per-token prices.
 
-bench_serving.py measures throughput and latency per concurrency level; this module turns one benchmark into
+selfhosted/bench_serving.py measures throughput and latency per concurrency level; this module turns one benchmark into
 money, so the benchmark and the report use the same formulas:
 
   capacity             the highest-throughput level whose p95 request latency stays within the SLO, with no errors
@@ -16,7 +16,7 @@ SECONDS_PER_DAY = 86_400
 
 
 def load_gpu_price(path: Path, platform: str) -> float:
-    """USD per GPU-hour of a platform in gpu_prices.json."""
+    """USD per GPU-hour of a platform in a GPU price file (selfhosted/gpu_prices.json)."""
     prices = json.loads(path.read_text(encoding="utf-8"))
     if platform not in prices or platform.startswith("_"):
         raise KeyError(f"{platform} not in {path.name}; known: {[k for k in prices if not k.startswith('_')]}")

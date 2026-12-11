@@ -153,7 +153,7 @@ wrong, the large model handles only 15.4% of questions. Without the guardrail th
 50 GiB peak memory (17.5 GiB with it). NVIDIA DCGM counters from Nebius monitoring show the tensor cores active about
 14% of the time either way, so the gain is the recomputation checkpointing no longer does. Low in absolute terms
 because LoRA on a 4B model with short sequences is memory-bound; fine for 2-minute runs. Chart:
-`docs/figures/gpu_training_efficiency.png`.
+`selfhosted/figures/gpu_training_efficiency.png`.
 
 **Where is the GPU telemetry?** The Nebius monitoring agent records NVIDIA DCGM counters on every VM every ~20 s.
 `export_gpu_telemetry.py` copies them to W&B: the run `gpu-telemetry-nebius` (charts per VM), the Artifact

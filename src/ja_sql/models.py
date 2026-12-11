@@ -66,7 +66,7 @@ def presets() -> dict[str, dict]:
         "local-qwen2.5-7b": {"model_name": "qwen2.5:7b", "base_url": OLLAMA, "api_key_env": "OLLAMA_API_KEY"},
         "local-qwen2.5-3b": {"model_name": "qwen2.5:3b", "base_url": OLLAMA, "api_key_env": "OLLAMA_API_KEY"},
         # Self-hosted on your own GPU with vLLM (selfhosted/serve_vllm.sh): the same open large model as the W&B
-        # catalogue, and the 4B student before and after LoRA SFT (train_sft_local.py), served as an adapter.
+        # catalogue, and the 4B student before and after LoRA SFT (selfhosted/train_sft_local.py), served as an adapter.
         "vllm-gpt-oss-120b": {"model_name": "openai/gpt-oss-120b", "base_url": VLLM_LARGE, "api_key_env": "VLLM_API_KEY"},
         "vllm-qwen3-4b": {"model_name": "Qwen/Qwen3-4B-Instruct-2507", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},
         "vllm-qwen3-4b-sft": {"model_name": "qwen3-4b-sft", "base_url": VLLM_SMALL, "api_key_env": "VLLM_API_KEY"},

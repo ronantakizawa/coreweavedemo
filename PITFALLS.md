@@ -7,7 +7,7 @@ Mistakes from my earlier GPU and ML projects, plus platform problems found while
 1. **Optimize MFU, not GPU utilization.**
    - Turning gradient checkpointing off made training 10.6% faster and used 24% less energy per token, yet GPU utilization fell from 80% to 77%. "Utilization" only shows whether the GPU is busy, not whether it does useful work.
    - Rule: report **MFU** (model FLOPs utilization) and tokens/s per GPU. Use utilization only as a health check.
-   - Code: `MFUCallback` in `train_sft_local.py`, with the formula in its docstring. Recomputed FLOPs are not counted; counting them would be HFU (hardware FLOPs utilization).
+   - Code: `MFUCallback` in `selfhosted/train_sft_local.py`, with the formula in its docstring. Recomputed FLOPs are not counted; counting them would be HFU (hardware FLOPs utilization).
 2. **For the agent, the efficiency measure is correct answers per dollar.** It isn't tokens/s or GPU time. Report `usd_per_correct` and p50/p95 latency.
 3. **Time end to end.** An earlier benchmark timed only the GPU kernel, ran once, with no warm-up. Here latency is measured per question, including tool calls, over all questions.
 4. **Don't confuse goodput with MFU.** Goodput is the share of GPU time that does useful work after failures and restarts. MFU is the useful FLOPs as a share of peak. Define both on the slide if you use them.
@@ -46,7 +46,7 @@ Mistakes from my earlier GPU and ML projects, plus platform problems found while
 ## E. Training and checkpoints
 
 22. **Choose the checkpoint on validation, not the last step.** In the code-review fine-tune, epoch 2 overfit: step 1200 beat the final checkpoint. Validate every N steps and promote the best one with an alias.
-23. **Check trainable-parameter dtypes on step 1.** PEFT kept LoRA adapters in fp32 on a bf16 base, and the casts cost 11.6% of GPU time. `train_sft_local.py` prints the dtypes.
+23. **Check trainable-parameter dtypes on step 1.** PEFT kept LoRA adapters in fp32 on a bf16 base, and the casts cost 11.6% of GPU time. `selfhosted/train_sft_local.py` prints the dtypes.
 24. **Pin the environment.** Unpinned virtual environments broke runs. Pin package versions and log the git revision in the run config.
 25. **Size the training data to the claim.** About 600 prompts is the published scale for multi-turn SQL training (SkyRL-SQL). We have 166, so expect small gains and say so.
 25a. **Don't add techniques the brief doesn't need.** RL isn't required, and its failure modes (reward design, groups where every attempt scores the same) are hard to debug live. SFT is the training method here; RL is the "next step" answer.

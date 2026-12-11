@@ -33,17 +33,18 @@ MFU (model FLOPs utilization), LoRA on a frozen base, per trained token:
   Tokens are real tokens, not padding.
 
 Usage (one GPU):
-  python scripts/train_sft_local.py --show-example                      # check the rendered format
-  python scripts/train_sft_local.py --lora-r 8 --no-grad-ckpt --max-steps 3   # smoke test (highest memory)
-  python scripts/train_sft_local.py --lora-r 8 --seed 0
-  python scripts/train_sft_local.py --lora-r 32 --seed 0
-  python scripts/train_sft_local.py --lora-r 8 --no-grad-ckpt --seed 0
+  python selfhosted/train_sft_local.py --show-example                      # check the rendered format
+  python selfhosted/train_sft_local.py --lora-r 8 --no-grad-ckpt --max-steps 3   # smoke test (highest memory)
+  python selfhosted/train_sft_local.py --lora-r 8 --seed 0
+  python selfhosted/train_sft_local.py --lora-r 32 --seed 0
+  python selfhosted/train_sft_local.py --lora-r 8 --no-grad-ckpt --seed 0
 """
 import argparse
 import importlib.metadata as md
 import json
 import math
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -54,8 +55,9 @@ from peft import LoraConfig, get_peft_model
 from transformers import (AutoModelForCausalLM, AutoTokenizer, DataCollatorForSeq2Seq, Trainer, TrainerCallback,
                           TrainingArguments)
 
-from _common import DATA, ENTITY, PROJECT, git_rev, read_jsonl
-from make_data import gold_trajectory
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))  # the shared helpers stay in scripts/
+from _common import DATA, ENTITY, PROJECT, git_rev, read_jsonl  # noqa: E402
+from make_data import gold_trajectory  # noqa: E402
 
 # Dense BF16 tensor-core peak per GPU (TFLOPS), from NVIDIA datasheets. Override with --peak-tflops.
 PEAK_TFLOPS = {"H100": 989.5, "H200": 989.5, "B200": 2250.0, "A100": 312.0, "L40S": 362.0, "L4": 121.0, "A10": 125.0}

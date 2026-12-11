@@ -5,7 +5,7 @@
   Demo 2 - Training            the fine-tuned model's training run on CoreWeave Serverless SFT (the report shows one
                                model and one run): loss, learning rate, grad norm, throughput, memory, GPU metrics
   Demo 3 - Serving benchmark   the fine-tuned 4B and gpt-oss-120b: throughput and latency per concurrency level (the
-                               measurements; costs are in the report, re-priced with gpu_prices.json)
+                               measurements; costs are in the report, re-priced with selfhosted/gpu_prices.json)
 
 Idempotent: a view with the same name is updated in place (same URL), otherwise created.
 Usage: python scripts/setup_workspaces.py [--dry-run]

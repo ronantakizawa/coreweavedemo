@@ -47,7 +47,7 @@ done
 nvidia-smi --query-gpu=name,memory.used --format=csv,noheader
 
 # --- train, exactly as v3 (pipeline_v3.sh step 3)
-step env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True "$TRAIN_PY" scripts/train_sft_local.py \
+step env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True "$TRAIN_PY" selfhosted/train_sft_local.py \
   --data sft-mix-v3.1:latest --lora-r 8 --no-grad-ckpt --seed 0 --batch 4 --max-len 3072 --epochs 1 --eval-steps 250 \
   --group-by-length --keep-last || fail "training"
 V31=$("$PY" - "$NAME" <<'PYEOF'

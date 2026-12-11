@@ -38,7 +38,7 @@ for f in vllm-qwen3-4b-sft-r8-n3_t0 vllm-qwen3-4b-n3_t0 vllm-qwen3-4b-glossary-n
   [ -f "results/$f.jsonl" ] || { echo "S2 FAILED: first-pipeline result missing: results/$f.jsonl"; exit 1; }
 done
 
-step $TRAIN_PY scripts/train_sft_local.py --data sft-gold-v2:latest --lora-r 8 --no-grad-ckpt --seed 0 ||
+step $TRAIN_PY selfhosted/train_sft_local.py --data sft-gold-v2:latest --lora-r 8 --no-grad-ckpt --seed 0 ||
   { echo "S2 FAILED: training"; exit 1; }
 V2=$($PY - <<'PYEOF'
 import sys

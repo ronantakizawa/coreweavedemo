@@ -2,7 +2,7 @@
 
 Reads results/gpu_telemetry/nebius_dcgm.csv (written by selfhosted/export_gpu_telemetry.py), the training runs' MFU,
 throughput and peak memory from W&B, and the pipeline's step times from results/logs. Writes 3200x1800 PNGs (light
-background) to docs/figures/, each with a CSV of the numbers it shows:
+background) to selfhosted/figures/, each with a CSV of the numbers it shows:
 
   1. gpu_training_efficiency: tensor-core activity, MFU, throughput and peak memory per training configuration
   2. gpu_training_timeline:   the eight LoRA runs on ja-sql-gpu-dev: SM and tensor-core activity, GPU memory
@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))  # the 
 from _common import ENTITY, PROJECT, RESULTS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-FIG = ROOT / "docs" / "figures"
+FIG = ROOT / "selfhosted" / "figures"
 TELEMETRY = RESULTS / "gpu_telemetry" / "nebius_dcgm.csv"
 LOGS = RESULTS / "logs"
 SURFACE, INK, INK2, MUTED, GRID, AXIS = "#fcfcfb", "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7"
@@ -129,7 +129,7 @@ def fig_training_efficiency(runs: list[dict]) -> None:
            "Tensor cores active: NVIDIA DCGM PIPE_TENSOR_ACTIVE from Nebius monitoring, averaged over each run's "
            "training window. MFU: model FLOPs / (time × 989.5 TFLOPS dense BF16), logged to W&B.\n"
            f"Mean of {', '.join(str(x['runs']) for x in rows)} runs (seeds); W&B project "
-           "ronantakizawa-demo/ja-text2sql, runs local-*; data: docs/figures/gpu_training_efficiency.csv")
+           "ronantakizawa-demo/ja-text2sql, runs local-*; data: selfhosted/figures/gpu_training_efficiency.csv")
     panels = [("Tensor cores active", "% of time", "tensor_active_pct", (0, 20), lambda v: f"{v:.1f}%"),
               ("MFU", "% of H200 peak", "mfu_pct", (0, 20), lambda v: f"{v:.1f}%"),
               ("Throughput", "tokens/s", "tokens_per_s", (0, 8000), lambda v: f"{v:,.0f}"),
@@ -165,7 +165,7 @@ def fig_training_timeline(runs: list[dict]) -> None:
            "ja-sql-gpu-dev (Nebius, NVIDIA H200), Dec 8. Rank 8 and 32 with gradient checkpointing (ckpt), and rank 8 "
            "without it: memory 21 -> 55 GiB, tensor-core activity unchanged.",
            "NVIDIA DCGM counters every ~20 s from Nebius monitoring (SM_ACTIVE, PIPE_TENSOR_ACTIVE, FB_USED); run "
-           "windows from W&B (creation to last heartbeat). Data: docs/figures/gpu_training_timeline.csv")
+           "windows from W&B (creation to last heartbeat). Data: selfhosted/figures/gpu_training_timeline.csv")
     top = fig.add_axes([0.06, 0.4, 0.86, 0.34]); bottom = fig.add_axes([0.06, 0.12, 0.86, 0.19])
     for ax in (top, bottom):
         ax.set_xlim(m(a.timestamp()), m(b.timestamp()))
@@ -219,7 +219,7 @@ def fig_serving_night() -> None:
            "NVIDIA DCGM counters every ~20 s from Nebius monitoring; phases from the pipeline logs (results/logs). "
            "Setup: drivers, Python environments, the 65 GB model download, vLLM start.\n"
            "Fix: the watcher now fails loudly, checks its own credentials, and stops the VM through the API. "
-           "Data: docs/figures/gpu_serving_night.csv")
+           "Data: selfhosted/figures/gpu_serving_night.csv")
     top = fig.add_axes([0.06, 0.45, 0.86, 0.3]); bottom = fig.add_axes([0.06, 0.16, 0.86, 0.19])
     phases = [(h(first), h(work_start), WASH, 1.0, f"Setup ({(work_start - first) / 60:.0f} min)"),
               (h(work_start), h(work_end), BLUE, 0.10, f"Pipeline ({(work_end - work_start) / 60:.0f} min)"),
@@ -257,7 +257,7 @@ def save(fig, name: str, rows: list[dict]) -> None:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows({k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items()} for r in rows)
-    print(f"wrote docs/figures/{name}.png and .csv")
+    print(f"wrote selfhosted/figures/{name}.png and .csv")
 
 
 def main() -> None:

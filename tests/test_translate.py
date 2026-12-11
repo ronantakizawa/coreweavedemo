@@ -1,9 +1,9 @@
-"""Offline tests for the translation checks (scripts/translate_questions.py): which values must survive, and when a
+"""Offline tests for the translation checks (selfhosted/translate_questions.py): which values must survive, and when a
 translation is flagged. Run: python tests/test_translate.py"""
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1] / d) for d in ("selfhosted", "scripts")]
 from translate_questions import flags, guidelines, keep_values  # noqa: E402
 
 

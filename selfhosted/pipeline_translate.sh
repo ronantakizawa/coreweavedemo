@@ -55,7 +55,7 @@ serve() {  # serve <name>: start the model's vLLM server on :8003 and wait until
   echo "server $name did not start:"; tail -n 30 ~/vllm-"$name".log; return 1
 }
 translate() {  # translate <model> <items>
-  step "$PY" scripts/translate_questions.py translate --model "$1" --served-name "$1" --base-url http://localhost:8003/v1 \
+  step "$PY" selfhosted/translate_questions.py translate --model "$1" --served-name "$1" --base-url http://localhost:8003/v1 \
     --input "$T/$2.jsonl" --output "$T/$2.$1.jsonl" --concurrency 128
 }
 
@@ -85,6 +85,6 @@ translate "$WIN" bird_train || { echo "TRANSLATE FAILED: BIRD train"; exit 1; }
 pkill -f "vllm serve"
 
 # 3. W&B
-step "$PY" scripts/translate_questions.py upload || { echo "TRANSLATE FAILED: upload"; exit 1; }
+step "$PY" selfhosted/translate_questions.py upload || { echo "TRANSLATE FAILED: upload"; exit 1; }
 cp ~/translate.log ~/vllm-*.log "$T"/ 2> /dev/null
 echo "TRANSLATE OK"

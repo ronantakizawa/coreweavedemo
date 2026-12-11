@@ -12,14 +12,14 @@ against the W&B Inference list price for the same input/output mix (prices.json)
 day above which a dedicated GPU is cheaper. With an evaluation results file, also the customer's monthly cost
 both ways.
 
-The GPU price comes from gpu_prices.json (--gpu-platform, default the Nebius H200 on-demand rate); override it
+The GPU price comes from selfhosted/gpu_prices.json (--gpu-platform, default the Nebius H200 on-demand rate); override it
 with --gpu-usd-per-hour. Writes results/serving_<preset>.json (levels, summary, setup) for build_report.py, which
 re-prices it if the GPU price changes.
 
 Usage:
-  python scripts/bench_serving.py --preset vllm-gpt-oss-120b
-  python scripts/bench_serving.py --preset vllm-qwen3-4b-sft --price-as Qwen/Qwen3.6-35B-A3B
-  python scripts/bench_serving.py --preset vllm-qwen3-4b-sft --levels 1 --requests 2 --no-log   # quick check
+  python selfhosted/bench_serving.py --preset vllm-gpt-oss-120b
+  python selfhosted/bench_serving.py --preset vllm-qwen3-4b-sft --price-as Qwen/Qwen3.6-35B-A3B
+  python selfhosted/bench_serving.py --preset vllm-qwen3-4b-sft --levels 1 --requests 2 --no-log   # quick check
 """
 import argparse
 import asyncio
@@ -27,15 +27,18 @@ import json
 import random
 import statistics
 import subprocess
+import sys
 import time
 import urllib.request
+from pathlib import Path
 
-from _common import DATA, ENTITY, PROJECT, RESULTS, ROOT, git_rev, read_jsonl
-from ja_sql.agent import GLOSSARY, SYSTEM, TOOLS, make_client
-from ja_sql.business import load_assumptions
-from ja_sql.models import load_prices, presets, price_for
-from ja_sql.serving import costs, load_gpu_price
-from make_data import gold_trajectory
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))  # the shared helpers stay in scripts/
+from _common import DATA, ENTITY, PROJECT, RESULTS, ROOT, git_rev, read_jsonl  # noqa: E402
+from ja_sql.agent import GLOSSARY, SYSTEM, TOOLS, make_client  # noqa: E402
+from ja_sql.business import load_assumptions  # noqa: E402
+from ja_sql.models import load_prices, presets, price_for  # noqa: E402
+from ja_sql.serving import costs, load_gpu_price  # noqa: E402
+from make_data import gold_trajectory  # noqa: E402
 
 
 def workload(n: int, seed: int = 0) -> list[list[dict]]:
@@ -133,7 +136,7 @@ def main() -> None:
 
     rows = asyncio.run(sweep())
     price = price_for(args.price_as or cfg["model_name"], load_prices())
-    gpu_usd = args.gpu_usd_per_hour or load_gpu_price(ROOT / "gpu_prices.json", args.gpu_platform)
+    gpu_usd = args.gpu_usd_per_hour or load_gpu_price(ROOT / "selfhosted" / "gpu_prices.json", args.gpu_platform)
     tok_q, q, usd_q = None, None, None
     # the customer's volume: questions/month x tokens per question (3 samples included), from the evaluation of the
     # deployed setup (with the glossary, as in the benchmark's prompts) when there is one

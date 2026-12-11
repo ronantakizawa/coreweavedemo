@@ -1,5 +1,5 @@
 {
   "_source": "https://nebius.com/prices and https://docs.nebius.com/compute/resources/pricing (NVIDIA H200 NVLink, on-demand, USD per GPU-hour, without VAT; available in eu-north1), checked 2026-12-09",
-  "_note": "One GPU-hour price per platform. bench_serving.py and build_report.py turn measured throughput into $ per 1M tokens with it. Commitments (3+ months) are cheaper; preemptible starts at $0.79/GPU-hour.",
+  "_note": "One GPU-hour price per platform. selfhosted/bench_serving.py and scripts/build_report.py turn measured throughput into $ per 1M tokens with it. Commitments (3+ months) are cheaper; preemptible starts at $0.79/GPU-hour.",
   "nebius-h200-on-demand": 5.40
 }

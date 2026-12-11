@@ -10,10 +10,10 @@ evaluation showed the student fails (results/tool_errors.json):
      gets the real SQLite error from the tool, and the next query fixes it, with a one-line note.
 
 Everything else is unchanged: questions, tools, the schema steps, the answer format, the system prompt (no glossary).
-The validation set in train_sft_local.py stays the same, so validation loss is comparable with the v1 runs.
+The validation set in selfhosted/train_sft_local.py stays the same, so validation loss is comparable with the v1 runs.
 
 Writes data/sft_gold_v2.jsonl and, unless --no-log, the dataset Artifact sft-gold-v2 (lineage: sft-gold -> v2).
-Train on it with: python scripts/train_sft_local.py --data sft-gold-v2:latest --lora-r 8 --no-grad-ckpt --seed 0
+Train on it with: python selfhosted/train_sft_local.py --data sft-gold-v2:latest --lora-r 8 --no-grad-ckpt --seed 0
 (the settings of the evaluated v1 rank-8 adapter; selfhosted/pipeline_s2.sh does this and the evaluation)
 
 Usage: python scripts/make_sft_v2.py [--seed 0] [--recovery 0.33] [--no-log]

@@ -19,19 +19,21 @@ evaluation, tied with Gemini 3.1 Pro), after a bake-off on Spider's dev question
   upload     log the bake-off outputs and the translated BIRD questions (Artifacts translation-bakeoff, bird-ja)
 
 Usage (the GPU part runs through selfhosted/pipeline_translate.sh):
-  python scripts/translate_questions.py prepare --multispider DIR --bird-dev FILE --bird-train FILE
-  python scripts/translate_questions.py sources --multispider DIR --bird-dev FILE --bird-train FILE
-  python scripts/translate_questions.py translate --model lumen --base-url http://localhost:8003/v1 \
+  python selfhosted/translate_questions.py prepare --multispider DIR --bird-dev FILE --bird-train FILE
+  python selfhosted/translate_questions.py sources --multispider DIR --bird-dev FILE --bird-train FILE
+  python selfhosted/translate_questions.py translate --model lumen --base-url http://localhost:8003/v1 \
       --served-name lumen --input results/translate/spider_dev.jsonl --output results/translate/spider_dev.lumen.jsonl
-  python scripts/translate_questions.py upload
+  python selfhosted/translate_questions.py upload
 """
 import argparse
 import asyncio
 import json
 import re
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))  # the shared helpers (_common) stay in scripts/
 OUT = ROOT / "results" / "translate"
 
 GUIDE = ("This is a question a business user asks about a database. Translate it into natural Japanese, the way a "

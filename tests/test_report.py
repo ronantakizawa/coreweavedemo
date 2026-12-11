@@ -53,6 +53,11 @@ def test_recommendation_uses_the_configuration_mean():
 def test_names_and_formatting():
     assert R.config_of("vllm-gpt-oss-120b-glossary-n3_t1") == "vllm-gpt-oss-120b-glossary-n3"
     assert R.label("vllm-gpt-oss-120b-glossary-n3") == "gpt-oss-120b + glossary"
+    assert R.label("gpt-oss-120b-glossary-n3") == "gpt-oss-120b + glossary · W&B Inference"  # never the same row label
+    # the test set comes from the name: any suffix after -n<k> (a fixed list sent the flagged set to the factory test)
+    assert R.split_of("gpt-oss-120b-glossary-n3-bird_dev_ja_flagged_t0") == "bird_dev_ja_flagged"
+    assert R.split_of("sft-qwen38-27b-glossary-n3-factory_probe_t2") == "factory_probe"
+    assert R.split_of("vllm-gpt-oss-120b-glossary-n3_t1") == "factory_eval"
     assert R.preset_of("vllm-gpt-oss-120b-glossary-n3") == "vllm-gpt-oss-120b"
     assert R.preset_of("vllm-qwen3-4b-sft-n3") == "vllm-qwen3-4b-sft"
     assert R.eval_name("vllm-qwen3-4b-sft-n3_t0") == "vllm-qwen3-4b-sft-n3-t0"

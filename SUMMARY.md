@@ -2,11 +2,16 @@
 
 Status as of **Wednesday, December 9, 2026, 16:30 JST**. Interview: Thursday, December 17 (assumed).
 
+**Update, December 12:** the W&B Report now shows the rerun of every evaluation on W&B Inference: the Qwen3.8-27B
+LoRA trained on Serverless SFT (Dec 10), the untrained 27B and gpt-oss-120b, $87.54 at list prices. The report is the
+source of truth for the numbers; the snapshot below is Dec 9's. Everything that ran on the rented GPU, and the
+provider's details, are in [selfhosted/README.md](selfhosted/README.md).
+
 A demo for a CoreWeave ASA interview: an assistant that answers Japanese data questions for an invented manufacturer
 (5 plants). It writes SQL against the plant database, and it hands the question to an analyst when it isn't sure.
 The work runs on W&B Weave and W&B Models on CoreWeave Forge (project
-[`ronantakizawa-demo/ja-text2sql`](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql)). The GPUs are
-rented on Nebius. The code is in the private repo
+[`ronantakizawa-demo/ja-text2sql`](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql)). The GPUs were
+rented by the hour ([selfhosted/README.md](selfhosted/README.md)). The code is in the private repo
 [ronantakizawa/coreweavedemo](https://github.com/ronantakizawa/coreweavedemo).
 
 **Bottom line so far.**
@@ -30,14 +35,14 @@ rented on Nebius. The code is in the private repo
 - **The question:** Can an assistant answer most plant managers' data questions safely (wrong answers ≤ 1%)? And what
   is the cheapest way to run it?
 - **Decisions:**
-  - No slide deck from us; you build your own, using the charts in `docs/figures/`.
+  - No slide deck from us; you build your own, using the charts in `selfhosted/figures/`.
   - Yes to a W&B Report.
   - The closed-model baseline is skipped.
   - The repo is a private GitHub repository.
-  - GPU work runs only in the Nebius tenant **coreweavedemo-6bw** (project `default-project-eu-north1`). The
-    `csa-hiring-sandbox` tenant is never used.
-- **Constraint:** the Forge account has no W&B Inference credits (402). So every model ran on our own H200 with vLLM
-  instead of serverless.
+  - GPU work runs only in the rented GPU's demo tenant ([selfhosted/README.md](selfhosted/README.md) names it, and the
+    tenant that is never used).
+- **Constraint (lifted Dec 11):** the Forge account had no W&B Inference credits (402), so these rounds ran on our own
+  H200 with vLLM instead of serverless. On Dec 12 every evaluation in the report was re-run on W&B Inference.
 
 ## 2. What we built
 
@@ -71,13 +76,13 @@ rented on Nebius. The code is in the private repo
 
 | When (JST) | What happened |
 |---|---|
-| Dec 8, day | Template reviewed and fixed. W&B Inference returned 402 (no credits). Local Mac training was too slow, so the work moved to Nebius. A VM was first created in the wrong tenant, then moved to coreweavedemo-6bw. |
+| Dec 8, day | Template reviewed and fixed. W&B Inference returned 402 (no credits). Local Mac training was too slow, so the work moved to a rented GPU. A VM was first created in the wrong tenant, then moved. |
 | Dec 8, 19:20–20:10 | 8 LoRA runs on `ja-sql-gpu-dev`: rank 8 and 32 × 3 seeds, plus 2 runs without gradient checkpointing. |
 | Dec 8, 23:15–Dec 9, 00:31 | Pipeline on `ja-sql-gpu-cu13`: 16 evaluations, distillation, traffic simulation, cascade, business report, serving benchmark. |
 | Dec 9, 00:31–03:31 | **Incident:** the watcher missed the job's end and the idle H200 ran 3 hours (~$16). The watcher was rewritten. |
 | Dec 9, 03:30–08:00 | Report fixes (GPU price verified at $5.40/h), failure analysis, Agents view and Forge link fixes, automations, views, MCP loop, the v2 training-data fix, CFO page, docs. |
 | Dec 9, 08:38–08:55 | **v2 retrain** (17 min, ~$1.50): student 33% → 83%. |
-| Dec 9, 09:00–10:15 | Cascade with v2 reaches 98%. GPU telemetry forwarded from Nebius to W&B, deck charts made, report and docs updated, a real-data plan, translation model chosen from WMT26. |
+| Dec 9, 09:00–10:15 | Cascade with v2 reaches 98%. GPU telemetry forwarded to W&B, deck charts made, report and docs updated, a real-data plan, translation model chosen from WMT26. |
 | Dec 9, 10:19–10:45 | **Translation job** (section 7): bake-off, then all of BIRD translated. Published as [ronantakizawa/BIRD-SQL-Japanese](https://huggingface.co/datasets/ronantakizawa/BIRD-SQL-Japanese). |
 | Dec 9, 12:47–15:44 | **v3 run** on `ja-sql-gpu-cu13` (~3 h, ~$16): databases, the real-data mix, training (third attempt, 34 min at 13k tokens/s), 13 evaluations. Incidents in section 6. |
 | Dec 9, 15:45–16:30 | Lenient re-scoring, paired tests, cascades and the **agreement gate** (replay, live agent, console), all logged to W&B. |
@@ -130,8 +135,8 @@ rented on Nebius. The code is in the private repo
      so it costs $0.014 per 1M tokens on its own H200 ($0.018 in the first benchmark, v1 adapter, capacity not reached).
    - A dedicated H200 costs $3,942 a month.
 7. **GPU efficiency:** turning off gradient checkpointing raised MFU from 8.3% to 11.7% (1.4× throughput). Peak
-   memory went from 17.5 to 50.4 GiB, with the tensor cores no busier (~14%, NVIDIA DCGM from Nebius). Charts are in
-   `docs/figures/`.
+   memory went from 17.5 to 50.4 GiB, with the tensor cores no busier (~14%, NVIDIA DCGM from the GPU host). Charts are in
+   `selfhosted/figures/`.
 8. **The LLM judge** behind the "likely wrong" tag: precision 0.88, recall 0.93.
 
 ### Databases never seen in training (v3, one run each)
@@ -245,19 +250,19 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 
 ## 6. Infrastructure, cost and incidents
 
-- **Compute:** about 14 H200-hours so far in coreweavedemo-6bw (~$77 at $5.40/h). That includes the 3-hour idle
+- **Compute:** about 14 H200-hours so far on the rented GPU (~$77 at $5.40/h). That includes the 3-hour idle
   incident, the 3-hour v3 run and the 1-hour v3.1 run.
 - **Two VMs:**
   - `ja-sql-gpu-dev` (training): stopped. To be deleted by you; its setup logs exist only on its disk.
   - `ja-sql-gpu-cu13` (serving, pipelines, translation): stopped.
 - **Safety net:** unattended jobs run under `selfhosted/watch_vm.sh`. It shows a heartbeat, makes errors visible,
-  refuses to start if the Nebius login (12 hours) expires before its time limit, and stops the VM through the API.
+  refuses to start if the provider's CLI login (12 hours) expires before its time limit, and stops the VM through the API.
   Afterwards it forwards the GPU telemetry and VM logs to W&B.
 - **Incidents and fixes:**
   - a VM created in the wrong tenant (moved);
   - the 3-hour idle VM (watcher rewritten);
   - a log helper that reported every step as successful (fixed and tested);
-  - an expired Nebius login that could have left a VM running (now checked at start);
+  - an expired CLI login that could have left a VM running (now checked at start);
   - v2's first launch had no PyTorch on the serving VM (caught in seconds);
   - a cascade replay overwrote a report input (restored; replays now write separate files);
   - a GPU price assumed at $3.50 (verified at $5.40);
@@ -283,7 +288,8 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
     `fix_eval_lineage.py` added the right input to the 19 earlier runs. Their stale `factory-eval` edge can't be
     removed through the API; each of those runs carries a `lineage_note`.
   - **Live demo:** `selfhosted/demo.sh up|down` replaces the runbook's broken commands.
-- **Out of credit:** W&B Inference (Forge), OpenAI and Nebius Token Factory. Only Nebius GPU compute works.
+- **Out of credit (Dec 9):** W&B Inference (Forge; the credits arrived Dec 11), OpenAI and the GPU provider's token API.
+  Only the rented GPU worked.
 
 ## 7. Data: from synthetic to real (done)
 
@@ -336,11 +342,10 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 - Views: [deploy decision](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=v699ckl9v6u),
   [training](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf),
   [serving](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql?nw=z01j01ooj3j).
-- [GPU telemetry run](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/runs/nebius-gpu-telemetry):
-  Nebius DCGM counters for both VMs, every ~20 s. Each training run carries its own averages under `nebius/*`, next to
-  its MFU.
+- GPU telemetry: NVIDIA DCGM counters for both VMs, every ~20 s, in a W&B run; each training run carries its own
+  averages next to its MFU ([selfhosted/README.md](selfhosted/README.md) links them).
 - Artifacts: `sft-gold`, `sft-gold-v2`, `sft-mix-v3`, `text2sql-tests-ja`, the adapters, `pipeline-results`,
-  `lenient-rescore`, `gate-report`, `nebius-gpu-telemetry`, `vm-logs` and `text2sql-sources`, plus Weave evaluations
+  `lenient-rescore`, `gate-report`, the GPU telemetry and VM logs, and `text2sql-sources`, plus Weave evaluations
   and traces, the Agents view, and 8 Automations.
 - v3 runs: training [`h8kyecl6`](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/runs/h8kyecl6);
   evaluations `eval-*-{manufacturing,spider_dev,bird_dev}_ja-t0`; paired tests `paired-*` and `paired-lenient-*`;
@@ -369,9 +374,9 @@ All the money is in analyst time: about ¥3,000 saved per question answered safe
 | What | Where |
 |---|---|
 | Demo click path, Q&A, product feedback | `docs/RUNBOOK.md`, `docs/QA.md`, `docs/PRODUCT_FEEDBACK.md` |
-| Deck charts (PNG + CSV) | `docs/figures/` |
+| Deck charts (PNG + CSV) | `selfhosted/figures/` |
 | Offline copy of the report | `results/report.md` |
 | Plan and pitfalls | `PLAN.md`, `PITFALLS.md` |
-| Main scripts | `scripts/run_eval.py`, `build_deck_report.py`, `report_figures.py`, `build_report.py`, `business_report.py`, `cascade_report.py`, `gate_report.py`, `train_sft_local.py`, `make_sft_v2.py`, `build_mix.py`, `rescore_lenient.py`, `bench_serving.py`, `export_gpu_telemetry.py`, `make_gpu_figures.py`, `translate_questions.py`, `watch_vm.sh` |
+| Main scripts | `scripts/run_eval.py`, `build_deck_report.py`, `report_figures.py`, `build_report.py`, `business_report.py`, `cascade_report.py`, `gate_report.py`, `selfhosted/train_sft_local.py`, `make_sft_v2.py`, `build_mix.py`, `rescore_lenient.py`, `selfhosted/bench_serving.py`, `selfhosted/export_gpu_telemetry.py`, `selfhosted/make_gpu_figures.py`, `selfhosted/translate_questions.py`, `selfhosted/watch_vm.sh` |
 | v3 pipeline and analysis | `selfhosted/pipeline_v3.sh` (VM), `selfhosted/pipeline_v3_rerun.sh`, `selfhosted/analyze_v3.sh` (Mac; `V3DB=<test databases>` for lenient scoring and the gate) |
 | Task list and lessons (local, not in git) | `tasks/todo.md`, `tasks/lessons.md` |

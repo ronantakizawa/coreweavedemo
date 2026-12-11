@@ -21,14 +21,18 @@ def main() -> None:
     assert not at.exception, at.exception
     deploy = next(h.value for h in at.subheader if h.value.startswith("Deploy"))
     saving = {m.label: m.value for m in at.metric}["Monthly saving after AI cost"]
-    print("default assumptions:", deploy, "|", saving)
+    names = list(at.dataframe[0].value["Configuration"])
+    print("default assumptions:", deploy, "|", saving, "|", names)
+    # the report's configurations only: the factory test on W&B Inference, no self-hosted runs, no other test sets
+    assert not any("vllm" in n or "probe" in n or "_ja" in n for n in names), names
+    if len(names) == 5:  # the W&B Inference results are in results/: the report's recommendation
+        assert deploy == "Deploy: gpt-oss-120b + glossary", deploy
 
-    # 1,000x the volume: the saving scales up, and the serving table still answers
+    # 1,000x the volume: the saving scales up
     at.sidebar.select_slider[0].set_value(1_000_000).run()
     assert not at.exception, at.exception
     big = {m.label: m.value for m in at.metric}["Monthly saving after AI cost"]
-    serving = at.dataframe[-1].value
-    print("1,000,000 questions/month:", big, "| cheaper:", list(serving["Cheaper"]), "| GPUs:", list(serving["GPUs needed"]))
+    print("1,000,000 questions/month:", big)
     assert big != saving
 
     # no tolerance for wrong answers: the page must still render (it may recommend nothing)

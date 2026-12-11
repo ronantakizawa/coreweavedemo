@@ -1,6 +1,6 @@
 """Score the translation bake-off against MultiSpider's human Japanese, pick the winner, and log it to W&B.
 
-For each model's translations of Spider's dev questions (translate_questions.py output): COMET (Unbabel/wmt22-comet-da,
+For each model's translations of Spider's dev questions (selfhosted/translate_questions.py output): COMET (Unbabel/wmt22-comet-da,
 the reference-based metric WMT uses), chrF (sacrebleu), the share of items whose values survived unchanged, and the
 share still flagged after the retry. Winner: the highest COMET among models that keep at least 98% of the values.
 Writes results/translate/bakeoff.json and logs the W&B run translation-bakeoff (a summary table and side-by-side

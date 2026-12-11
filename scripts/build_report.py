@@ -6,7 +6,7 @@ the long form, with every configuration, run and caveat.
 Every number in the text comes from the evidence: repeated evaluations are reported as a mean with their range,
 and the recommendation is made on configurations, never on a single lucky run.
 
-Run it last, after the evaluations, cascade_report.py, compare.py, bench_serving.py and tool_errors.py.
+Run it last, after the evaluations, cascade_report.py, compare.py, selfhosted/bench_serving.py and tool_errors.py.
 
 Usage:
   python scripts/build_report.py               # write results/report.md, training numbers from the W&B runs
@@ -38,8 +38,10 @@ SPLITS = {"manufacturing_ja": "Manufacturing (BIRD works_cycles, beer_factory)",
 
 
 def split_of(stem: str) -> str:
-    """The test set of a result file: factory_eval, or one of SPLITS."""
-    return next((s for s in SPLITS if config_of(stem).endswith("-" + s)), "factory_eval")
+    """The test set of a result file: <config>-n<k>-<split>_t<trial>; the factory test has no split suffix. Any suffix
+    is a test set: a fixed list sent bird_dev_ja_flagged to the factory test (as it once did in rescore_lenient.py)."""
+    m = re.search(r"-n\d+-(\w+)$", config_of(stem))
+    return m.group(1) if m else "factory_eval"
 
 
 def eval_files(split: str = "factory_eval") -> list[Path]:
@@ -52,8 +54,10 @@ def config_of(stem: str) -> str:
 
 
 def label(config: str) -> str:
-    """A short name for text and tables: vllm-gpt-oss-120b-glossary-n3 -> gpt-oss-120b + glossary."""
-    return re.sub(r"-n\d+$", "", config).removeprefix("vllm-").replace("-glossary", " + glossary")
+    """A short name for text and tables: vllm-gpt-oss-120b-glossary-n3 -> gpt-oss-120b + glossary. The W&B Inference
+    rerun of the same evaluations (no vllm- prefix) is marked, so the two never share a row label."""
+    name = re.sub(r"-n\d+$", "", config).removeprefix("vllm-").replace("-glossary", " + glossary")
+    return name if config.startswith("vllm-") else f"{name} · W&B Inference"
 
 
 def preset_of(config: str) -> str:
@@ -119,13 +123,13 @@ def group_trials(configs: list[dict]) -> list[dict]:
 
 
 def serving_evidence(a: dict) -> list[dict]:
-    """Serving benchmarks, re-priced with the current GPU price in gpu_prices.json (the measurements don't change)."""
+    """Serving benchmarks, re-priced with the current GPU price in selfhosted/gpu_prices.json (the measurements don't change)."""
     out = []
     for p in sorted(RESULTS.glob("serving_*.json")):
         d = json.loads(p.read_text(encoding="utf-8"))
         st = d["setup"]
         platform = st.get("gpu_platform")
-        gpu_usd = load_gpu_price(ROOT / "gpu_prices.json", platform) if platform else st["gpu_usd_per_hour"]
+        gpu_usd = load_gpu_price(ROOT / "selfhosted" / "gpu_prices.json", platform) if platform else st["gpu_usd_per_hour"]
         s = costs(d["levels"], st["slo_s"], gpu_usd, st.get("gpus") or 1, st.get("serverless_price_usd_per_m"),
                   d["summary"].get("tokens_per_question"), a["questions_per_month"], d["summary"].get("usd_per_question"))
         out.append({"preset": st["preset"], "label": label(st["preset"]), "setup": st, "summary": s})
@@ -150,7 +154,8 @@ def training_runs(api) -> list[dict]:
                     "max_mem_gib": s.get("perf/max_mem_gib"), "wall_s": s.get("perf/train_wall_s"),
                     "gpu": c.get("gpu"), "examples": c.get("train_conversations"),
                     "val_examples": c.get("val_conversations"), "model": c.get("model"),
-                    "tensor": s.get("nebius/tensor_active_pct_mean")})  # from export_gpu_telemetry.py
+                    "tensor": next((s[k] for k in s.keys() if k.endswith("/tensor_active_pct_mean")), None)})
+        # the tensor-core metric is copied in by selfhosted/export_gpu_telemetry.py, under its source's prefix
     return out
 
 
@@ -621,8 +626,8 @@ def training_text(ev: dict, ro: dict) -> str:
                 m_ck = [r["mfu"] for r in ck if r.get("mfu")]
                 m_no = [r["mfu"] for r in nockpt if r.get("mfu")]
                 if t_ck and t_no and m_ck and m_no:
-                    out.append(f"The GPU was no busier: NVIDIA DCGM counters from Nebius monitoring (copied to W&B, run "
-                               f"gpu-telemetry-nebius) show the tensor cores active {sum(t_no) / len(t_no):.0f}% of the "
+                    out.append(f"The GPU was no busier: NVIDIA DCGM counters from the GPU host's monitoring (copied to W&B "
+                               f"by selfhosted/export_gpu_telemetry.py) show the tensor cores active {sum(t_no) / len(t_no):.0f}% of the "
                                f"time without checkpointing and {sum(t_ck) / len(t_ck):.0f}% with it. The gain is the "
                                f"recomputation it no longer does: MFU {pct(sum(m_ck) / len(m_ck))} → "
                                f"{pct(sum(m_no) / len(m_no))}.")
@@ -659,7 +664,7 @@ def training_text(ev: dict, ro: dict) -> str:
                        f"of a wrong number, so everything it answers can go out: {pct(mean(stu['automation']))} safe "
                        f"automation, while the base model's confident wrong answers keep it at "
                        f"{pct(mean(gloss['automation']))}.")
-    return " ".join(out) if out else "Not run yet: scripts/train_sft_local.py (or train_sft_serverless.py)."
+    return " ".join(out) if out else "Not run yet: selfhosted/train_sft_local.py (or scripts/train_sft_serverless.py)."
 
 
 def v3_text(ev: dict) -> dict[str, str]:
@@ -943,7 +948,7 @@ def fix_text(ev: dict, ro: dict) -> str:
 
 def serving_text(ev: dict, a: dict, b: dict | None) -> tuple[str, str]:
     if not ev["serving"]:
-        return "Not run yet: scripts/bench_serving.py.", ""
+        return "Not run yet: selfhosted/bench_serving.py.", ""
     st0 = ev["serving"][0]["setup"]
     lv = st0["levels"]
     md = ["| Model | Capacity | p95 latency per call | Self-hosted $/1M tokens | Serverless $/1M tokens | "
@@ -968,7 +973,7 @@ def serving_text(ev: dict, a: dict, b: dict | None) -> tuple[str, str]:
                   f"| ${x['selfhosted_usd_per_m_tokens_at_capacity']:.3f} "
                   f"| ${x.get('serverless_usd_per_m_tokens_same_mix', float('nan')):.3f} | {be} |")
     gpu = ev["serving"][0]["summary"]["gpu_usd_per_hour"]
-    src = json.loads((ROOT / "gpu_prices.json").read_text()).get("_source", "")
+    src = json.loads((ROOT / "selfhosted" / "gpu_prices.json").read_text()).get("_source", "")
     checked = re.search(r"checked (\d{4}-\d{2}-\d{2})", src)
     text = (f"Measured on one {st0.get('gpu') or 'GPU'} with vLLM {st0.get('server_version') or ''}, each model alone "
             "on the GPU: agent-shaped requests (system prompt with the glossary, a factory question and a tool-calling "
@@ -1065,10 +1070,10 @@ CAVEATS = ["The customer and the factory test are synthetic (no real company dat
            "result contains the gold result); gates and business numbers there use lenient scoring.",
            "One variable changes per run; evaluations are repeated and paired tests (compare.py) back any 'better' "
            "claim.",
-           "The models ran on our own H200 with vLLM. Cost columns use W&B Inference list prices (prices.json); the 4B "
+           "The vllm-* configurations ran on our own H200 with vLLM, the others on W&B Inference. Cost columns use W&B Inference list prices (prices.json); the 4B "
            "student is priced as the W&B student model it stands in for (Qwen3.6-35B-A3B), and cache discounts are "
            "ignored, so costs are upper bounds.",
-           "Self-hosted cost uses the on-demand GPU price in gpu_prices.json and vLLM's default settings, one model per "
+           "Self-hosted cost uses the on-demand GPU price in selfhosted/gpu_prices.json and vLLM's default settings, one model per "
            "GPU; reserved prices and tuning would lower it.",
            "The cascade is replayed from logged evaluations; live cascade traffic is in the production section.",
            "The agreement gate's rule was chosen on BIRD dev and applied unchanged to the other sets; its factory "

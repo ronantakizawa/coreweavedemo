@@ -95,7 +95,7 @@ for s in manufacturing_ja spider_dev_ja bird_dev_ja; do [ -s "data/$s.jsonl" ] |
 # --- 3. train, batch 4 as v1 and v2. Examples over 3,072 tokens (94, 0.6%) are left out: length grouping puts the
 # longest together, and 4 of ~4k tokens need more than the 140 GB without gradient checkpointing. (Micro-batches of
 # 2 with accumulation fit but ran at half the speed: the step is CPU-bound, so the cost is per micro-batch.)
-step env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True "$TRAIN_PY" scripts/train_sft_local.py --data sft-mix-v3:latest --lora-r 8 --no-grad-ckpt --seed 0 \
+step env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True "$TRAIN_PY" selfhosted/train_sft_local.py --data sft-mix-v3:latest --lora-r 8 --no-grad-ckpt --seed 0 \
   --batch 4 --max-len 3072 --epochs 1 --eval-steps 250 --group-by-length --keep-last || fail "training"
 V3=$("$PY" - "$NAME" <<'PYEOF'
 import sys
