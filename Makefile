@@ -1,6 +1,6 @@
 # One command per reproduction step; README "Reproduce" explains the tiers. Needs uv (https://docs.astral.sh/uv/).
 PY ?= .venv/bin/python
-.PHONY: help setup data test results report v3-sources
+.PHONY: help setup data test results report demo v3-sources
 
 help:           ## list the targets
 	@grep -E '^[a-z0-9-]+:.*## ' Makefile | sed 's/:.*## /: /'
@@ -25,6 +25,9 @@ results:        ## the logged results and the v3 test sets from W&B (needs .env 
 report: results ## the full analysis rebuilt from the logged results -> results/report.md; the W&B Report's numbers checked
 	$(PY) scripts/build_report.py --offline
 	$(PY) scripts/build_deck_report.py --dry-run
+
+demo:           ## the live console on W&B Inference (needs .env and inference credits): http://localhost:8501
+	$(PY) -m streamlit run app/console.py --server.address localhost
 
 v3-sources:     ## the inputs of the v3 training mix (pipeline_v3.sh also fetches them when missing)
 	$(PY) scripts/fetch_inputs.py v3-sources --dest $(HOME)/v3src

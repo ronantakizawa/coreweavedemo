@@ -250,21 +250,27 @@ environments, pipelines and commands are in [selfhosted/README.md](selfhosted/RE
 ## Live console (for the demo)
 
 ```bash
-streamlit run app/console.py                      # opens http://localhost:8501
-CONSOLE_MODEL=deepseek-v4.1-flash streamlit run app/console.py
+make demo                                         # = streamlit run app/console.py, on localhost: http://localhost:8501
+CONSOLE_MODEL=gpt-oss-120b make demo              # start on another W&B Inference model
 python tests/test_console.py                      # offline check with a fake model (no API calls)
 ```
+
+It runs on W&B Inference, like the report's evaluations. By default the fine-tuned Qwen3.8-27B answers: its LoRA,
+served by its W&B artifact name, with thinking off as in the evaluations. The sidebar switches to gpt-oss-120b, the
+untrained 27B or another W&B Inference model, to the cascade (27B → gpt-oss-120b → analyst) or to the agreement gate.
+It needs `WANDB_API_KEY` in `.env` and inference credits: a question takes 5 to 10 seconds and costs about $0.008 with
+the 27B, $0.0008 with gpt-oss-120b (3 samples).
 
 Build a question from English menus (period type, year, plant, metric) or type one in Japanese. For each question the
 console shows the agent's tool calls, the final SQL and its result, how many of the 3 samples agreed, the 年度
 guardrail's verdict (the period the question means vs the range the SQL covers), whether it answered or handed the
 question to an analyst, ground truth for menu-built questions, cost and latency, and a link to the trace in Weave.
 👍/👎 writes feedback onto that trace. Each question is also a turn in a Weave conversation, so it shows in the Agents
-view. Choose one model or the cascade (student → large model → analyst) in the sidebar.
+view. Choose one model, the cascade (student → large model → analyst) or the agreement gate in the sidebar.
 
 The **Business case** page (sidebar) is the CFO's what-if: move the volume, analyst time and cost, the cost of a wrong
-answer and the accepted wrong-answer rate, and every configuration's monthly saving, the recommendation and
-serverless-vs-dedicated-GPU cost update from the logged evaluations (`python tests/test_business_page.py` checks it).
+answer and the accepted wrong-answer rate, and every configuration's monthly saving and the recommendation update
+from the factory-test evaluations on W&B Inference (`python tests/test_business_page.py` checks it).
 
 ## Layout
 
@@ -292,4 +298,4 @@ serverless-vs-dedicated-GPU cost update from the logged evaluations (`python tes
 
 - **SQL comes from model output**, so it runs against a read-only connection. An authorizer denies anything except reads, and a timeout stops runaway queries.
 - **No personal or company data:** the factory and logistics data are synthetic, and the other datasets are public benchmarks (docs/DATA_SOURCES.md).
-- **No server is started by this repo.** The optional remote scorer (PLAN.md §6) needs a security review before it's exposed.
+- **The only server is the demo console** (`make demo`), and it listens on localhost only. The optional remote scorer (PLAN.md §6) needs a security review before it's exposed.

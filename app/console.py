@@ -11,9 +11,14 @@ For each question the viewer sees:
 Each question is also a turn in a Weave conversation (agent "ja-sql-analyst"), so it shows in the Agents view
 and the Agent Lens tags (likely-wrong, escalated) can score it.
 
-Run:  streamlit run app/console.py
-      (reads .env; models are the presets in src/ja_sql/models.py; defaults via CONSOLE_MODEL,
-       CONSOLE_STUDENT, CONSOLE_LARGE; CONSOLE_NO_WEAVE=1 skips Weave, for offline tests)
+Every model runs on W&B Inference, as in the W&B Report: by default the fine-tuned Qwen3.8-27B (its LoRA served by
+its W&B artifact name, thinking off as in the evaluations), with gpt-oss-120b as the large model of the cascade and the
+agreement gate. Needs WANDB_API_KEY in .env and W&B Inference credits; a question costs about $0.008 with the 27B and
+$0.0008 with gpt-oss-120b (3 samples).
+
+Run:  make demo   (= streamlit run app/console.py; opens http://localhost:8501)
+      (models are the W&B Inference presets in src/ja_sql/models.py; defaults via CONSOLE_MODEL, CONSOLE_STUDENT,
+       CONSOLE_LARGE; CONSOLE_NO_WEAVE=1 skips Weave, for offline tests)
 """
 import asyncio
 import os
@@ -33,7 +38,7 @@ from weave.conversation import Message  # noqa: E402
 
 import ja_sql.agent as A  # noqa: E402
 from ja_sql.calendar_guard import calendar_check  # noqa: E402
-from ja_sql.models import load_prices, presets, price_for  # noqa: E402
+from ja_sql.models import WANDB_INFERENCE, load_prices, presets, price_for  # noqa: E402
 from ja_sql.questions import enumerate_questions  # noqa: E402
 from ja_sql.scorers import execution_accuracy  # noqa: E402
 from ja_sql.sqlcheck import run_sql  # noqa: E402
@@ -47,6 +52,8 @@ QUARTERS = {1: "Q1 (Apr–Jun)", 2: "Q2 (Jul–Sep)", 3: "Q3 (Oct–Dec)", 4: "Q
 HALVES = {"上期": "first half (Apr–Sep)", "下期": "second half (Oct–Mar)"}
 REASONS = {"low_confidence": "the sampled answers disagreed, so confidence is too low",
            "calendar_guard": "the SQL's date range doesn't match the period the question names (年度 guardrail)"}
+# The report's models, first in the menus: the fine-tuned 27B, gpt-oss-120b, the same 27B untrained
+FEATURED = ["sft-qwen38-27b", "gpt-oss-120b", "qwen3.8-27b"]
 TYPES = ["Fiscal year (年度), by plant", "Fiscal year (年度), one product category", "Half year (上期 / 下期), defects",
          "Quarter (四半期), downtime by cause", "Defect rate (不良率)", "Top 3 products (上位3件)",
          "Calendar year (暦年), total", "Reiwa month (令和), production"]
@@ -113,9 +120,19 @@ def builder() -> tuple[str | None, str]:
 
 
 def model_args(cfg: dict) -> dict:
+    """A preset as draft_answer's arguments. extra_body goes with it: the Qwen3.8 presets turn thinking off there, as
+    in the evaluations (W&B Inference runs Qwen3.8 with thinking on unless told otherwise)."""
     return {"model_name": cfg["model_name"], "base_url": cfg["base_url"],
             "api_key_env": cfg.get("api_key_env", "WANDB_API_KEY"),
-            "project": WEAVE_PROJECT if "wandb.ai" in cfg["base_url"] else None}
+            "project": WEAVE_PROJECT if "wandb.ai" in cfg["base_url"] else None,
+            "extra_body": cfg.get("extra_body")}
+
+
+def menu(ps: dict[str, dict]) -> list[str]:
+    """The models offered: the W&B Inference presets, the report's first (self-hosted and local presets need servers
+    this demo doesn't start)."""
+    served = [k for k, cfg in ps.items() if cfg.get("base_url") == WANDB_INFERENCE]
+    return [k for k in FEATURED if k in served] + [k for k in served if k not in FEATURED]
 
 
 async def ask(question: str, route: dict) -> tuple[dict, object]:
@@ -221,7 +238,7 @@ def render(entry: dict) -> None:
 
 def sidebar_route() -> dict:
     ps = presets()
-    names = list(ps)
+    names = menu(ps)
     sb = st.sidebar
     sb.header("Route")
     who = sb.radio("Who answers?", ["One model", "Cascade: student → large → analyst",
@@ -238,13 +255,13 @@ def sidebar_route() -> dict:
     guard = sb.selectbox("年度 guardrail", ["mismatch", "strict", "off"])
     glossary = sb.checkbox("Business-calendar glossary in the prompt", value=True)
     if cascade:
-        student, large = pick("Student (answers first)", "CONSOLE_STUDENT", "qwen3.6-35b-a3b"), \
-            pick("Large model (fallback)", "CONSOLE_LARGE", "deepseek-v4.1-flash")
+        student, large = pick("Student (answers first)", "CONSOLE_STUDENT", "sft-qwen38-27b"), \
+            pick("Large model (fallback)", "CONSOLE_LARGE", "gpt-oss-120b")
         tiers = [("student", model_args(ps[student])), ("large", model_args(ps[large]))]
         label = f"{student} + {large} (agree)" if agreement else f"{student} → {large}"
         return {"cascade": True, "agreement": agreement, "tiers": tiers, "label": label, "n": n,
                 "threshold": threshold, "guard": guard, "glossary": glossary}
-    model = pick("Model", "CONSOLE_MODEL", "deepseek-v4.1-flash")
+    model = pick("Model", "CONSOLE_MODEL", "sft-qwen38-27b")
     return {"cascade": False, "cfg": ps[model], "label": model, "n": n, "threshold": threshold, "guard": guard,
             "glossary": glossary}
 
