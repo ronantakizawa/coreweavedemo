@@ -136,9 +136,9 @@ def main() -> None:
     if args.log:
         sys.path.insert(0, str(ROOT / "scripts"))
         import wandb
-        from _common import ENTITY, PROJECT
+        from _common import ENTITY, PROJECT, use_if_logged
         run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="data-prep", name="measure-examples-v31")
-        run.use_artifact("factory-eval:latest")  # the probe is checked against the factory test for overlap
+        use_if_logged(run, "factory-eval:latest")  # the probe is checked against the factory test for overlap
         a = wandb.Artifact("sft-measure-v31", type="dataset", metadata={"examples": len(tr), "db": "logistics"},
                            description="v3.1 targeted examples: bare totals where the named measure decides the table")
         a.add_file(str(DATA / "sft_measure_v31.jsonl"))

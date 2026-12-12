@@ -24,7 +24,7 @@ import random
 import re
 from collections import Counter
 
-from _common import DATA, ENTITY, PROJECT, git_rev, read_jsonl, write_jsonl
+from _common import DATA, ENTITY, PROJECT, git_rev, read_jsonl, use_if_logged, write_jsonl
 from ja_sql.agent import SYSTEM, TOOLS, db_path, execute_tool
 from ja_sql.sqlcheck import run_sql
 from make_data import TABLE_RE
@@ -194,7 +194,7 @@ def main() -> None:
     import wandb
     run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="data-prep", name="sft-gold-v2",
                      config={"seed": args.seed, "recovery": args.recovery, "git": git_rev()})
-    run.use_artifact("sft-gold:latest")  # lineage: v1 -> v2
+    use_if_logged(run, "sft-gold:latest")  # lineage: v1 -> v2
     art = wandb.Artifact("sft-gold-v2", type="dataset", metadata={
         "rows": len(out), **stats, "source": "logistics_train.jsonl (same questions as sft-gold)",
         "changes": "alias variety (checked by execution) + failed-query recoveries; validation set unchanged"})

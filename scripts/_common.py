@@ -74,3 +74,15 @@ def require_entity() -> None:
     sys.exit with a message prints it to stderr and ends the script with exit status 1."""
     if not ENTITY:
         sys.exit("Set WANDB_ENTITY (your Forge team name) in .env before running this script.")
+
+
+def use_if_logged(run, name: str) -> None:
+    """Record an Artifact as an input of run (lineage) if the project has it: name is "name:alias" in the run's
+    project, or "entity/project/name:alias". The scripts read their files from disk, so the record is all an input
+    adds. A project that never logged it (a new one, or another account's) gets a note instead of an error."""
+    import wandb
+    path = name if name.count("/") == 2 else f"{run.entity}/{run.project}/{name}"
+    if wandb.Api(timeout=60).artifact_exists(path):
+        run.use_artifact(path)
+    else:
+        print(f"note: no Artifact {path} to record as this run's input; lineage skipped")

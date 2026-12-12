@@ -23,7 +23,7 @@ formula_1, which has 64 training examples (in sft-mix-v3, and so in v3.1). Spide
 share no database with training. Leaving formula_1 out moves each model's BIRD dev accuracy by less than 1 point.
 
 Where it sits: `make v3-sources` (fetch_inputs.py) fetches MultiSpider, BIRD dev's questions and our translation;
-`fetch_inputs.py test-dbs --bird-train` fetches the Spider and BIRD databases. This script, run with --log, logs the
+`fetch_inputs.py test-dbs --all` fetches every Spider and BIRD database. This script, run with --log, logs the
 mix and the test sets; extend_mix.py then adds the v3.1 examples to sft-mix-v3 (sft-mix-v3.1, the mix
 train_sft_serverless.py trained on), and run_eval.py evaluates on the test sets. Counts kept and dropped (with the
 reason) per source go to results/mix_v3_stats.json.
@@ -273,12 +273,12 @@ def main() -> None:
 def log(summary: dict, tests: dict) -> None:
     """Version the mix and the test sets as dataset Artifacts, with their sources as the run's inputs (lineage)."""
     import wandb
-    from _common import ENTITY, PROJECT
+    from _common import ENTITY, PROJECT, use_if_logged
     run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="data-prep", name="sft-mix-v3",
                      config={"hold_out": list(HOLD_OUT), "system_prompt": "SYSTEM + GLOSSARY"})
     # inputs: our BIRD translation, the calendar examples, and the public sources (MultiSpider, BIRD dev)
     for src in ("bird-ja:latest", "sft-gold-v2:latest", "text2sql-sources:latest"):
-        run.use_artifact(src)
+        use_if_logged(run, src)
     mix = wandb.Artifact("sft-mix-v3", type="dataset", metadata=summary,
                          description="v3 training mix: Spider (human Japanese) + BIRD (translated) + fiscal-calendar "
                                      "examples, as tool-calling trajectories with the glossary in the system prompt")

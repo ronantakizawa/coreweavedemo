@@ -49,7 +49,7 @@ from weave import EvaluationLogger
 
 # _common loads .env and puts src/ on the import path, so it comes before the ja_sql imports
 from _common import (DATA, ENTITY, PROJECT, RESULTS, ROOT, WEAVE_PROJECT, git_rev, read_jsonl, require_entity,
-                     write_jsonl)
+                     use_if_logged, write_jsonl)
 from ja_sql.agent import SqlAgent, make_client, provider_for
 from ja_sql.business import guard_effect, load_assumptions, summarize
 from ja_sql.calendar_guard import GUARD_MODES
@@ -306,9 +306,9 @@ def main() -> None:
                                      "extra_body": cfg.get("extra_body") or {},  # e.g. thinking on
                                      "price_usd_per_m": price_for(cfg["model_name"], PRICES)}, reinit=True)
             if lora:  # lineage: the trained LoRA this evaluation served
-                run.use_artifact(lora)
+                use_if_logged(run, lora)
             if SPLIT_ARTIFACTS.get(args.split):  # lineage: the test set this evaluation read
-                run.use_artifact(SPLIT_ARTIFACTS[args.split])
+                use_if_logged(run, SPLIT_ARTIFACTS[args.split])
             else:
                 print(f"WARNING: no dataset Artifact for split {args.split}; the run gets no lineage input")
             # The per-question table, and the policy curve (one point per threshold) drawn as a line chart
