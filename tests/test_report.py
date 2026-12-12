@@ -21,7 +21,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
 
 import build_deck_report as D  # noqa: E402
 
-# The W&B Report shows the W&B Inference runs only: no GPU vendor, and no trace of the earlier self-hosted runs
+# The W&B Report shows the W&B Inference runs only: no GPU vendor and no self-hosted serving
 SELF_HOSTED = ("nebius", "h200", "vllm", "external gpu vendor", "the vm")
 
 
@@ -206,7 +206,7 @@ def test_rescore_finds_any_test_set():
 
 
 def test_flagged_dev_stats():
-    """The clean-vs-flagged p-value (on the dataset card) matches statsmodels' StratifiedTable.test_null_odds
+    """The clean-vs-flagged p-value (flagged_dev_report.py) matches statsmodels' StratifiedTable.test_null_odds
     (correction=True) on a fixed table; the 95% interval matches run_eval.py's for 13/43."""
     from flagged_dev_report import cmh_p, wilson
     # per BIRD difficulty level: (flagged right, flagged total, clean right, clean total)

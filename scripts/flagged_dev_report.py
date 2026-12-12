@@ -1,5 +1,5 @@
-"""Execution accuracy on BIRD-SQL-Japanese dev, clean vs flagged questions, per model: lenient, one run with 3 samples,
-as on the model card.
+"""Execution accuracy on BIRD-SQL-Japanese dev, clean vs flagged questions, for the W&B Report's three models:
+lenient, one run with 3 samples.
 
 Flagged questions can be harder for reasons other than the translation (a question with more values to keep is more
 often one of BIRD's "challenging" ones), so the clean accuracy is also shown at the flagged questions' difficulty mix,
@@ -19,9 +19,9 @@ import math
 
 from _common import RESULTS, read_jsonl
 
-# (results-file preset, table label): the self-hosted 4B before and after fine-tuning, and gpt-oss-120b
-MODELS = [("vllm-qwen3-4b", "Qwen3-4B, not fine-tuned"), ("vllm-qwen3-4b-sft-v3-1", "fine-tuned (v3.1)"),
-          ("vllm-gpt-oss-120b", "gpt-oss-120b")]
+# (results-file preset, table label): the 27B before and after fine-tuning, and gpt-oss-120b, all on W&B Inference
+MODELS = [("qwen3.8-27b", "Qwen3.8-27B, not fine-tuned"), ("sft-qwen38-27b", "fine-tuned 27B"),
+          ("gpt-oss-120b", "gpt-oss-120b")]
 GROUPS = ("lost a word", "substring only", "other flags")
 LEVELS = ("simple", "moderate", "challenging")  # BIRD's difficulty levels (the test items' category)
 

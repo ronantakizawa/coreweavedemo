@@ -212,7 +212,7 @@ def recover_tool_calls(content: str, step: int) -> list[dict]:
     """Tool calls a model wrote as text instead of structured tool_calls.
 
     A known harness mismatch: the serving stack's tool parser misses a call whose <tool_call> tag came
-    out garbled (seen with qwen2.5:7b on Ollama). Only a JSON object naming one of our tools, with its
+    out garbled (seen with small local models). Only a JSON object naming one of our tools, with its
     arguments, counts, so a normal final answer is never read as a call. Every recovery is counted
     (recovered_tool_calls) and reported per run, and the rule is the same for every model.
     """
@@ -276,7 +276,7 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
                 # tools=TOOLS lets the model reply with tool_calls instead of text
                 resp = await client.chat.completions.create(model=model, messages=messages, tools=TOOLS,
                                                             temperature=temperature, max_completion_tokens=4096,  # room for reasoning models
-                                                            extra_body=extra_body)  # e.g. vLLM chat_template_kwargs
+                                                            extra_body=extra_body)  # e.g. chat_template_kwargs (thinking on or off)
                 choice = resp.choices[0]
                 msg = choice.message
                 if resp.usage:  # tokens make the cost per question; a server may leave usage out
@@ -349,7 +349,7 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
 
 
 def make_client(base_url: str, api_key_env: str = "WANDB_API_KEY", project: str | None = None) -> AsyncOpenAI:
-    """An async OpenAI client for any OpenAI-compatible endpoint: W&B Inference, vLLM, Ollama or OpenAI itself.
+    """An async OpenAI client for any OpenAI-compatible endpoint: W&B Inference, or any other OpenAI-compatible server.
 
     The client retries rate limits (429), timeouts, server errors (5xx) and dropped connections on its own.
     """

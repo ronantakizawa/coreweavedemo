@@ -1,4 +1,0 @@
-configuration,runs,tensor_active_pct,mfu_pct,tokens_per_s,peak_mem_gib
-"Rank 8, ckpt on",3,14.746,8.333,4690.445,17.518
-"Rank 32, ckpt on",3,14.622,8.346,4630.849,18.082
-"Rank 8, ckpt off",2,13.965,11.717,6555.777,50.41

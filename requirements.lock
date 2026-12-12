@@ -1,4 +1,4 @@
-# Exact versions installed from requirements.txt on 2026-12-08, plus the data and figure tools added 2026-12-09 (Python 3.12, macOS). Install with: uv pip install -r requirements.lock
+# Exact versions of requirements.txt and all their dependencies (installed 2026-12-08, matplotlib dropped 2026-12-12; Python 3.12, macOS). Install with: uv pip install -r requirements.lock
 abnf==2.2.0
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.5
@@ -17,10 +17,8 @@ chardet==7.7.0
 charset-normalizer==3.5.3
 cint==1.0.0
 click==8.5.1
-contourpy==1.4.0
 cryptography==51.0.1
 cwevals==0.0.1b3
-cycler==0.12.1
 datasets==5.2.0
 dill==0.4.1
 diskcache-weave==5.6.3.post1
@@ -29,7 +27,6 @@ docstring-parser==0.18.0
 fastuuid==0.14.0
 fickling==0.1.13
 filelock==4.3.3
-fonttools==4.69.1
 frozenlist==1.8.0
 fsspec==2026.9.0
 gdown==6.5.2
@@ -53,12 +50,10 @@ jiter==0.19.0
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 kaitaistruct==0.11
-kiwisolver==1.5.1
 lazy-importer==0.1.0
 litellm==1.82.0
 markdown-it-py==4.3.0
 markupsafe==3.0.4
-matplotlib==3.11.2
 mdurl==0.1.2
 multidict==7.2.1
 multiprocess==0.70.19
@@ -93,7 +88,6 @@ pydantic==2.14.4
 pydantic-core==2.50.5
 pydeck==0.9.3
 pygments==2.21.0
-pyparsing==3.3.3
 pysocks==1.7.1
 python-dateutil==4.0.0
 python-dotenv==1.2.4

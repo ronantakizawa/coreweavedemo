@@ -20,7 +20,7 @@ can't match was reviewed by hand, and REVIEWED pins those labels, so a data chan
 
 Input: the released Parquet files (publish_hf_dataset.py). Output: the same files plus the two columns, in
 --out/data/; --push uploads them. flagged_dev_report.py groups the flagged dev questions by lost_values, and
-tests/test_translate.py checks value_kind and number_check.
+tests/test_annotate.py checks value_kind and number_check.
 
 Usage: python scripts/annotate_bird_ja.py [--src DIR] [--out DIR] [--push]
   --src   the released dataset (default: downloaded from Hugging Face)

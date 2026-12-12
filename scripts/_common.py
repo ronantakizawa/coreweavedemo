@@ -1,6 +1,6 @@
 """Shared setup for scripts: import path, .env, project names, JSONL helpers.
 
-The scripts in scripts/ (and those in selfhosted/ and app/) import it for its side effects as well as its names.
+The scripts in scripts/ (and those in app/) import it for its side effects as well as its names.
 On import it puts src/ on sys.path, loads .env, points Weave's web links at Forge, and makes sure the results folder
 exists. Its constants give every script the same W&B project (ENTITY, PROJECT, WEAVE_PROJECT) and the same
 data/ and results/ folders, so one script's outputs are where the next one looks for them.

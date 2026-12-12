@@ -1,4 +1,0 @@
-# Self-hosted serving (selfhosted/serve_vllm.sh), in its own venv: vLLM pins its own torch.
-# vLLM 0.34 is built for CUDA 13, so it needs NVIDIA driver >= 580. Install with:
-#   uv pip install -r selfhosted/requirements-serve.txt --torch-backend=auto
-vllm==0.34.0

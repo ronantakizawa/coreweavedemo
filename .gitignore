@@ -12,3 +12,6 @@ tasks/
 .env.bak
 presets.local.json
 artifacts/
+# local-only folders, not part of this repo
+selfhosted/
+notes/

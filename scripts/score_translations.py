@@ -1,13 +1,12 @@
 """Score the translation bake-off against MultiSpider's human Japanese, pick the winner, and log it to W&B.
 
-For each model's translations of Spider's dev questions (selfhosted/translate_questions.py output): COMET (Unbabel/wmt22-comet-da,
-the reference-based metric WMT uses), chrF (sacrebleu), the share of items whose values survived unchanged, and the
+For each model's translations of Spider's dev questions (results/translate/spider_dev.<model>.jsonl): COMET
+(Unbabel/wmt22-comet-da, the reference-based metric WMT uses), chrF (sacrebleu), the share of items whose values survived unchanged, and the
 share still flagged after the retry. Winner: the highest COMET among models that keep at least 98% of the values.
 Writes results/translate/bakeoff.json and logs the W&B run translation-bakeoff (a summary table and side-by-side
 samples: English, the human Japanese, each model's Japanese).
 
-In the workflow: selfhosted/pipeline_translate.sh runs it on the GPU VM after each candidate has translated Spider dev;
-the winner then translates BIRD. bakeoff.json feeds the dataset card (publish_hf_dataset.py) and the W&B Report.
+In the workflow: it runs after each candidate model has translated Spider dev; the winner then translated BIRD. bakeoff.json feeds the dataset card (publish_hf_dataset.py) and the W&B Report.
 COMET is a neural metric trained to predict human quality judgments from the source, the translation and the
 reference. chrF counts the character n-grams shared with the reference, so it needs no Japanese word segmentation.
 

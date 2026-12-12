@@ -269,7 +269,7 @@ def main() -> None:
                 summary["judge_precision"] = tp / (tp + fp) if tp + fp else 0.0
                 summary["judge_recall"] = tp / (tp + fn) if tp + fn else 0.0
             if costs and k:
-                summary["usd_per_correct"] = sum(costs) / k  # the efficiency measure (PITFALLS.md A2)
+                summary["usd_per_correct"] = sum(costs) / k  # the efficiency measure: cost per right answer
             # Business measures (ja_sql.business): the policy curve over every confidence threshold, the threshold
             # with the most safe automation that keeps wrong answers within the customer's limit, and its monthly
             # value in yen. The threshold is picked on these same questions, so the chosen point is in-sample.

@@ -258,53 +258,6 @@ def flowbox(f: Fig, x, y, w, h, title, body=""):
 # ---------- diagrams ----------
 # Hand-placed layouts on the 1,000-unit-wide canvas; each returns a Fig of the size registered in SIZES.
 
-def fig_inference() -> Fig:
-    """The inference architecture with a self-hosted GPU VM, in three columns: the Mac (console, agent, SQLite tools,
-    SSH tunnel), the VM serving both models with vLLM, and Forge (traces, evaluations, runs, the report); ① to ⑥
-    follow one question. Not in FIGURES, so the report doesn't show it."""
-    f = Fig(1000, 560)
-    cols = [(0, "Mac (the live demo)", "evaluations run the same agent on the GPU VM"),
-            (341, "GPU VM · 1 × H200 (141 GB)", "external GPU vendor · vLLM 0.34 (OpenAI API)"),
-            (682, "CoreWeave Forge (W&B)", "project ronantakizawa-demo/ja-text2sql")]
-    for x, t, s in cols:
-        column(f, x, 0, 318, 446, t, s)  # three 318-wide columns, 23 apart
-    a, b, c, cw = 12, 353, 694, 294  # each column's card x (12 inside it) and the card width (318 - 2 × 12)
-    card(f, a, 58, cw, 66, "① Console (app/console.py)", "a question in Japanese → an answer,\nor 「担当者に確認します」")
-    card(f, a, 138, cw, 136, "② Agent: SqlAgent (weave.Model)",
-         "prompt + 6-line glossary (年度, 四半期, 令和)\n3 samples in parallel, ≤ 10 tool steps each\n"
-         "③ vote: share of samples with the same rows\n④ 年度 guardrail (a Weave scorer)\n⑤ decide(): answer or escalate",
-         hilite=True)
-    card(f, a, 288, cw, 66, "SQLite tools, read-only", "list_tables · get_schema · run_sql\n10 s limit, 200 rows, writes denied")
-    card(f, a, 366, cw, 66, "SSH tunnel (selfhosted/demo.sh)", "localhost:8001 and :8002 → the VM;\nno public ports")
-    card(f, b, 58, cw, 96, "vLLM :8002 · Qwen3.8-27B + LoRA",
-         "fine-tuned: the LoRA loaded under its W&B\nartifact name · thinking off · 32k context\n"
-         "27B params, 50 GiB · qwen3_coder parser", hilite=True)
-    card(f, b, 168, cw, 96, "vLLM :8001 · gpt-oss-120b (baseline)",
-         "117B parameters (5.1B active per token)\n~65 GB of weights · 32k context\nopenai tool parser")
-    card(f, b, 278, cw, 154, "Why one GPU",
-         "both models fit one H200, so the\ncomparison runs on the same hardware;\nthe data stays on the VM and the Mac\n"
-         "(no third-party API)\n\n$5.40 per GPU-hour on demand;\nstopped when idle")
-    card(f, c, 58, cw, 96, "⑥ Weave traces",
-         "draft_answer op → each model call →\neach execute_tool span (SQL, rows, errors);\n"
-         "the guardrail verdict is stored on the call")
-    card(f, c, 168, cw, 80, "Weave evaluations",
-         "EvaluationLogger: 117 questions × 3 runs,\n5 scorers; each row links to its trace")
-    card(f, c, 262, cw, 80, "W&B runs + Automations", "biz/ metrics per evaluation run;\n8 regression gates prompt ARIA")
-    card(f, c, 356, cw, 76, "W&B Report", "the deploy decision and its evidence,\nbuilt from code")
-    # down the first column: console → agent → SQLite tools
-    f.arrow([(a + cw / 2, 124), (a + cw / 2, 137)])
-    f.arrow([(a + cw / 2, 274), (a + cw / 2, 287)])
-    # the agent → the fine-tuned model's vLLM server, up through the gap between the columns (x = 330)
-    f.arrow([(a + cw, 194), (330, 194), (330, 106), (b - 1, 106)], HILITE, 1.8)
-    f.box(0, 460, 1000, 556, WHITE, EDGE, 1.2)  # the caption box: one question's path, step by step
-    f.text(14, 480, "How one question runs", size=13.5, weight="bold", color=ON)
-    f.text(14, 503, "① console → ② the agent sends the question 3 times to the fine-tuned 27B over the tunnel; each "
-           "sample calls the SQLite tools until it writes a final query\n→ ③ vote → ④ the 年度 guardrail checks the "
-           "dates → ⑤ answer, or hand to an analyst with the reason → ⑥ every step lands in one Weave trace.",
-           size=12.5, color=INK2, lh=19)
-    return f
-
-
 def fig_training() -> Fig:
     """The training job on CoreWeave Serverless SFT (scripts/train_sft_serverless.py), where its outputs go, and how the
     LoRA is evaluated: W&B Inference serves it by its artifact name to the agent running on the Mac."""
@@ -351,35 +304,6 @@ def fig_training() -> Fig:
            "Artifact → ⑤ W&B Inference serves it by that name →\n⑥ run_eval.py on the Mac evaluates it → ⑦ the "
            "evaluations land in Weave, each listing the LoRA and its test set as inputs.", size=12.5, color=INK2,
            lh=19)
-    return f
-
-
-def fig_records() -> Fig:
-    """What the training run records, as a lineage: the sources → the dataset Artifact → the Serverless SFT run → the
-    LoRA Artifact → its evaluations. Not in FIGURES: that section shows the training rows as W&B tables instead."""
-    f = Fig(1000, 300)
-    flowbox(f, 0, 0, 270, 130, "Sources",
-            "Spider 6,997 (MultiSpider's human\nJapanese) · BIRD 7,896 (our Japanese)\n· calendar examples 830\n"
-            "· 42 targeted examples × 5 = 210")
-    flowbox(f, 0, 190, 270, 96, "Artifact: sft-mix-v3.1",
-            "the training data: 15,933\ntool-calling conversations, every\ngold query executed")
-    f.box(320, 0, 650, 292, HILITE)
-    f.text(338, 24, "Serverless SFT run (W&B run)", size=15, weight="bold", color=WHITE)
-    f.text(338, 48, f"{TRAINING_RUN} · CoreWeave Serverless SFT", size=11.5, color=PALE)
-    f.text(338, 78, "Qwen3.8-27B (bf16, frozen) + a LoRA\n(rank 8, alpha 32), on one GPU\n\nconfig: base model, batch 4, "
-           "peak lr\n2e-4, cosine, 10% warm-up, 1 epoch,\nloss on every assistant turn, git\n\nevery step: loss, learning "
-           "rate, grad\nnorm, tokens, tokens/s, peak memory\n\nsystem: GPU use, power and memory", size=12.5,
-           color=WHITE, lh=17.5)
-    flowbox(f, 700, 0, 300, 112, "Artifact: the LoRA (model)",
-            "ja-sql-qwen38-27b:step1, the end of the\nepoch; vLLM loads it by that name, and\n"
-            "lineage shows the data and run behind it")
-    flowbox(f, 700, 170, 300, 112, "Evaluation (Weave)",
-            "served with vLLM, glossary on: the factory\ntest (117 × 3 runs), a probe of 27 new\n"
-            "phrasings (× 3) and three unseen databases")
-    f.arrow([(135, 130), (135, 189)])
-    f.arrow([(270, 238), (319, 238)], HILITE, 1.8)
-    f.arrow([(650, 56), (699, 56)])
-    f.arrow([(850, 112), (850, 169)])
     return f
 
 
@@ -905,9 +829,8 @@ def training_rows(path: Path | None = None) -> list[dict]:
 
 # ---------- registry, spec, preview ----------
 
-# figure key -> (builder, takes the numbers?). Out of the report for now, and kept: fig_inference (its section was
-# taken out) and fig_records (its section shows the training rows as W&B tables instead); to bring one back, add it
-# here and to SIZES, and put chart("<key>") where it goes in build_deck_report.blocks().
+# figure key -> (builder, takes the numbers?). A new figure goes here and in SIZES, and chart("<key>") puts it in
+# build_deck_report.blocks().
 # A key also names the figure's table in the figures run's summary, which its report panel reads (summaryTable).
 FIGURES = {"fig_training": (fig_training, False),
            "fig_agreement": (fig_agreement, False), "fig_guardrail": (fig_guardrail, False),

@@ -1,9 +1,0 @@
--r ../requirements.txt
-# Own-GPU LoRA fine-tuning (selfhosted/train_sft_local.py), pinned to the versions the logged runs used.
-# Install torch first from the CUDA 12.8 index:
-#   uv pip install "torch==2.11.0" --index-url https://download.pytorch.org/whl/cu128
-torch==2.11.0
-transformers==5.27.0
-peft==0.22.0
-datasets==5.2.0
-accelerate==1.16.0

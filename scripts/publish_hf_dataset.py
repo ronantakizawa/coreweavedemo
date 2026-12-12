@@ -6,8 +6,8 @@ translation bake-off), and pushes Parquet files with `datasets` (data/<split>-*.
 
 Usage: python scripts/publish_hf_dataset.py [--dry-run]   (needs HF_API in .env; --dry-run writes the card only)
 
-In the workflow: selfhosted/pipeline_translate.sh produces the translations (translate_questions.py, run with the
-bake-off winner) and bakeoff.json (score_translations.py); annotate_bird_ja.py later adds the v1.1 columns to the
+In the workflow: the translations come from the bake-off winner (the GitHub release's bird_ja.zip holds them) and
+bakeoff.json from score_translations.py; annotate_bird_ja.py later adds the v1.1 columns to the
 published files. The card's statistics, flag table and bake-off scores are computed from the data being published;
 the WMT26 scores (in card()) and the counts written into the template's prose are typed in.
 """

@@ -22,12 +22,13 @@ The exception: BIRD dev's formula_1 (170 of bird_dev_ja's 1,480 questions) is th
 formula_1, which has 64 training examples (in sft-mix-v3, and so in v3.1). Spider dev and the manufacturing test
 share no database with training. Leaving formula_1 out moves each model's BIRD dev accuracy by less than 1 point.
 
-Where it sits: `make v3-sources` (fetch_inputs.py) fetches MultiSpider, BIRD dev's questions, our translation and the
-Spider databases; selfhosted/pipeline_v3.sh downloads the BIRD databases and runs this script with --log. extend_mix.py
-then adds the v3.1 examples to sft-mix-v3 (sft-mix-v3.1, the mix train_sft_serverless.py trained on), and run_eval.py
-evaluates on the test sets. Counts kept and dropped (with the reason) per source go to results/mix_v3_stats.json.
+Where it sits: `make v3-sources` (fetch_inputs.py) fetches MultiSpider, BIRD dev's questions and our translation;
+`fetch_inputs.py test-dbs --bird-train` fetches the Spider and BIRD databases. This script, run with --log, logs the
+mix and the test sets; extend_mix.py then adds the v3.1 examples to sft-mix-v3 (sft-mix-v3.1, the mix
+train_sft_serverless.py trained on), and run_eval.py evaluates on the test sets. Counts kept and dropped (with the
+reason) per source go to results/mix_v3_stats.json.
 
-Usage (paths to the downloaded sources; see selfhosted/pipeline_v3.sh):
+Usage (paths as fetch_inputs.py writes them; README, Rebuild the data):
   python scripts/build_mix.py --spider-db DIR --multispider DIR --bird-train-db DIR --bird-dev-db DIR \
       --bird-ja DIR --bird-dev-json FILE [--calendar-repeat 5] [--limit N] [--log]
 """
@@ -148,7 +149,7 @@ def build(item: dict) -> dict:
         # run_sql stops a query after 10 s, and SQLite reports that as "interrupted"
         return {"ok": False, "reason": "timeout" if "interrupted" in err.lower() else "gold sql error"}
     if not nontrivial(rows):
-        # an empty (or all-NULL) gold result would match any empty prediction (PITFALLS.md D20)
+        # an empty (or all-NULL) gold result would match any empty prediction
         return {"ok": False, "reason": "empty or trivial result"}
     if item["kind"] == "test" and secs > SLOW_TEST_S:
         return {"ok": False, "reason": f"gold slower than {SLOW_TEST_S:.0f} s"}

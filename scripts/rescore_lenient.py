@@ -14,8 +14,8 @@ pipeline_coreweave.sh runs it (step 4) on the unseen-database results. compare.p
 Report's unseen-database numbers read results/lenient/. Each re-scored answer runs two queries (gold and
 answer) on databases that can be slow, so the records are re-scored in a pool of worker processes.
 
-Usage (the test databases copied from the VM, where the result files point to /home/demo/v3db):
-  python scripts/rescore_lenient.py results/*-n3-manufacturing_ja_t0.jsonl ... --db-root <copy of ~/v3db> [--log]
+Usage (the test databases from `make test-dbs`; the test sets point to /home/demo/v3db, where they were built):
+  python scripts/rescore_lenient.py results/*-n3-manufacturing_ja_t0.jsonl ... --db-root ~/v3db [--log]
 """
 import argparse
 import json
@@ -27,8 +27,8 @@ from _common import DATA, ENTITY, PROJECT, RESULTS, read_jsonl
 from ja_sql.agent import db_path
 from ja_sql.sqlcheck import result_contains, run_sql
 
-# where the test databases were on the GPU VM that built the test sets: build_mix.py stored absolute paths
-VM_ROOT = "/home/demo/v3db"
+# where the test databases were on the machine that built the test sets: build_mix.py stored absolute paths
+BUILD_ROOT = "/home/demo/v3db"
 
 
 contains = result_contains  # (kept under its old name)
@@ -36,15 +36,15 @@ contains = result_contains  # (kept under its old name)
 
 def rescore(job: tuple) -> bool:
     """Is this answer correct under the lenient rule? Runs in a worker process, so it takes one tuple:
-    (the result record, its test item with the gold SQL and database, the local copy of the VM's databases)."""
+    (the result record, its test item with the gold SQL and database, the local copy of those databases)."""
     rec, item, root = job
     if rec["correct"]:
         return True
     if not rec.get("sql"):
         return False
     db = item["db"]
-    # a VM path is moved under the local copy; a factory name resolves under data/ (agent.db_path)
-    path = db.replace(VM_ROOT, root, 1) if db.startswith(VM_ROOT) else db_path(db)
+    # a build-machine path is moved under the local copy; a factory name resolves under data/ (agent.db_path)
+    path = db.replace(BUILD_ROOT, root, 1) if db.startswith(BUILD_ROOT) else db_path(db)
     gold, _, gerr = run_sql(path, item["gold_sql"])
     pred, _, perr = run_sql(path, rec["sql"])
     # a query that fails or times out, gold or answer, never counts; ordered: the gold result's row order matters
@@ -62,7 +62,7 @@ def split_of(stem: str) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+", type=Path)
-    ap.add_argument("--db-root", required=True, help="local copy of the VM's ~/v3db (test databases)")
+    ap.add_argument("--db-root", required=True, help="local copy of the test databases (make test-dbs writes ~/v3db)")
     ap.add_argument("--log", action="store_true", help="log the summary table to W&B (run lenient-rescore)")
     args = ap.parse_args()
     out_dir = RESULTS / "lenient"
