@@ -123,6 +123,8 @@ model.
 
 ## Repo map
 
+The main paths. [INDEX.md](INDEX.md) lists every file, one line each.
+
 | Path | What it is |
 |---|---|
 | `src/ja_sql/domains.py`, `db.py`, `questions.py` | The two synthetic Japanese databases (factory: tested only; logistics: training only) and the question templates with gold SQL |
