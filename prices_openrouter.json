@@ -1,0 +1,6 @@
+{
+  "_source": "https://openrouter.ai/api/v1/models, list prices in USD per 1M tokens (input, output), checked 2026-12-12",
+  "_note": "For the W&B Report's price comparison only (build_deck_report.py, report_figures.fig_case): what the two base models cost on another platform, against prices.json (W&B Inference). Serving the fine-tuned LoRA elsewhere needs a host that serves LoRA adapters at the base model's price, as W&B Inference does.",
+  "Qwen/Qwen3.8-27B": [0.04, 1.35],
+  "openai/gpt-oss-120b": [0.09, 0.36]
+}

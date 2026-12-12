@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import math
+import statistics
 import sys
 from pathlib import Path
 
@@ -239,6 +240,30 @@ def check() -> None:
     evals = [r for f in files for r in rows(f)]
     checks.append(("the evaluations on W&B Inference: questions answered, $ at list prices", [10560, 87.54],
                    [len(evals), sum(r["cost_usd"] for r in evals)], 0.005))
+    # the case for the fine-tuned 27B (its own section): exact-format accuracy on two more databases, speed, tokens,
+    # gpt-oss's empty replies, and the price per question on W&B Inference's list and on OpenRouter's
+    from ja_sql.models import load_prices, price_for
+    listed = load_prices()
+    wb = {m: price_for(i, listed) for m, i in ((S31, "Qwen/Qwen3.8-27B"), (BIG, "openai/gpt-oss-120b"))}
+    other = json.loads((ROOT / "prices_openrouter.json").read_text())
+    orp = {S31: other["Qwen/Qwen3.8-27B"], BIG: other["openai/gpt-oss-120b"]}
+    fac = {m: [r for t in range(3) for r in rows(f"{m}_t{t}")] for m in (S31, BIG)}
+    tok = {m: [sum(r[k] for r in fac[m]) / len(fac[m]) for k in ("input_tokens", "output_tokens")] for m in (S31, BIG)}
+    med = {m: statistics.median(r["latency_s"] for r in fac[m]) for m in (S31, BIG)}
+    checks += [("case: strict Spider dev, BIRD dev: fine-tuned 27B, gpt-oss", [75.5, 54.2, 52.7, 36.6],
+                [acc(rows(f"{m}-{s}_t0")) for s in ("spider_dev_ja", "bird_dev_ja") for m in (S31, BIG)], pct),
+               ("case: median seconds a factory question: fine-tuned 27B, gpt-oss", [4.1, 7.9], [med[S31], med[BIG]],
+                pct),
+               ("case: output tokens a factory question, thousands: fine-tuned 27B, gpt-oss", [0.9, 2.0],
+                [tok[S31][1] / 1e3, tok[BIG][1] / 1e3], pct),
+               ("case: gpt-oss empty replies a factory question", [1.5],
+                [sum(r.get("empty_replies", 0) for r in fac[BIG]) / len(fac[BIG])], pct),
+               ("case: % fewer tokens a question than gpt-oss, read and written", [14, 56],
+                [100 * (1 - tok[S31][i] / tok[BIG][i]) for i in (0, 1)], 0.5),
+               ("case: W&B Inference's price per token, Qwen3.8-27B over gpt-oss, input and output", [13, 18],
+                [wb[S31][i] / wb[BIG][i] for i in (0, 1)], 0.5),
+               ("case: $ a question at OpenRouter's list prices: fine-tuned 27B, gpt-oss", [0.0017, 0.0022],
+                [(tok[m][0] * orp[m][0] + tok[m][1] * orp[m][1]) / 1e6 for m in (S31, BIG)], 0.00005)]
     run_file = RESULTS / "training_run.json"  # written when publishing (report_figures.training_run)
     if run_file.exists():
         run = json.loads(run_file.read_text())
@@ -461,7 +486,7 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""1. **Project overview:** the business problem and why this project
 2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
 3. **Part 2: Evaluations and results:** the fine-tuned 27B vs gpt-oss-120b, unseen databases, what the harness adds
-4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, where the money is
+4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, where the money is
 5. **Part 4: Benefits of CoreWeave Forge:** the Forge AI loop in this project, and what Forge took off my hands
 6. **Final remarks:** next steps"""),
 
@@ -647,7 +672,8 @@ def blocks(fig_run: str, preset: str) -> list:
              "For the fine-tuned 27B it had nothing to block (88.0% either way): it stays on as the safety net."),
 
         # 23
-        # Part 3: the AI cost per question (26), and where the money is: analyst time (27)
+        # Part 3: the AI cost per question (26), why choose the fine-tuned 27B anyway, and where the money is: analyst
+        # time (27)
         *part("Part 3: Business and cost"),
         # 26
         h2("AI cost: per token on W&B Inference"),
@@ -658,6 +684,22 @@ def blocks(fig_run: str, preset: str) -> list:
         note("W&B Inference list prices (prices.json, from the Forge pricing page): gpt-oss-120b $0.03 / $0.17 per 1M "
              "input / output tokens, Qwen3.8-27B $0.40 / $3.00. Tokens measured on the factory test: 3 samples a "
              "question, mean of 3 runs."),
+        # added: the case for the fine-tuned 27B, against gpt-oss-120b (every number checked in check())
+        h2("Why choose the fine-tuned 27B over gpt-oss-120b"),
+        chart("fig_case"),
+        md("""- **More accurate on databases it never saw:** ahead on Spider dev by 6.8 points (76.0% vs 69.2%, p < 0.0001) and level on BIRD dev and manufacturing; fine-tuning adds 7 to 19 points to the same 27B
+- **Answers in the shape asked for:** it returns the columns the question asks for, where gpt-oss-120b adds columns a dashboard or report would have to strip. Strict accuracy (exact columns): 52.9% vs 30.4% on manufacturing, 75.5% vs 54.2% on Spider dev, 52.7% vs 36.6% on BIRD dev
+- **Twice as fast:** a factory question takes 4.1 s (median, 3 samples in parallel) against 7.9 s. It doesn't reason before each step (0.9k output tokens a question against 2.0k), and on W&B Inference gpt-oss-120b's tool calls come back unparsed 1.5 times a question, each costing another call
+- **Cheaper wherever the two are priced alike:** per question it reads 14% fewer tokens and writes 56% fewer, so the 10× gap is W&B Inference's price list, which charges 13 to 18 times more per token for Qwen3.8-27B. At OpenRouter's list prices for the two base models, its question costs $0.0017 against gpt-oss-120b's $0.0022
+- **Yours to improve:** a LoRA Artifact with lineage, retrained on the customer's own questions as new mistakes show up: its 42 targeted examples cover the probe's 27 new phrasings (100% in all 3 runs), and its 58 split answers are the next round. gpt-oss-120b as used here is off the shelf: only its prompt can change"""),
+        callout("gpt-oss-120b stays today's deployment: it automates more of the factory's questions (98.6% vs 88.0%) at "
+                "W&B Inference's lowest price. The fine-tuned 27B is the choice when questions move to new schemas, "
+                "answers feed other systems in an exact format, or speed matters, and it is the model that improves "
+                "with the customer's data. Its next step: close the automation gap with fewer split answers."),
+        note("Strict accuracy: one run per database. Speed and tokens: the factory test, 3 runs, 3 samples a question. "
+             "Prices: W&B Inference (prices.json) and OpenRouter's list prices for the base models "
+             "(prices_openrouter.json, checked Dec 12, 2026); serving the LoRA elsewhere needs a host that serves LoRA "
+             "adapters at the base model's price, as W&B Inference does."),
         # 27
         h2("Cost analysis: all the money is analyst time"),
         callout("Monthly saving = today − (escalated work + wrong answers + AI cost). Today: 1,000 × 30 min × ¥6,000/h = "

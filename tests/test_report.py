@@ -239,7 +239,7 @@ def test_deck_report_follows_the_deck():
                      "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 23 and slides[-1] == "What we'd do next", slides
+    assert len(slides) == 24 and slides[-1] == "What we'd do next", slides
     assert not any(s.startswith("Inference architecture") for s in slides)  # taken out for now
     assert "What changed from the plan, and why" not in slides and "Product feedback" not in slides
     glossary, guardrail = "The glossary: what 年度 means, in six lines", "年度 guardrail: agreeing on the wrong period escalates"

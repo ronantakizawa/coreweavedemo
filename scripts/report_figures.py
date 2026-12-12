@@ -25,6 +25,7 @@ Run directly, it only makes a local preview, in two environments (see preview())
 """
 import json
 import re
+import statistics
 from pathlib import Path
 
 from _common import RESULTS, ROOT, read_jsonl
@@ -647,6 +648,30 @@ def fig_cost(d: dict) -> Fig:
     return f
 
 
+def fig_case(d: dict) -> Fig:
+    """The case for the fine-tuned 27B against gpt-oss-120b, as small multiples (each panel on its own scale, never a
+    shared axis): exact-format accuracy on the three new databases, seconds and output tokens a factory question, and
+    the price of a question on two price lists, W&B Inference's and OpenRouter's for the same base models."""
+    c = d["case"]
+    f = Fig(1000, 250)
+    legend(f, 0, 10, [(N31, V31), (NBIG, BIG)])  # one legend for the four panels
+    panels = [("Exact answer format", ["strict, 3 new databases"], {"": c["strict"]}, lambda v: f"{v:.1f}%", 100),
+              ("Seconds a question", ["median, factory test"], {"": c["latency"]}, lambda v: f"{v:.1f} s", None),
+              ("Output tokens a question", ["3 samples, factory test"], {"": c["out_tokens"]},
+               lambda v: f"{v / 1e3:.1f}k", None),
+              ("$ a question", ["W&B Inference", "OpenRouter list"], {"W&B Inference": c["usd_wandb"],
+                                                                    "OpenRouter list": c["usd_openrouter"]},
+               lambda v: f"${v:.4f}", None)]
+    w, gap = 232, 24  # four 232-wide panels, 24 apart
+    for i, (title, cats, vals, fmt, vmax) in enumerate(panels):
+        # (category, model name) -> value; a one-category panel keeps its values under the key ""
+        val = {(cat, name): vals[cat if cat in vals else ""][key] for cat in cats for name, key in ((N31, "v31"),
+                                                                                                   (NBIG, "big"))}
+        vbars(f, i * (w + gap), 30, w, 220, cats, [(N31, V31), (NBIG, BIG)], val, fmt, title=title, vmax=vmax,
+              show_legend=False)
+    return f
+
+
 def fig_cards(d: dict) -> Fig:
     """Three cards for the cost analysis, a month at the assumed volume: the analyst cost of escalating 1% of the
     questions, the cost of 1% being wrong, and the AI cost of every question with gpt-oss-120b."""
@@ -754,6 +779,20 @@ def numbers(results: Path = RESULTS) -> dict:
                  for key, k in (("big", big), ("v31", s31), ("base", base))}
     prices = load_prices()  # USD per 1M tokens, [input, output], by model ID (prices.json)
     d["prices"] = {"big": price_for("openai/gpt-oss-120b", prices), "27b": price_for("Qwen/Qwen3.8-27B", prices)}
+    # fig_case: the fine-tuned 27B against gpt-oss-120b. Exact-format (strict) accuracy, averaged over the three new
+    # databases; median seconds and mean output tokens a factory question; and the measured tokens priced on two lists:
+    # W&B Inference's (the measured cost) and OpenRouter's list prices for the same base models
+    other = json.loads((ROOT / "prices_openrouter.json").read_text())
+    per_q = {"v31": other["Qwen/Qwen3.8-27B"], "big": other["openai/gpt-oss-120b"]}
+    d["case"] = {"strict": {key: mean([acc(read_jsonl(results / f"{k}-{s}_t0.jsonl"))
+                                       for s in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja")])
+                            for key, k in (("v31", s31), ("big", big))},
+                 "latency": {key: statistics.median(x["latency_s"] for r in runs[k] for x in r)
+                             for key, k in (("v31", s31), ("big", big))},
+                 "out_tokens": {key: d["cost"][key]["out"] for key in ("v31", "big")},
+                 "usd_wandb": {key: d["cost"][key]["usd"] for key in ("v31", "big")},
+                 "usd_openrouter": {key: (d["cost"][key]["in"] * per_q[key][0] + d["cost"][key]["out"] * per_q[key][1])
+                                    / 1e6 for key in ("v31", "big")}}
     # fig_cards, in yen from the business assumptions: 1% of a month's questions is q / 100 questions
     q, minutes, wrong_yen = a["questions_per_month"], a["analyst_minutes_per_question"], a["cost_per_wrong_answer_yen"]
     per_pct = q / 100
@@ -877,14 +916,14 @@ FIGURES = {"fig_training": (fig_training, False),
            "fig_benchmark": (fig_benchmark, True), "fig_factory_runs": (fig_factory_runs, True),
            "fig_unseen": (fig_unseen, True), "fig_safe_runs": (fig_safe_runs, True),
            "fig_glossary": (fig_glossary, True), "fig_guard_effect": (fig_guard_effect, True),
-           "fig_cost": (fig_cost, True), "fig_cards": (fig_cards, True), "fig_loop": (fig_loop, False)}
+           "fig_cost": (fig_cost, True), "fig_case": (fig_case, True), "fig_cards": (fig_cards, True), "fig_loop": (fig_loop, False)}
 # the figures' sizes, so the report can size its panels without the data
 # (draw_all() checks every figure against its entry)
 SIZES = {"fig_training": (1000, 590), "fig_agreement": (1000, 150),
          "fig_guardrail": (1000, 372), "fig_bakeoff": (1000, 170),
          "fig_training_run": (1000, 180), "fig_benchmark": (1000, 268), "fig_factory_runs": (1000, 300),
          "fig_unseen": (1000, 320), "fig_safe_runs": (1000, 290), "fig_glossary": (1000, 320),
-         "fig_guard_effect": (1000, 300), "fig_cost": (1000, 210), "fig_cards": (1000, 200),
+         "fig_guard_effect": (1000, 300), "fig_cost": (1000, 210), "fig_case": (1000, 250), "fig_cards": (1000, 200),
          "fig_loop": (1000, 296)}
 
 
