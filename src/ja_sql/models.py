@@ -104,8 +104,9 @@ def presets() -> dict[str, dict]:
     if os.environ.get("CLOSED_MODEL"):
         p["closed"] = {"model_name": os.environ["CLOSED_MODEL"], "base_url": "https://api.openai.com/v1",
                        "api_key_env": "OPENAI_API_KEY"}
-    # A trained checkpoint, e.g. wandb-artifact:///<entity>/<project>/ja-sql-qwen38-27b:step3984, served by Serverless
-    # Inference like any model (docs.coreweave.com, "Serve LoRAs on Serverless Inference"); billed as inference
+    # A trained checkpoint, e.g. wandb-artifact:///<entity>/<project>/ja-sql-qwen38-27b:step1 (ART's step counts
+    # checkpoints: step1 is the end of the one-epoch run of 3,984 optimizer steps), served by Serverless Inference like
+    # any model (docs.coreweave.com, "Serve LoRAs on Serverless Inference"); billed as inference
     if os.environ.get("TRAINED_MODEL"):
         p["trained"] = {"model_name": os.environ["TRAINED_MODEL"], "base_url": WANDB_INFERENCE}
     return p

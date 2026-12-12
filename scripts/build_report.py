@@ -44,7 +44,9 @@ CATEGORY = {"fiscal_year": "年度 (fiscal year)", "half_year": "上期/下期 (
 
 # ---------- evidence from results/ (and W&B for training) ----------
 
-# the v3 test sets on unseen databases (build_mix.py); their results carry the name, e.g. ...-n3-bird_dev_ja_t0
+# The report's test sets besides the factory test: build_mix.py's three v3 test sets, on Spider and BIRD databases
+# kept out of training (one exception: see build_mix.py), and factory_probe, new phrasings on the factory database
+# (make_measure_examples.py --probe). Their results carry the name, e.g. ...-n3-bird_dev_ja_t0
 SPLITS = {"manufacturing_ja": "Manufacturing (BIRD works_cycles, beer_factory)",
           "spider_dev_ja": "Spider dev (human Japanese)", "bird_dev_ja": "BIRD dev (translated)",
           "factory_probe": "Measure probe (factory, new phrasings)"}
@@ -457,7 +459,7 @@ def roles(ev: dict) -> dict:
             "large_noglossary": l.replace("-glossary", "")}
 
 
-# ---------- findings text (shared by the W&B report and the markdown fallback) ----------
+# ---------- findings text (the sections of results/report.md only) ----------
 
 def findings(ev: dict, a: dict) -> dict[str, str]:
     """The report's text, by key: bottom (the bottom line), bench, guard, cascade, training, failures, mined, serving
@@ -645,8 +647,8 @@ def findings(ev: dict, a: dict) -> dict[str, str]:
 
     # 5. Fine-tuning the student
     t["training"] = training_text(ev, ro)
-    t["v3"] = v3_text(ev)  # the real-data students
-    t["gate"] = gate_text(ev)  # the agreement gate
+    t["v3"] = v3_text(ev)  # section 6: the real-data students
+    t["gate"] = gate_text(ev)  # section 7: the agreement gate
     # gate_text's sentence for the bottom line, when it writes one, ends the bottom line
     if t.get("bottom") and t["gate"]["bottom"]:
         t["bottom"] += t["gate"]["bottom"]
@@ -659,10 +661,10 @@ def findings(ev: dict, a: dict) -> dict[str, str]:
     else:
         t["mined"] = "Failure mining not run yet: scripts/simulate_traffic.py, then scripts/mine_failures.py."
 
-    # 6. Serving
+    # 8. Serving cost
     t["serving"], t["serving_table"] = serving_text(ev, a, b)
 
-    # 7. Production monitoring
+    # 9. Production monitoring
     if ev["traffic"]:
         tr = ev["traffic"]
         reasons = {k: v for k, v in tr["reasons"].items() if k != "answered"}  # escalation reasons only

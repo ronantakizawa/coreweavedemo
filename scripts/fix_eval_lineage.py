@@ -1,11 +1,12 @@
 """Repair the lineage of evaluation runs logged before 2026-12-09, when run_eval.py declared factory-eval as the input
 of every evaluation, whatever its test set.
 
-For each eval-* run whose test set isn't the factory test, this adds the dataset Artifact it actually read
-(run_eval.SPLIT_ARTIFACTS: text2sql-tests-ja for the Spider/BIRD/manufacturing sets, factory-probe for the probe) and
-notes the stale edge in the run's summary. The W&B API can add an input to a finished run but not remove one, so the
-factory-eval edge stays on those runs; new runs declare only the right input. Also links sft-mix-v3.1 to the targeted
-examples it was built from (extend_mix.py read them as a file).
+For each eval-* run whose test set is neither the factory test nor factory_traffic, this adds the dataset Artifact it
+actually read (run_eval.SPLIT_ARTIFACTS: text2sql-tests-ja for the Spider/BIRD/manufacturing sets, factory-probe for
+the probe, bird-dev-ja-flagged for the flagged BIRD dev questions) and notes the stale edge in the run's summary.
+The W&B API can add an input to a finished run but not remove one, so the factory-eval edge stays on those runs; new
+runs declare only the right input. Also links sft-mix-v3.1 to the targeted examples it was built from (extend_mix.py
+read them as a file).
 
 Lineage is the graph W&B draws from each run's input and output Artifacts: it answers "which data produced this
 number?". A one-off repair; running it again is safe, because a run that already lists its test set is skipped.

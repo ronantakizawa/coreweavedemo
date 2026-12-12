@@ -9,7 +9,9 @@ questions, same settings), so it costs nothing extra. Compares, as business meas
   ... each with and without the 年度 guardrail
 
 For every configuration: safe automation, wrong-answer rate, escalation, cost per question, monthly
-saving, and (for cascades) the share of questions the large model had to handle.
+saving, and (for cascades) large_model_share, the share of questions the large model answered. A question it ran on
+and then escalated counts as the analyst's, so this share understates the traffic (and cost) that reaches the large
+model: every question the student declines.
 
 How the replay works (ja_sql.business.cascade_records): a question goes to the student first. If the student would
 escalate it at its threshold, the large model's logged answer to the same question is used, unless the large model

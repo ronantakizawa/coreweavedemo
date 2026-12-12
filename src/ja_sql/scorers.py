@@ -64,10 +64,11 @@ def _numbers(text: str) -> list[float]:
 
 @weave.op
 def answer_grounded(output: dict) -> dict:
-    """Every number of 3+ significant digits in the prose answer must appear in the SQL result.
+    """Every number in the prose answer must appear in the SQL result, except values from 1 to 12 and 2000 to 2100.
 
     Catches answers that state numbers the query never returned (hallucinated or mis-copied).
-    Years and quarter numbers are excluded by ignoring values 1..12 and 2000..2100.
+    The two skipped ranges are for months and quarter numbers (1..12) and years (2000..2100). Any value in them is
+    skipped, so a wrong count of 7 or a wrong total of 2,050 goes unchecked.
     """
     # the model's own answer (even when a hand-off message replaced it), prose only: the SQL block after it holds
     # dates and constants
@@ -110,7 +111,7 @@ async def judge_likely_wrong(output: dict, question: str, judge_client=None, jud
     content = (f"{JUDGE_DEFINITION}\n\nQuestion: {question}\nSQL: {output.get('sql')}\n"
                f"Result (first rows): {str((output.get('rows') or [])[:5])}\nAnswer: {output.get('answer')}\n\n"
                "Reply with exactly one word: likely-wrong or ok.")
-    # Room for a reasoning model's thinking (it counts toward the limit); the verdict is the last word.
+    # Room for a reasoning model's thinking, which counts toward the token limit.
     r = await judge_client.chat.completions.create(model=judge_model, temperature=0.0, max_completion_tokens=1024,
                                                    messages=[{"role": "user", "content": content}])
     # flagged when "likely-wrong" appears anywhere in the reply text

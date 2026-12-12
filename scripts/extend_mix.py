@@ -1,4 +1,8 @@
-"""A new version of a training mix: an existing mix Artifact plus extra examples, logged with lineage to both.
+"""A new version of a training mix: an existing mix Artifact plus extra examples read from a local file.
+
+Lineage: only the base mix is recorded as the run's input Artifact. The extra examples are read from disk and only the
+file's name goes into the run config, so this run doesn't link the new mix to their Artifact (sft-measure-v31 for
+sft-mix-v3.1); fix_eval_lineage.py adds that input to the sft-mix-v3.1 run afterwards.
 
 Where it sits: sft-mix-v3 comes from build_mix.py and the extra examples from make_measure_examples.py. The result,
 sft-mix-v3.1 (data/sft_mix_v31.jsonl), is the mix train_sft_serverless.py trained the reported Qwen3.8-27B LoRA on.

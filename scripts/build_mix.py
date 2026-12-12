@@ -13,11 +13,14 @@ answer with the result and the SQL, with tool outputs exactly as the agent sees 
 rewritten with double-quoted identifiers (the style the system prompt asks for) only if it returns the same rows.
 Questions whose gold SQL fails, times out (10 s) or returns nothing are dropped.
 
-Tests (data/<name>.jsonl, run_eval.py --split <name>), databases unseen in training:
-  spider_dev_ja     Spider dev, human Japanese (1,034)
+Tests (data/<name>.jsonl, run_eval.py --split <name>), on databases kept out of training, with one exception below:
+  spider_dev_ja     Spider dev, human Japanese (981 of its 1,034 questions kept)
   bird_dev_ja       BIRD dev 2025-11-06, our translation (unflagged); category = BIRD difficulty
   manufacturing_ja  BIRD's works_cycles (a bicycle maker) and beer_factory (unflagged): human-written business
                     questions, translated; category = database
+The exception: BIRD dev's formula_1 (170 of bird_dev_ja's 1,480 questions) is the same database as Spider train's
+formula_1, which has 64 training examples (in sft-mix-v3, and so in v3.1). Spider dev and the manufacturing test
+share no database with training. Leaving formula_1 out moves each model's BIRD dev accuracy by less than 1 point.
 
 Where it sits: `make v3-sources` (fetch_inputs.py) fetches MultiSpider, BIRD dev's questions, our translation and the
 Spider databases; selfhosted/pipeline_v3.sh downloads the BIRD databases and runs this script with --log. extend_mix.py

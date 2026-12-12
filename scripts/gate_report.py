@@ -14,8 +14,10 @@ replays, with no new model calls:
   agree, else large             agreement, or else the large model alone when confident
   agree (unanimous), else large
 
-all with the 年度 guardrail. Agreement runs both final queries on the database (ja_sql.sqlcheck.results_agree:
-the same rows, or one answer's columns hold the other's), as the live gate does (agent.answer_agreement).
+all with the 年度 guardrail. Agreement runs both final queries on the database, as the live gate does
+(agent.answer_agreement), and compares the results with ja_sql.sqlcheck.results_agree: the same rows, in any row order
+(and any column order, up to 4 columns). It is deliberately strict: also accepting an answer whose columns hold the
+other's (the containment check, result_contains) let 8.9% wrong answers through on the manufacturing test, against 5.2%.
 
 Choosing the rule without tuning to the test: the rule with the most automation within the limit on --choose-on
 (a development test set) is applied unchanged to the other sets. Factory runs repeated 3 times count as one set

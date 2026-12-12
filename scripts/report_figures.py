@@ -6,8 +6,11 @@ W&B as a wandb.Table and drawn by one Vega-Lite spec (spec(), saved in W&B as a 
 shapes render identically in the report and in a local preview (preview(), vl-convert).
 
 Charts are computed from the logged results (numbers()), diagrams are written out below. Colors follow the reference
-data-viz palette, validated: the fine-tuned 27B, gpt-oss-120b and the untrained 27B keep one color each in every chart
-(categorical slots 1-3); "setting off / on" comparisons of one model use a light/dark step of one hue (ordinal).
+data-viz palette, validated: in every chart whose series are the models (fig_factory_runs, fig_safe_runs, fig_unseen,
+fig_cost), the fine-tuned 27B, gpt-oss-120b and the untrained 27B keep one color each (categorical slots 1-3);
+"setting off / on" comparisons (glossary, guardrail) use a light/dark step of one hue (ordinal). Other charts reuse
+these colors for other things: fig_benchmark's segments are outcomes (safe automation in V31's blue), and fig_bakeoff's
+bars are translators (the chosen one in V31; the others, gpt-oss-120b included, in the light blue OFF).
 
 Where it fits: build_deck_report.py imports this module. It draws every figure with draw_all(numbers()), saves spec()
 as the custom-chart preset, fetches the training run's numbers with training_run() (saved as results/training_run.json)

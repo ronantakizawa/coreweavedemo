@@ -4,9 +4,7 @@ Why it exists: the confidence signal (3 samples agree) catches uncertainty, not 
 If a model reads 「2025年度」 as January-December, all 3 samples agree on the same wrong range and the
 answer goes out "confidently wrong". This rule costs nothing per call and catches that case.
 
-What it understands in the question (most specific first). Only one closed period is checked; a question with a
-range (から, まで, 〜, の間), an open bound (以降, 以前), more than one year, or a hint that defines the terms
-(「（参考: ...）」, as in BIRD) gets n/a, rather than a wrong expectation:
+What it understands in the question, tried in this order. The first form found is the one closed period checked:
   YYYY年度第N四半期      Q1 = Apr-Jun ... Q4 = Jan-Mar of the next year
   YYYY年度上期 / 下期     Apr-Sep / Oct-Mar
   YYYY年度               Apr 1 - Mar 31
@@ -14,6 +12,12 @@ range (から, まで, 〜, の間), an open bound (以降, 以前), more than o
   YYYY年M月D日           one day
   YYYY年M月              one month
   YYYY年 (not 年度)       calendar year, Jan 1 - Dec 31
+A question with a hint that defines the terms (「（参考: ...）」, as in BIRD) gets n/a. For the three plain forms (a day,
+a month, a calendar year), so does a question with a range (から, まで, 〜, の間, ...), an open bound (以降, 以前, ...),
+more than one year or a second date in another format (1991/6/13): n/a rather than a wrong expectation (「（1月〜12月）」
+after a year is not a range). The 年度, 上期/下期, 四半期 and 令和 forms are matched before that check, so it doesn't
+apply to them: the first one found is the period. 「2024年度から2025年度まで」 is checked against FY2024 alone, so SQL
+that covers both years gets mismatch, as does SQL for 「2024年度以降」 that has no end bound or ends after FY2024.
 
 What it reads in the SQL: quoted date literals ('YYYY-MM-DD', optionally with a time, 'YYYY-MM', 'YYYY'), the
 operator each one is compared with (BETWEEN ... AND, <, <=, >, >=, =), and whether the SQL cuts dates to a month or

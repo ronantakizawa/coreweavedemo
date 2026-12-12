@@ -1,7 +1,8 @@
 """Alerts as W&B Automations: regression gates on the evaluation and training runs, each with an ARIA prompt.
 
-Thresholds come from what the pipeline measured (results of 2026-12-09), about two standard errors outside the
-measured range, so normal run-to-run noise doesn't fire them:
+Thresholds come from what the pipeline measured (results of 2026-12-09). The accuracy and escalation gates sit about
+two standard errors from the mean, which is 1.5 to 1.75 standard errors beyond the edge of the measured range, so
+normal run-to-run noise doesn't fire them:
 
   deployed configuration (gpt-oss-120b + glossary), 3 runs of 117 questions:
     accuracy 93.2-94.9% (mean 94.3%, SE 2.1 points)      -> alert below 90%
@@ -15,6 +16,7 @@ measured range, so normal run-to-run noise doesn't fire them:
 
 SE above is the binomial standard error of one 117-question run, sqrt(p(1 - p) / 117): for accuracy
 sqrt(0.943 x 0.057 / 117) = 2.1 points, and 94.3% - 2 x 2.1 = 90.1%; for escalation 10.3% + 2 x 2.8 = 15.9%.
+From the edge of the range: (93.2 - 90) / 2.1 = 1.5 and (16 - 11.1) / 2.8 = 1.75 standard errors.
 
 An automation is an event in this project (a run's metric meets a condition, or a run fails) and an action; the metric
 gates also filter on the run name. The metrics are summary keys run_eval.py logs on every evaluation run (accuracy,

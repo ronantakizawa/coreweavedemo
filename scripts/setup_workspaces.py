@@ -2,7 +2,8 @@
 
   Demo 1 - Deploy decision     evaluation runs grouped by configuration (preset + glossary): business outcome,
                                年度 guardrail, health (latency, errors, judge)
-  Demo 2 - Training            the fine-tuned model's training run on CoreWeave Serverless SFT (the report shows one
+  Demo 2 - Training the student
+                               the fine-tuned model's training run on CoreWeave Serverless SFT (the report shows one
                                model and one run): loss, learning rate, grad norm, throughput, memory, GPU metrics
   Demo 3 - Serving benchmark   the fine-tuned 4B and gpt-oss-120b: throughput and latency per concurrency level (the
                                measurements; costs are in the report, re-priced with selfhosted/gpu_prices.json)

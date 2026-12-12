@@ -14,7 +14,12 @@ from .domains import DOMAINS, END_DATE, START_DATE
 
 
 def q(name: str) -> str:
-    """Quote an identifier for SQLite (Japanese names need double quotes)."""
+    """Quote an identifier for SQLite: wrap it in double quotes and double any double quote inside.
+
+    SQLite accepts unquoted Japanese names; quotes are needed only for a name that has a space or a symbol (such as -),
+    starts with a digit, or is a keyword. Quoting every name is simply safe, and it is the style the agent's system
+    prompt asks for.
+    """
     return '"' + name.replace('"', '""') + '"'
 
 
