@@ -529,7 +529,7 @@ def blocks(fig_run: str, preset: str) -> list:
 2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
 3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, what the harness adds
 4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, where the money is
-5. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, the Forge AI loop in this project, what keeps a customer on CoreWeave, and what Forge took off my hands
+5. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, what keeps a customer on CoreWeave, and what Forge took off my hands
 6. **Final remarks:** next steps
 7. **Appendix:** the libraries behind this report"""),
 
@@ -761,7 +761,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Assumptions:** all invented; measure the customer's volume and time first"""),
 
         # 28
-        # Part 4: the Forge AI loop in this project (29), Forge's benefits here (30), what Forge took off my hands (31)
+        # Part 4: Forge's benefits here (30), what Forge took off my hands (31)
         *part("Part 4: Benefits of CoreWeave Forge"),
         # added: every CoreWeave tool this project used, how, and where in the code and the report
         h2("CoreWeave tools we used, and where"),
@@ -776,14 +776,6 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Weave:** traces of every agent step (the Agents view) and the agent as a weave.Model (`agent.py`); evaluations with custom scorers (`run_eval.py`, `scorers.py`); the 年度 guardrail as a scorer (`calendar_guard.py`); a Monitor with an LLM judge on live traffic (`setup_monitors.py`, `simulate_traffic.py`); the test questions as a Weave Dataset (`log_data.py`); analysts' feedback on answers (`app/console.py`)
 - **Not used here:** Registry, Sweeps, Agent Lens, Model Distillation"""),
         p(["The code: ", wr.Link("github.com/ronantakizawa/coreweavedemo", REPO), " (scripts/ unless a path says otherwise)."]),
-        # 29
-        h2("This project runs the CoreWeave Forge AI loop end to end"),
-        chart("fig_loop"),
-        callout("Forge's pitch is one connected loop instead of separate tools with a handoff at each step. Here the handoffs "
-                "were scripts I wrote: running the evaluations, re-scoring and rebuilding the Report. Every step "
-                "still landed in one Forge project, so each number links back to its data, run and traces."),
-        note("Loop stages as CoreWeave describes them: coreweave.com/products/coreweave-forge and the Forge launch blog "
-             "(Sept 30, 2026)."),
         # 30
         h2("How this project captured the benefits of CoreWeave Forge"),
         md("""- **One system of record:** every dataset, run, evaluation and trace connected, so you can see what changed and whether it helped. *Here:* sft-mix-v3.1 → the Serverless SFT run → its LoRA → the evaluation runs that loaded it → the Report; make report rebuilds every number from the logged results, byte for byte.

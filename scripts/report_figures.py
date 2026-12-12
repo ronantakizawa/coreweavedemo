@@ -360,39 +360,6 @@ def fig_guardrail() -> Fig:
     return f
 
 
-def fig_loop() -> Fig:
-    """The Forge AI loop (Run, Observe, Curate, Improve, Evaluate) in five columns: the stage, the W&B product, and
-    what this project did there. Arrows join the stages, and a return arrow closes the loop."""
-    f = Fig(1000, 296)
-    stages = [("Run", "W&B Inference", "open models, per token",
-               "the agent: tool calls,\n3 samples a question\nthe fine-tuned 27B and\ngpt-oss-120b"),
-              ("Observe", "W&B Weave", "traces, scorers, guardrails",
-               "every answer and tool\ncall traced\n年度 verdict on every trace"),
-              ("Curate", "W&B Artifacts", "datasets with lineage",
-               "failure rows → 42 targeted\nexamples in the training\ndata (sft-mix-v3.1)"),
-              ("Improve", "Serverless SFT", "training runs in W&B Models",
-               "the LoRA training run:\nloss, tokens/s, memory\nLoRA logged as a model\nArtifact"),
-              ("Evaluate", "Weave, Report", "release gates on your data",
-               "evaluations, paired tests\nthe model chosen, the\ndecision in a Report")]
-    w, gap = 184, 20  # 5 columns × 184 + 4 gaps × 20 = 1,000
-    for i, (stage, product, sub, body) in enumerate(stages):
-        x = i * (w + gap)
-        f.box(x, 0, x + w, 44, NAVY)  # the stage
-        f.text(x + w / 2, 22, stage, size=17, weight="bold", color=SKY, align="center")
-        f.box(x, 52, x + w, 104, HILITE)  # the W&B product
-        f.text(x + w / 2, 70, product, size=13.5, weight="bold", color=WHITE, align="center")
-        f.text(x + w / 2, 90, sub, size=11, color=PALE, align="center")
-        f.box(x, 112, x + w, 236, PANEL)  # what this project did
-        f.text(x + 10, 132, body, size=12, color=INK2, lh=17)
-        if i < 4:
-            f.arrow([(x + w + 3, 22), (x + w + gap - 3, 22)], INK, 1.6)  # to the next stage, in the gap
-    # the return arrow: down from Evaluate, left under the columns, up into Run
-    f.arrow([(w * 4 + gap * 4 + w / 2, 236), (w * 4 + gap * 4 + w / 2, 262), (w / 2, 262), (w / 2, 238)], INK, 1.6)
-    f.text(500, 278, "repeat: the evaluation picks what ships and what to fix next", size=12.5, color=INK2,
-           align="center")
-    return f
-
-
 # ---------- charts (numbers from the logged results) ----------
 # Each takes d = numbers(). Percentages use a fixed 0-100 scale (vmax=100), so a bar's length always means one share.
 
@@ -839,15 +806,14 @@ FIGURES = {"fig_training": (fig_training, False),
            "fig_benchmark": (fig_benchmark, True), "fig_factory_runs": (fig_factory_runs, True),
            "fig_unseen": (fig_unseen, True), "fig_safe_runs": (fig_safe_runs, True),
            "fig_glossary": (fig_glossary, True), "fig_guard_effect": (fig_guard_effect, True),
-           "fig_cost": (fig_cost, True), "fig_case": (fig_case, True), "fig_cards": (fig_cards, True), "fig_loop": (fig_loop, False)}
+           "fig_cost": (fig_cost, True), "fig_case": (fig_case, True), "fig_cards": (fig_cards, True)}
 # the figures' sizes, so the report can size its panels without the data
 # (draw_all() checks every figure against its entry)
 SIZES = {"fig_training": (1000, 590), "fig_agreement": (1000, 150),
          "fig_guardrail": (1000, 372), "fig_bakeoff": (1000, 170),
          "fig_training_run": (1000, 180), "fig_benchmark": (1000, 268), "fig_factory_runs": (1000, 300),
          "fig_unseen": (1000, 320), "fig_safe_runs": (1000, 290), "fig_glossary": (1000, 320),
-         "fig_guard_effect": (1000, 300), "fig_cost": (1000, 210), "fig_case": (1000, 250), "fig_cards": (1000, 200),
-         "fig_loop": (1000, 296)}
+         "fig_guard_effect": (1000, 300), "fig_cost": (1000, 210), "fig_case": (1000, 250), "fig_cards": (1000, 200)}
 
 
 def label_overflows(fig: Fig, width) -> list[str]:

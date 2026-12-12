@@ -61,12 +61,12 @@ def test_deck_report_follows_the_deck():
                      "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!", "Appendix"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 28 and slides[-1] == "Libraries behind this report", slides
+    assert len(slides) == 27 and slides[-1] == "Libraries behind this report", slides
     # the added sections open their parts (the database before its results, the tools before the benefits); why a
     # customer stays follows the benefits
     assert slides.index("The factory database behind the test") + 1 == slides.index("Benchmark: which configuration to deploy")
     assert (slides.index("CoreWeave tools we used, and where") + 1
-            == slides.index("This project runs the CoreWeave Forge AI loop end to end"))
+            == slides.index("How this project captured the benefits of CoreWeave Forge"))
     assert (slides.index("How this project captured the benefits of CoreWeave Forge") + 1
             == slides.index("What keeps a customer on CoreWeave: what accumulates over time"))
     assert not any(s.startswith("Inference architecture") for s in slides)  # taken out for now
