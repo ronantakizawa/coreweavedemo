@@ -6,8 +6,18 @@
 Training and evaluation never share a database, table name or question, so a gain on
 the factory eval set is a gain in skill (Japanese fiscal calendars, Japanese identifiers,
 ratios, joins), not memorised answers.
+
+db.build_db reads the names to build each database; questions.enumerate_questions reads them to write the questions
+and their gold SQL.
 """
 
+# Each domain maps a role to its Japanese name. The roles (factory / logistics):
+#   site    plant / warehouse, with a name and a region
+#   item    product / goods, with a name and a category
+#   fact    daily production / shipment records: qty = units made / shipped, bad = defective units / returns
+#   asset   equipment at a plant / delivery vehicle at a warehouse
+#   event   stoppage / delay of an asset: a date, minutes and a cause
+# The *_word entries are the words the question templates use. sites, cats, items, assets and causes are data values.
 DOMAINS = {
     "factory": {
         "site": "工場", "site_id": "工場ID", "site_name": "工場名", "region": "所在地",

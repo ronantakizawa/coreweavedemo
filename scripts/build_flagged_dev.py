@@ -2,7 +2,7 @@
 translations, the same English evidence hint appended as 「（参考: …）」, and the same gold-SQL checks (it must run,
 return a non-trivial result and take under 5 s). Only the selection differs: the rows whose translation is flagged,
 where bird_dev_ja takes the clean ones. Evaluating both gives execution accuracy on clean vs flagged questions, the
-split the BIRD-SQL-Japanese card recommends.
+split the BIRD-SQL-Japanese card recommends. flagged_dev_report.py compares the two, per model and per difficulty.
 
 Usage (where the test databases are):
   python scripts/build_flagged_dev.py --bird-ja results/translate --bird-dev-json ~/v3src/dev.json \
@@ -24,8 +24,10 @@ OUT = DATA / "bird_dev_ja_flagged.jsonl"
 
 
 def log_artifact() -> None:
+    """Version data/bird_dev_ja_flagged.jsonl as the W&B Artifact bird-dev-ja-flagged (one question per line)."""
     import wandb
     n = sum(1 for _ in OUT.open())
+    # the with block finishes the run; the git revision in the config ties the file to the code that built it
     with wandb.init(entity=ENTITY or None, project=PROJECT, job_type="build-flagged-dev", name="build-flagged-dev",
                     config={"git": git_rev()}) as run:
         art = wandb.Artifact("bird-dev-ja-flagged", type="dataset", metadata={"questions": n},
@@ -55,20 +57,25 @@ def main() -> None:
 
 
 def build_split(a: argparse.Namespace) -> None:
-    dev = json.loads(a.bird_dev_json.read_text())
+    """Select the flagged rows of the BIRD dev translation and pass each through build_mix.build, the checks every
+    bird_dev_ja question passed; write the ones that pass."""
+    dev = json.loads(a.bird_dev_json.read_text())  # BIRD's own dev file: the difficulty of each question
     items = []
-    for line in (a.bird_ja / "bird_dev.qingqiu.jsonl").read_text().splitlines():
+    for line in (a.bird_ja / "bird_dev.qingqiu.jsonl").read_text().splitlines():  # the winning model's translations
         r = json.loads(line)
-        if not r["flags"]:
+        if not r["flags"]:  # a clean translation belongs to bird_dev_ja
             continue
         src = dev[int(r["id"].rsplit("-", 1)[1])]  # bird-dev-<index in dev.json>
         assert src["question"] == r["question"], f"{r['id']} does not match dev.json"
+        # kind "test": build() returns a test item, not a training conversation. The category is BIRD's difficulty
+        # (simple, moderate, challenging), so flagged_dev_report.py can compare at equal difficulty.
         items.append({"kind": "test", "split": "bird_dev_ja_flagged", "category": src["difficulty"],
                       "db_id": r["db_id"], "path": str(a.bird_dev_db / r["db_id"] / f"{r['db_id']}.sqlite"),
                       "question": with_hint(r["ja"], r["evidence"]), "sql": r["sql"], "id": r["id"]})
     stats, tests = Counter(), []
     for it in items:
         res = build(it)
+        # kept, or why not: no database, gold SQL error, timeout, empty or trivial result, gold slower than 5 s
         stats["kept" if res["ok"] else res["reason"]] += 1
         if res["ok"]:
             tests.append(res["test"])

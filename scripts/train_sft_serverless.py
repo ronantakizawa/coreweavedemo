@@ -20,6 +20,12 @@ Lineage: the dataset Artifact is downloaded inside ART's own W&B run for this mo
 that logs the LoRA checkpoints, so the Artifacts graph reads dataset -> training run -> checkpoint.
 The run config records the dataset version, hyperparameters and git revision.
 
+Where it sits: the dataset Artifact comes from the data scripts (sft-mix-v3.1: build_mix.py, then extend_mix.py with
+make_measure_examples.py's examples). The checkpoint goes to run_eval.py (preset sft-qwen38-27b in
+src/ja_sql/models.py; pipeline_coreweave.sh evaluates it). ART's step counts checkpoints, not optimizer steps: one
+train_sft_from_file call is one training job and one checkpoint, so the full run (3,984 optimizer steps of 4
+examples) is served as <name>:step1.
+
 Runs:
   python -u scripts/train_sft_serverless.py --name ja-sql-smoke --data sft-gold:latest --max-steps 2  # platform check
   python -u scripts/train_sft_serverless.py --name ja-sql-qwen38-27b --data sft-mix-v3.1:latest --no-validate
@@ -63,10 +69,12 @@ def dataset_file(model: art.TrainableModel, artifact: str) -> str:
 async def validate(model: art.TrainableModel, rows: list[dict], concurrency: int = 8) -> float:
     """Greedy agent runs on the validation prompts; logs accuracy as val/reward at the current step."""
     client = model.openai_client()
+    # the name Serverless Inference serves the latest checkpoint under (before training: step 0, the base model)
     name = model.get_inference_name()
-    sem = asyncio.Semaphore(concurrency)
+    sem = asyncio.Semaphore(concurrency)  # validation questions at once, one greedy sample each
 
     async def one(r):
+        """One validation question as an ART Trajectory whose reward is 1.0 when the SQL is correct."""
         async with sem:
             result, transcript = await run_episode(client, name, r["question"], r["db"], glossary=True)
             ok = execution_accuracy(result, r["gold_sql"], r["ordered"], r["db"], r["category"])["correct"]
@@ -76,7 +84,9 @@ async def validate(model: art.TrainableModel, rows: list[dict], concurrency: int
                                   metadata={"id": r["id"], "category": r["category"]}).finish()
 
     trajs = await asyncio.gather(*(one(r) for r in rows), return_exceptions=True)
+    # a failed episode (e.g. an API error) is left out of the log but counts as wrong: accuracy divides by all rows
     ok = [t for t in trajs if isinstance(t, art.Trajectory)]
+    # val/reward and the other metrics, at the current step, in ART's W&B run for this model
     await model.log([art.TrajectoryGroup([t]) for t in ok], split="val", step=await model.get_step())
     acc = sum(t.reward for t in ok) / len(rows)
     print(f"step {await model.get_step()}: val accuracy {acc:.3f} ({len(ok)}/{len(rows)} completed)")
@@ -84,6 +94,8 @@ async def validate(model: art.TrainableModel, rows: list[dict], concurrency: int
 
 
 async def main() -> None:
+    """Register the model, train it once on the dataset Artifact, validate before and after (unless
+    --no-validate), and print the commands that evaluate the checkpoint."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True, help="model name; one name per configuration")
     ap.add_argument("--data", required=True, help="dataset artifact, e.g. sft-gold:latest")
@@ -98,17 +110,21 @@ async def main() -> None:
     require_entity()
 
     backend = ServerlessBackend(base_url=WANDB_TRAINING)  # reads WANDB_API_KEY (the Forge key)
+    # The name identifies the model and its checkpoints on Serverless Training; ART's W&B run has the same name.
     model = art.TrainableModel(name=args.name, run_name=args.name, project=PROJECT, entity=ENTITY,
                                base_model=args.base)
+    # The run config: what the numbers depend on. --data may be an alias (:latest); the exact version it resolved
+    # to is the run's input Artifact (dataset_file).
     model.update_wandb_config({"dataset": args.data, "base_model": args.base, "epochs": args.epochs,
                                "peak_lr": args.lr, "batch_size": args.batch_size, "schedule": "cosine",
                                "warmup_ratio": 0.1, "assistant_turns": "all", "max_steps": args.max_steps,
                                "val_set": "logistics_val", "git": git_rev()})
-    await model.register(backend)
+    await model.register(backend)  # creates the model on the service, or finds the one with this name
     # the id finds the job's checkpoints later (GET /preview/models/{id}/checkpoints), even if this script dies
     print(f"registered {args.name} on {args.base}: model id {model.id}")
     val = read_jsonl(DATA / "logistics_val.jsonl")
 
+    # One name, one configuration: a model that already has a checkpoint isn't trained again.
     if await model.get_step() > 0:
         print(f"{args.name} is already trained (step {await model.get_step()}). "
               "Use a new --name for a new configuration.")
@@ -116,6 +132,14 @@ async def main() -> None:
         train_file = dataset_file(model, args.data)
         if not args.no_validate:
             await validate(model, val)  # step 0 = the base model, the reference for this run
+        # One training job on CoreWeave's GPUs: ART streams the examples from the file, uploads them for the job
+        # (as another dataset Artifact) and follows the job's events until it ends.
+        #   - One optimizer step per batch of --batch-size examples, over --epochs passes of the file.
+        #   - Learning rate: a linear warmup over the first 10% of steps up to --lr, then a cosine decay to 0.
+        #   - assistant_turns="all": every assistant turn (each tool call and the answer) is in the loss, not only
+        #     the last one.
+        #   - final_step: stop after --max-steps optimizer steps (None: the whole file). The schedule is still
+        #     computed for the whole file, so a smoke run only sees the start of the warmup.
         await train_sft_from_file(model=model, file_path=train_file, epochs=args.epochs,
                                   batch_size=args.batch_size, peak_lr=args.lr, schedule_type="cosine",
                                   warmup_ratio=0.1, assistant_turns="all", final_step=args.max_steps,
@@ -123,6 +147,7 @@ async def main() -> None:
     if not args.no_validate:
         await validate(model, val)
     step = await model.get_step()
+    # the checkpoint's name on Serverless Inference: run_eval.py's "trained" preset reads it from TRAINED_MODEL
     trained = f"wandb-artifact:///{ENTITY}/{PROJECT}/{args.name}:step{step}"
     print(f"Trained checkpoint: {trained}")
     print("Evaluate it with the glossary, on the factory test and the unseen databases:")

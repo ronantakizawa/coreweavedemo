@@ -10,6 +10,10 @@ orders them. Strictly correct answers stay correct; answers without SQL stay wro
 Writes results/lenient/<name>.jsonl (each record's "correct" re-scored, "correct_strict" kept), so business_report.py
 and cascade_report.py run on them unchanged, and results/lenient/summary.json; prints strict vs lenient accuracy.
 
+pipeline_coreweave.sh runs it (step 4) on the unseen-database results. compare.py --tag lenient, gate_report.py and
+the W&B Report's unseen-database numbers read results/lenient/. Each re-scored answer runs two queries (gold and
+answer) on databases that can be slow, so the records are re-scored in a pool of worker processes.
+
 Usage (the test databases copied from the VM, where the result files point to /home/demo/v3db):
   python scripts/rescore_lenient.py results/*-n3-manufacturing_ja_t0.jsonl ... --db-root <copy of ~/v3db> [--log]
 """
@@ -23,6 +27,7 @@ from _common import DATA, ENTITY, PROJECT, RESULTS, read_jsonl
 from ja_sql.agent import db_path
 from ja_sql.sqlcheck import result_contains, run_sql
 
+# where the test databases were on the GPU VM that built the test sets: build_mix.py stored absolute paths
 VM_ROOT = "/home/demo/v3db"
 
 
@@ -30,21 +35,26 @@ contains = result_contains  # (kept under its old name)
 
 
 def rescore(job: tuple) -> bool:
+    """Is this answer correct under the lenient rule? Runs in a worker process, so it takes one tuple:
+    (the result record, its test item with the gold SQL and database, the local copy of the VM's databases)."""
     rec, item, root = job
     if rec["correct"]:
         return True
     if not rec.get("sql"):
         return False
     db = item["db"]
+    # a VM path is moved under the local copy; a factory name resolves under data/ (agent.db_path)
     path = db.replace(VM_ROOT, root, 1) if db.startswith(VM_ROOT) else db_path(db)
     gold, _, gerr = run_sql(path, item["gold_sql"])
     pred, _, perr = run_sql(path, rec["sql"])
+    # a query that fails or times out, gold or answer, never counts; ordered: the gold result's row order matters
     return gerr is None and perr is None and contains(gold, pred, item["ordered"])
 
 
 def split_of(stem: str) -> str:
     """The test set of a result file: <config>-n<k>-<split>_t<trial>; the factory test has no split suffix. Any test
     set under data/ works (a fixed list sent bird_dev_ja_flagged to the factory test)."""
+    # drop _t<trial>, then take what follows -n<k>-; \w has no '-', so the split is the whole last part
     m = re.search(r"-n\d+-(\w+)$", stem.rsplit("_t", 1)[0])
     return m.group(1) if m and (DATA / f"{m.group(1)}.jsonl").exists() else "factory_eval"
 
@@ -58,16 +68,20 @@ def main() -> None:
     out_dir = RESULTS / "lenient"
     out_dir.mkdir(exist_ok=True)
     summary = []
-    with mp.Pool() as pool:
+    with mp.Pool() as pool:  # one worker per CPU core
         for f in args.files:
             split = split_of(f.stem)
+            # the test items hold what the records don't: the gold SQL, the database and whether order matters
             items = {r["id"]: r for r in read_jsonl(DATA / f"{split}.jsonl")}
             recs = read_jsonl(f)
             ok = pool.map(rescore, [(r, items[r["id"]], args.db_root) for r in recs], chunksize=8)
+            # the strict verdict stays next to the lenient one; an answer only the lenient rule accepts is labelled
+            # extra_columns (its result holds the gold result plus more)
             new = [r | {"correct": bool(c), "correct_strict": r["correct"],
                         "failure_type": r["failure_type"] if r["correct"] or not c else "extra_columns"}
                    for r, c in zip(recs, ok)]
             (out_dir / f.name).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in new))
+            # strict: the scores as logged; lenient: the same answers under the containment rule
             row = {"file": f.stem, "split": split, "n": len(recs),
                    "strict": sum(r["correct"] for r in recs) / len(recs), "lenient": sum(ok) / len(recs)}
             summary.append(row)
@@ -79,7 +93,7 @@ def main() -> None:
     seen = {r["file"] for r in summary}
     summary = [r for r in old if r["file"] not in seen] + summary
     path.write_text(json.dumps(summary, indent=1))
-    if args.log:
+    if args.log:  # the strict-vs-lenient table, and the whole results/lenient/ folder as an Artifact
         import wandb
         run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="analysis", name="lenient-rescore",
                          config={"rule": "correct if some columns of the answer reproduce the gold result exactly"})

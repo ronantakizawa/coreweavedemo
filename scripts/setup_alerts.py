@@ -13,6 +13,14 @@ measured range, so normal run-to-run noise doesn't fire them:
   LoRA training MFU, average of the last 5 windows >= 7.4% in every run -> alert below 6%
   any run that fails                                       -> diagnose it
 
+SE above is the binomial standard error of one 117-question run, sqrt(p(1 - p) / 117): for accuracy
+sqrt(0.943 x 0.057 / 117) = 2.1 points, and 94.3% - 2 x 2.1 = 90.1%; for escalation 10.3% + 2 x 2.8 = 15.9%.
+
+An automation is an event in this project (a run's metric meets a condition, or a run fails) and an action; the metric
+gates also filter on the run name. The metrics are summary keys run_eval.py logs on every evaluation run (accuracy,
+biz/escalation_rate, guard/blocked, latency_p95_s, api_errors, judge_precision), and perf/mfu, which the local LoRA
+training runs log (selfhosted/train_sft_local.py). That makes 8 automations: 7 metric gates and the failed-run alert.
+
 The action is ARIA (W&B's assistant) with a prompt that says what fired, the baseline, and what to compare. Slack
 (SendNotification) needs a Slack integration on the team; add one and switch the action when it exists.
 Idempotent: an automation that already exists (same name) is left alone.
@@ -24,16 +32,22 @@ import argparse
 from _common import ENTITY, PROJECT, require_entity
 
 DEPLOYED = "gpt-oss-120b-glossary"  # matches eval-vllm-gpt-oss-120b-glossary-n3-t* and the W&B Inference preset's runs
+# the context every ARIA prompt starts with: the project, the test set and the deployed configuration
 BASE = (f"Project {ENTITY}/{PROJECT}: a Japanese text-to-SQL assistant evaluated on 117 held-out factory questions "
         "(3 sampled answers per question; the deployed configuration is gpt-oss-120b with the business-calendar "
         "glossary and the 年度 guardrail). ")
 
 
 def alerts():
+    """The metric gates, each (name, description, filter, ARIA prompt).
+
+    A filter combines a run-name condition with a metric condition (&): a run matches when its name matches and a
+    logged value of the metric crosses the threshold.
+    """
     from wandb.automations import RunEvent
 
-    deployed = RunEvent.name.contains(DEPLOYED)
-    evals = RunEvent.name.contains("eval-")
+    deployed = RunEvent.name.contains(DEPLOYED)  # the deployed configuration's evaluation runs
+    evals = RunEvent.name.contains("eval-")  # every evaluation run (run_eval.py names them eval-<config>-t<trial>)
     return [
         ("deploy-gate: accuracy below 90%",
          "Deployed configuration's execution accuracy fell below 90% (baseline 93.2-94.9%).",
@@ -80,6 +94,7 @@ def alerts():
          "tighten the judge's instructions."),
         ("training: MFU regression",
          "A LoRA training run's MFU (average of the last 5 windows) fell below 6% (baseline at least 7.4%).",
+         # local-: the LoRA runs on our own GPU (train_sft_local.py); avg(5): one slow window alone doesn't fire it
          RunEvent.name.contains("local-") & (RunEvent.metric("perf/mfu").avg(5) < 0.06),
          BASE + "A LoRA training run of the 4B student on one H200 is running below 6% MFU (average of the last 5 "
          "logging windows; baseline runs never dropped below 7.4%, median 8.1-8.6% with gradient checkpointing and "
@@ -93,7 +108,9 @@ def existing_names(api) -> set[str]:
     (checked 2026-12-09 on Forge, wandb 0.31.3), which would make re-runs create duplicates."""
     import httpx
 
+    # W&B's GraphQL schema stores automations as a project's "triggers"
     q = "query($p: String!, $e: String!) { project(name: $p, entityName: $e) { triggers { name } } }"
+    # base_url: the API host the SDK is set up for (Forge here); basic auth with user "api" and the API key
     r = httpx.post(f"{api.settings['base_url']}/graphql", json={"query": q, "variables": {"p": PROJECT, "e": ENTITY}},
                    auth=("api", api.api_key), timeout=60)
     r.raise_for_status()
@@ -109,9 +126,11 @@ def main() -> None:
     from wandb.automations import OnRunMetric, OnRunState, RunEvent, SendPromptToAria
 
     api = wandb.Api(timeout=60)
-    project = api.project(PROJECT, entity=ENTITY)
+    project = api.project(PROJECT, entity=ENTITY)  # the scope: the events of this project's runs
     existing = existing_names(api)
+    # OnRunMetric: the event "a run in the project logs a metric that meets the filter"
     plans = [(n, d, OnRunMetric(scope=project, filter=f), p) for n, d, f, p in alerts()]
+    # OnRunState: the event "a run's state changes"; here, to failed
     plans.append(("runs: failed run", "Any run in the project fails: diagnose it.",
                   OnRunState(scope=project, filter=RunEvent.state.in_(["failed"])),
                   BASE + "A run in this project failed. Read its logs (output.log) and config, say what failed (code, "
@@ -123,6 +142,7 @@ def main() -> None:
         if args.dry_run:
             print(f"would create: {name} | {event.event_type} | prompt {len(prompt.encode())} bytes")
             continue
+        # event >> action makes the automation: when the event fires, ARIA gets the prompt
         a = api.create_automation(event >> SendPromptToAria(prompt=prompt), name=name, description=desc)
         print(f"created: {a.name} (enabled={a.enabled})")
 

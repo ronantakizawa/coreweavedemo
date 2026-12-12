@@ -17,6 +17,9 @@ they "passed" without testing anything.
 The local log keeps the question key so mine_failures.py can attach a reviewed label later
 (in this demo the gold SQL plays the role of a human reviewer's correction).
 
+Input: data/factory_traffic.jsonl (make_data.py), the factory questions split apart from the evaluation set.
+Output: results/traffic_log.jsonl, one record per question, written when every question is done.
+
 Usage:
   python scripts/simulate_traffic.py --model deepseek-v4.1-flash --glossary --n 60
   python scripts/simulate_traffic.py --model trained --fallback deepseek-v4.1-flash --glossary --n 60
@@ -33,11 +36,13 @@ from _common import DATA, RESULTS, WEAVE_PROJECT, read_jsonl, require_entity, wr
 from ja_sql.agent import SYSTEM, answer_cascade, guarded_answer
 from ja_sql.models import presets
 
-AGENT = "ja-sql-analyst"
+AGENT = "ja-sql-analyst"  # the agent name the Agents view groups these conversations under
+# Periods with no data (the data covers fiscal years 2023-2025): fiscal year 2021, and May of Reiwa 2 (2020)
 UNANSWERABLE = ["2021年度の工場別の生産数の合計を教えてください。", "令和2年5月の不良数の合計は？"]
 
 
 async def main() -> None:
+    """Send each question as a one-turn conversation, record what the agent did on the turn, and write the log."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="deepseek-v4.1-flash")
     ap.add_argument("--n", type=int, default=40)
@@ -55,21 +60,26 @@ async def main() -> None:
     cfg = ps[args.model]
 
     def proj(c):
+        """W&B Inference bills usage to team/project; other endpoints get no project."""
         return WEAVE_PROJECT if "wandb.ai" in c["base_url"] else None
 
     def model_args(c):
+        """A preset as draft_answer's model arguments."""
         return {"model_name": c["model_name"], "base_url": c["base_url"], "project": proj(c),
                 "api_key_env": c.get("api_key_env", "WANDB_API_KEY")}
 
     tiers = None
-    if args.fallback:
+    if args.fallback:  # the cascade: the --model answers first, the --fallback model takes what it declines
         tiers = [("student", model_args(cfg)), ("large", model_args(ps[args.fallback]))]
     rng = random.Random(args.seed)
     pool = read_jsonl(DATA / "factory_traffic.jsonl")
+    # a seeded sample of the traffic questions, then the unanswerable ones (no gold SQL)
     rows = rng.sample(pool, min(args.n, len(pool)))
     rows += [{"id": f"unanswerable-{i}", "key": "unanswerable", "question": q, "db": "factory", "gold_sql": None}
              for i, q in enumerate(UNANSWERABLE)]
     log = []
+    # One question at a time (its samples still run in parallel). Each question is its own conversation with one
+    # turn, so the Agents view shows conversation -> turn -> model and tool spans.
     for r in rows:
         with weave.start_conversation(agent_name=AGENT, conversation_id=f"traffic-{uuid.uuid4().hex[:8]}"):
             with weave.start_turn(user_message=r["question"], model=cfg["model_name"], agent_name=AGENT,
@@ -89,10 +99,12 @@ async def main() -> None:
                                          "ja_sql.guard_verdict": result.get("guard_verdict", "n/a"),
                                          "ja_sql.escalation_reason": result.get("escalation_reason") or "none",
                                          "ja_sql.tier": result.get("tier", "single")})
+                    # the reply the user sees; "(回答なし)" means "(no answer)"
                     turn.record(output_messages=[Message.assistant(result["answer"] or "(回答なし)")])
                 except Exception as e:  # noqa: BLE001
-                    turn.record_error(e)
+                    turn.record_error(e)  # the turn shows as failed, and the run goes on
                     result = {"answer": "", "sql": None, "rows": None, "error": repr(e)[:300]}
+        # key, gold SQL and category let mine_failures.py score the answer and attach the reviewed label
         log.append({"id": r["id"], "key": r["key"], "question": r["question"], "db": r["db"],
                     "gold_sql": r.get("gold_sql"), "ordered": r.get("ordered", False),
                     "category": r.get("category", "unanswerable"), **result})

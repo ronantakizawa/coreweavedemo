@@ -29,6 +29,11 @@ Verdicts:
   mismatch      the range differs (start, end, an open end, or nothing matched)
   unverifiable  the question names a period but the SQL has no readable date bounds
   n/a           the question names no checkable period, or there is no SQL
+
+Where it runs: live, as the Weave scorer CalendarGuardrail that agent.guarded_answer applies to each draft answer
+(agent.decide escalates what it blocks); offline, through the verdict stored on each evaluation record, which
+business.py replays per guard mode and scripts/reguard.py recomputes when the rules change. It is regex and date
+arithmetic only: no model call, no database.
 """
 import calendar
 import re
@@ -36,14 +41,15 @@ from datetime import date, timedelta
 
 import weave
 
-_Q = re.compile(r"(\d{4})年度第([1-4])四半期")
-_H = re.compile(r"(\d{4})年度(上期|下期)")
-_FY = re.compile(r"(\d{4})年度")
-_REIWA = re.compile(r"令和(\d{1,2})年(\d{1,2})月")
-_DAY = re.compile(r"(\d{4})年(\d{1,2})月(\d{1,2})日")
-_MONTH = re.compile(r"(\d{4})年(\d{1,2})月(?!\d)")
-_CY = re.compile(r"(\d{4})年(?!度)")
-_YEAR = re.compile(r"(\d{4})年")
+# Question patterns; expected_range tries them in this order.
+_Q = re.compile(r"(\d{4})年度第([1-4])四半期")  # 2025年度第3四半期: a fiscal quarter
+_H = re.compile(r"(\d{4})年度(上期|下期)")  # 2025年度上期: a fiscal half
+_FY = re.compile(r"(\d{4})年度")  # 2025年度: a fiscal year
+_REIWA = re.compile(r"令和(\d{1,2})年(\d{1,2})月")  # 令和7年4月: a month in the Reiwa era
+_DAY = re.compile(r"(\d{4})年(\d{1,2})月(\d{1,2})日")  # 2025年4月1日: one day
+_MONTH = re.compile(r"(\d{4})年(\d{1,2})月(?!\d)")  # 2025年4月; (?!\d) skips a month followed by a day number
+_CY = re.compile(r"(\d{4})年(?!度)")  # 2025年 but not 2025年度: a calendar year
+_YEAR = re.compile(r"(\d{4})年")  # any year: expected_range counts how many different years are named
 # a range, an open bound or a period between two dates: not one closed period
 _RANGE = ("から", "まで", "以降", "以前", "以後", "より前", "より後", "〜", "～", "~", "の間", "期間", "にかけて", "終了",
           "開始", "時点", "以来")
@@ -54,9 +60,13 @@ _MONTH_PART = re.compile(r"strftime\s*\(\s*'%m'|substr(?:ing)?\s*\([^()]*,\s*6\s
 _OTHER_DATE = re.compile(r"\d{4}[/\-.]\d{1,2}[/\-.]\d{1,2}")  # a second date in another format (1991/6/13)
 # 「2024年（1月〜12月）」 spells out the calendar year; it's not a range of years
 _FULL_YEAR = re.compile(r"[（(]\s*1月\s*[〜～~\-－]\s*12月\s*[）)]")
+# SQL patterns.
+# a quoted date: 'YYYY', 'YYYY-MM' or 'YYYY-MM-DD', optionally with a time ('2025-04-01 00:00:00')
 _LIT = re.compile(r"'(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?(?:[ T][0-9:.]+)?'")
+# dates cut to a year or a month (strftime('%Y'), strftime('%Y-%m'), any substr()): bounds compare whole periods
 _TRUNC = re.compile(r"strftime\s*\(\s*'%Y(?:-%m)?'|substr(?:ing)?\s*\(", re.I)
-_BETWEEN = re.compile(r"BETWEEN\s+('[^']*')\s+AND\s+('[^']*')", re.I)
+_BETWEEN = re.compile(r"BETWEEN\s+('[^']*')\s+AND\s+('[^']*')", re.I)  # both ends inclusive
+# the comparison right before a literal: searched at the end of the SQL text that precedes it
 _OP = re.compile(r"(<=|>=|<>|!=|<|>|=)\s*$")
 
 
@@ -70,8 +80,8 @@ def expected_range(question: str) -> tuple[date, date, str] | None:
         return None
     if m := _Q.search(question):
         fy, n = int(m[1]), int(m[2])
-        y, mo = (fy, 3 * n + 1) if n < 4 else (fy + 1, 1)
-        return date(y, mo, 1), _month_end(y, mo + 2), "quarter"
+        y, mo = (fy, 3 * n + 1) if n < 4 else (fy + 1, 1)  # Q1-Q3 start in Apr / Jul / Oct; Q4 in January of fy+1
+        return date(y, mo, 1), _month_end(y, mo + 2), "quarter"  # three months
     if m := _H.search(question):
         fy = int(m[1])
         if m[2] == "上期":
@@ -81,15 +91,17 @@ def expected_range(question: str) -> tuple[date, date, str] | None:
         fy = int(m[1])
         return date(fy, 4, 1), date(fy + 1, 3, 31), "fiscal_year"
     if m := _REIWA.search(question):
-        y, mo = 2018 + int(m[1]), int(m[2])
+        y, mo = 2018 + int(m[1]), int(m[2])  # 令和1年 = 2019
         if 1 <= mo <= 12:
             return date(y, mo, 1), _month_end(y, mo), "reiwa_month"
+    # Before the plain forms below (a year, a month or a day): exactly one year named, no range word, no second date.
+    # 「（1月〜12月）」 goes first: its 〜 would read as a range.
     question = _FULL_YEAR.sub("", question)
     if len(set(_YEAR.findall(question))) != 1 or any(w in question for w in _RANGE) or _OTHER_DATE.search(question):
         return None
     if m := _DAY.search(question):
         y, mo, d = int(m[1]), int(m[2]), int(m[3])
-        if 1 <= mo <= 12 and 1 <= d <= calendar.monthrange(y, mo)[1]:
+        if 1 <= mo <= 12 and 1 <= d <= calendar.monthrange(y, mo)[1]:  # a real date only (not 2月30日)
             return date(y, mo, d), date(y, mo, d), "day"
         return None
     if m := _MONTH.search(question):
@@ -104,33 +116,36 @@ def expected_range(question: str) -> tuple[date, date, str] | None:
 def _literals(sql: str) -> list[tuple[str, int, int, int, str]]:
     """(granularity, y, m, d, operator) for each quoted date literal; d may be invalid (31 in June). Operator: ge/le
     for the bounds of BETWEEN, else the comparison right before the literal (lt, le, gt, ge, eq), or ? if unknown."""
-    ops = {}
+    ops = {}  # position of a literal -> operator, for the two bounds of each BETWEEN
     for m in _BETWEEN.finditer(sql):
         ops[m.start(1)], ops[m.start(2)] = "ge", "le"
-    names = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "=": "eq"}
+    names = {"<": "lt", "<=": "le", ">": "gt", ">=": "ge", "=": "eq"}  # <> and != become "?"
     out = []
     for m in _LIT.finditer(sql):
         y, mo, d = m.groups()
         y = int(y)
-        if not 1990 <= y <= 2100:
+        if not 1990 <= y <= 2100:  # not a plausible year: an ID or a code in quotes
             continue
         op = ops.get(m.start())
         if op is None:
             o = _OP.search(sql[:m.start()])
             op = names.get(o[1], "?") if o else "?"
-        g = "day" if d else "month" if mo else "year"
+        g = "day" if d else "month" if mo else "year"  # granularity: how much of the date is written
         lit = (g, y, int(mo) if mo else 1, int(d) if d else 1, op)
-        if 1 <= lit[2] <= 12:
+        if 1 <= lit[2] <= 12:  # a month outside 1-12 isn't a date
             out.append(lit)
     return out
 
 
 def _start(lit) -> date:
+    """The first day a literal names: the day itself (an impossible day such as June 31 becomes the month's last day),
+    or the first day of its month or year (a year literal carries month 1)."""
     g, y, m, d = lit[:4]
     return date(y, m, min(d, calendar.monthrange(y, m)[1])) if g == "day" else date(y, m, 1)
 
 
 def _end(lit) -> date:
+    """The last day a literal names: the day itself (clamped as in _start), or the last day of its month or year."""
     g, y, m, d = lit[:4]
     if g == "day":
         return date(y, m, min(d, calendar.monthrange(y, m)[1]))
@@ -141,7 +156,7 @@ def _first_day(lit, cut: bool) -> date:
     """The first day a lower bound (or an equality) lets through."""
     g, op = lit[0], lit[4]
     if g == "day":
-        return _start(lit) + timedelta(days=1) if op == "gt" else _start(lit)
+        return _start(lit) + timedelta(days=1) if op == "gt" else _start(lit)  # > excludes the day itself
     # a month or year compared whole (dates cut to months/years): > skips it; compared with full dates it's included
     return _end(lit) + timedelta(days=1) if cut and op == "gt" else _start(lit)
 
@@ -150,7 +165,7 @@ def _last_day(lit, cut: bool) -> date:
     """The last day an upper bound (or an equality) lets through."""
     g, op = lit[0], lit[4]
     if g == "day":
-        return _end(lit) - timedelta(days=1) if op == "lt" else _end(lit)
+        return _end(lit) - timedelta(days=1) if op == "lt" else _end(lit)  # < excludes the day itself
     # equality with a bare month or year means the column holds months or years (against full dates it would match
     # nothing, and an empty result never goes out); an unknown operator gets the benefit of the doubt
     if cut or op in ("?", "eq"):
@@ -160,6 +175,11 @@ def _last_day(lit, cut: bool) -> date:
 
 
 def calendar_check(question: str, sql: str | None) -> dict:
+    """The guardrail's verdict for one question and its SQL (the verdicts are listed in the module docstring).
+
+    Returns {"verdict", "kind"}, plus "expected" [first, last] when the question names a period, "found" [first,
+    last] when the SQL has bounds on both sides, and a "reason" for unverifiable and mismatch.
+    """
     exp = expected_range(question or "")
     if exp is None or not sql:
         return {"verdict": "n/a", "kind": exp[2] if exp else None}
@@ -170,11 +190,13 @@ def calendar_check(question: str, sql: str | None) -> dict:
         return base | {"verdict": "unverifiable", "reason": "no date literals in the SQL"}
     if kind in ("month", "reiwa_month") and _MONTH_PART.search(sql):
         return base | {"verdict": "unverifiable", "reason": "the month is filtered as its own field"}
-    cut = bool(_TRUNC.search(sql))
+    cut = bool(_TRUNC.search(sql))  # one flag for the whole query: then every month or year bound is a whole period
+    # lower bounds (>=, >) and upper bounds (<=, <); an equality or an unknown operator counts on both sides
     starts = [_first_day(x, cut) for x in lits if x[4] in ("ge", "gt", "eq", "?")]
     ends = [_last_day(x, cut) for x in lits if x[4] in ("le", "lt", "eq", "?")]
-    if not starts or not ends:
+    if not starts or not ends:  # unbounded on one side: it can't match a closed period
         return base | {"verdict": "mismatch", "reason": "open range (no " + ("start" if not starts else "end") + " bound)"}
+    # the widest span the bounds allow: several ranges (OR, UNION, subqueries) are judged by the span they cover
     first, last = min(starts), max(ends)
     found = [first.isoformat(), last.isoformat()]
     if first != lo:
@@ -184,6 +206,8 @@ def calendar_check(question: str, sql: str | None) -> dict:
     return base | {"verdict": "ok", "found": found}
 
 
+# off: never block (confidence alone decides); mismatch (the default): block clear mismatches; strict: also block SQL
+# whose range can't be read. Records keep the verdict, so business.py scores every mode from one evaluation.
 GUARD_MODES = ("off", "mismatch", "strict")
 
 
@@ -195,10 +219,15 @@ def guard_blocks(verdict: str, mode: str) -> bool:
 
 
 class CalendarGuardrail(weave.Scorer):
-    """The same check as a Weave scorer, so call.apply_scorer stores the verdict on each trace."""
+    """The same check as a Weave scorer, so call.apply_scorer stores the verdict on each trace.
+
+    A Weave Scorer is a pydantic object (mode is its one setting) whose score() Weave calls with the scored call's
+    output, plus the other arguments by name: from the call's inputs, or from additional_scorer_kwargs.
+    """
     mode: str = "mismatch"
 
     @weave.op
     def score(self, *, output: dict, question: str) -> dict:
+        """calendar_check's verdict, plus passed: False when this mode blocks the answer."""
         res = calendar_check(question, (output or {}).get("sql"))
         return res | {"passed": not guard_blocks(res["verdict"], self.mode)}

@@ -5,6 +5,11 @@ BIRD's source files (question_id, difficulty), writes the dataset card from the 
 translation bake-off), and pushes Parquet files with `datasets` (data/<split>-*.parquet), then the card.
 
 Usage: python scripts/publish_hf_dataset.py [--dry-run]   (needs HF_API in .env; --dry-run writes the card only)
+
+In the workflow: selfhosted/pipeline_translate.sh produces the translations (translate_questions.py, run with the
+bake-off winner) and bakeoff.json (score_translations.py); annotate_bird_ja.py later adds the v1.1 columns to the
+published files. The card's statistics, flag table and bake-off scores are computed from the data being published;
+the WMT26 scores (in card()) and the counts written into the template's prose are typed in.
 """
 import argparse
 import collections
@@ -18,18 +23,23 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import _common  # noqa: E402,F401  (loads .env)
 
 REPO = "ronantakizawa/BIRD-SQL-Japanese"
-T = ROOT / "results" / "translate"
-CARD = ROOT / "docs" / "hf" / "BIRD-SQL-Japanese" / "README.md"
-MODEL = "Qingqiu-MT-9B"
+T = ROOT / "results" / "translate"  # the translation outputs and bakeoff.json
+CARD = ROOT / "docs" / "hf" / "BIRD-SQL-Japanese" / "README.md"  # a copy of the card stays in the repo
+MODEL = "Qingqiu-MT-9B"  # the bake-off winner, which translated BIRD
+# BIRD's English sources on Hugging Face, (dataset repo, file): they carry question_id and difficulty
 SOURCES = {"dev": ("birdsql/bird_sql_dev_20251106", "data/dev_20251106-00000-of-00001.json"),
            "train": ("premai-io/birdbench", "train/train.json")}
 
 
 def rows(split: str) -> list[dict]:
+    """One split's dataset rows: each translation joined, by position, with its BIRD source row."""
     from huggingface_hub import hf_hub_download
     src = json.loads(Path(hf_hub_download(SOURCES[split][0], SOURCES[split][1], repo_type="dataset")).read_text())
     out = [json.loads(line) for line in (T / f"bird_{split}.qingqiu.jsonl").read_text().splitlines()]
+    # the two files must line up row by row: same length, same English question and SQL on every row
     assert len(src) == len(out) and all(s["question"] == o["question"] and s["SQL"] == o["sql"] for s, o in zip(src, out))
+    # train has no question_id, so its row number stands in (the card says so). The translation's keep and flags
+    # become kept_values and quality_flags.
     return [{"question_id": int(s.get("question_id", i)), "db_id": o["db_id"], "question": o["ja"],
              "question_original": o["question"], "evidence": s.get("evidence", ""), "SQL": s["SQL"],
              "difficulty": s.get("difficulty", ""), "kept_values": o["keep"], "quality_flags": o["flags"],
@@ -37,20 +47,24 @@ def rows(split: str) -> list[dict]:
 
 
 def card(data: dict[str, list[dict]]) -> str:
+    """The dataset card: TEMPLATE filled with numbers computed from the data and the bake-off."""
     bake = json.loads((T / "bakeoff.json").read_text())
     n = {k: len(v) for k, v in data.items()}
     total = sum(n.values())
-    ok = sum(not r["quality_flags"] for v in data.values() for r in v)
+    ok = sum(not r["quality_flags"] for v in data.values() for r in v)  # translations that passed every check
     flags = collections.Counter(f for v in data.values() for r in v for f in r["quality_flags"])
     stat = lambda split, f: f(data[split])  # noqa: E731
-    diff = collections.Counter(r["difficulty"] for r in data["dev"])
+    diff = collections.Counter(r["difficulty"] for r in data["dev"])  # only dev has difficulty labels
+    # a readable example: the first clean dev row with kept values, a short question and capitalized values (names)
     ex = next(r for r in data["dev"] if not r["quality_flags"] and r["kept_values"] and len(r["question_original"]) < 160
               and all(v[:1].isupper() for v in r["kept_values"]))
     example = json.dumps({k: ex[k] for k in ("question_id", "db_id", "question", "question_original", "evidence", "SQL",
                                              "difficulty", "kept_values", "quality_flags", "retried")},
                          ensure_ascii=False, indent=2)
+    # display names by bakeoff.json key, and each model's English->Japanese score in the WMT26 human evaluation
     names = {"qingqiu": "Qingqiu-MT-9B", "lumen": "Lumen", "gpt-oss": "gpt-oss-120b"}
     wmt = {"qingqiu": "85.2", "lumen": "90.6", "gpt-oss": "78.2"}
+    # sorted by values kept, the criterion that decided the bake-off
     bake_rows = "\n".join(
         f"| {names[m]}{' (chosen)' if m == bake['winner'] else ''} | {wmt[m]} | {s['comet']:.3f} | {s['chrf']:.1f} | "
         f"{s['values_kept']:.1%} | {s['flagged']:.1%} |"
@@ -72,12 +86,15 @@ def card(data: dict[str, list[dict]]) -> str:
         dbs_dev=stat("dev", lambda v: len({r["db_id"] for r in v})))
 
 
+# what each quality flag means, for the card's flag table (translate_questions.flags sets the flags)
 DESC = {"missing_value": "a value the SQL compares against is no longer in the question",
         "missing_number": "a number from the question is missing",
         "untranslated": "mostly left in English", "low_japanese": "too little Japanese text",
         "loop": "repeated characters or phrases", "length": "length far from the source",
         "multiline": "more than one line", "empty": "no output"}
 
+# The card: YAML front matter for the Hub (license, tags, and configs mapping each split to its Parquet files), then
+# Markdown. card() fills the {name} fields with str.format; {{ and }} are literal braces (in the BibTeX).
 TEMPLATE = """---
 language:
 - ja
@@ -331,15 +348,18 @@ def main() -> None:
     from datasets import Dataset, DatasetDict
     from huggingface_hub import HfApi, hf_hub_download
     token = os.environ["HF_API"]
+    # writes data/<split>-*.parquet to the dataset repo, and a generated README.md with its own front matter
     DatasetDict({s: Dataset.from_list(v) for s, v in data.items()}).push_to_hub(
         REPO, token=token, private=False, commit_message="Add BIRD-SQL Japanese translation (train, dev)")
     # keep the dataset_info block push_to_hub generated (features, split sizes), as the other cards do
     generated = Path(hf_hub_download(REPO, "README.md", repo_type="dataset", token=token, force_download=True)).read_text()
-    info = yaml.safe_load(generated.split("---")[1]).get("dataset_info")
+    info = yaml.safe_load(generated.split("---")[1]).get("dataset_info")  # the front matter: between the first two ---
+    # at most two splits: the card's Markdown tables contain --- too
     head, body = text.split("---", 2)[1], text.split("---", 2)[2]
     meta = yaml.safe_load(head)
     if info:
         meta["dataset_info"] = info
+    # sort_keys=False keeps the template's key order; allow_unicode keeps 日本語 readable
     final = "---\n" + yaml.safe_dump(meta, sort_keys=False, allow_unicode=True) + "---" + body
     CARD.write_text(final)
     HfApi(token=token).upload_file(path_or_fileobj=str(CARD), path_in_repo="README.md", repo_id=REPO,

@@ -9,6 +9,10 @@
 
 Idempotent: a view with the same name is updated in place (same URL), otherwise created.
 Usage: python scripts/setup_workspaces.py [--dry-run]
+
+A saved view is a named layout of the project workspace: a run set (which runs, and how they are grouped) and
+sections of panels. They are built in code with the wandb_workspaces library, whose report panel classes double as
+workspace panels; the metric names are the keys the evaluation, training and serving-benchmark runs log.
 """
 import argparse
 import os
@@ -23,15 +27,19 @@ def worker_gpu(name: str) -> str:
     """A GPU system metric of the training run, as a pattern: the training job logs it keyed by its worker
     (system.gpu.0.<name>/l:<worker>; system/gpu.0.x in some app versions). Unkeyed values come from the Mac's
     client, which only submitted the job."""
+    # system, then . or /, then gpu.0.<name>, then the "/" that starts the worker key: only keyed values match
     return rf"^system[./]gpu\.0\.{name}/"
 
 
 def views() -> list:
+    """The three saved views, in the order of the demo."""
     import wandb_workspaces.reports.v2 as wr
     import wandb_workspaces.workspaces as ws
     from wandb_workspaces import expr
 
     E, P = ENTITY, PROJECT
+    # query: the run-name search box (every evaluation run). Grouping by preset and glossary makes each
+    # configuration one line or bar: the mean of its repeated runs.
     deploy = ws.Workspace(
         entity=E, project=P, name="Demo 1 - Deploy decision",
         runset_settings=ws.RunsetSettings(query="eval-", groupby=[expr.Config("preset"), expr.Config("glossary")]),
@@ -58,10 +66,11 @@ def views() -> list:
             ]),
         ])
     step = "sft/gradient_step"  # the training job logs one row per step against this axis
+    # exponential smoothing (0.8) for the noisy per-step curves, with the raw line still drawn
     smooth = {"smoothing_factor": 0.8, "smoothing_type": "exponential", "smoothing_show_original": True}
     training = ws.Workspace(
         entity=E, project=P, name="Demo 2 - Training the student",
-        runset_settings=ws.RunsetSettings(filters=f"Metric('ID') == '{TRAINING_RUN}'"),
+        runset_settings=ws.RunsetSettings(filters=f"Metric('ID') == '{TRAINING_RUN}'"),  # one run, by its run ID
         sections=[
             ws.Section(name="Loss", is_open=True, panels=[
                 wr.LinePlot(title="Training loss", x=step, y=["sft/loss/train"], **smooth),
@@ -76,6 +85,7 @@ def views() -> list:
                 wr.LinePlot(title="Peak GPU memory (bytes)", x=step, y=["sft/pipeline/peak_memory_bytes"]),
                 wr.LinePlot(title="Time per step (s)", x=step, y=["sft/pipeline/schedule_wall_s"], **smooth),
             ]),
+            # system metrics have no training step, so they are drawn against wall-clock time
             ws.Section(name="GPU (system metrics of the training worker)", is_open=True, panels=[
                 wr.LinePlot(title="GPU utilization (%)", x="WallTime", metric_regex=worker_gpu("gpu")),
                 wr.LinePlot(title="SMs active (%)", x="WallTime", metric_regex=worker_gpu("smActive")),
@@ -87,7 +97,7 @@ def views() -> list:
         ])
     serving = ws.Workspace(
         entity=E, project=P, name="Demo 3 - Serving benchmark",
-        runset_settings=ws.RunsetSettings(filters=f"Metric('ID') in {SERVING_RUNS}"),
+        runset_settings=ws.RunsetSettings(filters=f"Metric('ID') in {SERVING_RUNS}"),  # the two benchmark runs
         sections=[
             ws.Section(name="Capacity within the 8 s p95 latency limit", is_open=True, panels=[
                 wr.BarPlot(title="Total tokens/s at capacity", metrics=["capacity_total_tokens_per_s"]),
@@ -104,6 +114,8 @@ def existing_views() -> dict[str, str]:
     import wandb
 
     api = wandb.Api(timeout=60)
+    # GraphQL: the project's saved workspace views (viewType project-view, at most 100). name is the internal name,
+    # displayName the one the UI shows; basic auth with user "api" and the API key
     q = ("query($p: String!, $e: String!) { project(name: $p, entityName: $e) { "
          "allViews(viewType: \"project-view\", first: 100) { edges { node { name displayName } } } } }")
     r = httpx.post(f"{api.settings['base_url']}/graphql", json={"query": q, "variables": {"p": PROJECT, "e": ENTITY}},
@@ -118,7 +130,7 @@ def main() -> None:
     args = ap.parse_args()
     require_entity()
     import wandb_workspaces.workspaces as ws
-    from wandb_workspaces.workspaces import _view_names
+    from wandb_workspaces.workspaces import _view_names  # private helper: internal view name -> URL query value
 
     have = existing_views()
     for view in views():
@@ -129,7 +141,7 @@ def main() -> None:
         if view.name in have:  # update in place: keep the saved view's identity, replace its content
             url = (f"{os.environ['WANDB_APP_URL']}/{ENTITY}/{PROJECT}"
                    f"?nw={_view_names._internal_name_to_url_query_str(have[view.name])}")
-            saved = ws.Workspace.from_url(url)
+            saved = ws.Workspace.from_url(url)  # the saved view, by its nw= URL
             saved.sections, saved.runset_settings = view.sections, view.runset_settings
             view = saved
         view.save()

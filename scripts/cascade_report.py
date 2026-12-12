@@ -11,6 +11,13 @@ questions, same settings), so it costs nothing extra. Compares, as business meas
 For every configuration: safe automation, wrong-answer rate, escalation, cost per question, monthly
 saving, and (for cascades) the share of questions the large model had to handle.
 
+How the replay works (ja_sql.business.cascade_records): a question goes to the student first. If the student would
+escalate it at its threshold, the large model's logged answer to the same question is used, unless the large model
+would escalate it too; then an analyst takes it. A question's cost adds up every tier that ran on it. Each tier keeps
+the threshold chosen on its own standalone run (PITFALLS.md 38h), and the cascade is measured as it ran, with no
+second threshold search. The replay assumes each tier behaves on the questions it receives as in its full run (38i).
+pipeline_coreweave.sh runs it once per factory run (--out results/cascade_ft_t<run>.json, run cascade-ft-t<run>).
+
 Usage:
   python scripts/cascade_report.py --student results/trained-glossary-n3_t0.jsonl \
       --large results/deepseek-v4.1-flash-glossary-n3_t0.jsonl --log
@@ -24,12 +31,17 @@ from ja_sql.business import cascade_records, decided_measures, load_assumptions,
 
 
 def row(name: str, recs: list[dict], a: dict, guard: str, decided: bool = False) -> dict:
-    b = summarize(recs, a, guard=guard)
+    """One configuration's business measures, as a table row.
+
+    A single model gets the threshold search (summarize: the most safe automation within the wrong-answer limit). A
+    cascade has already decided every question, so it is measured as it ran (decided=True).
+    """
+    b = summarize(recs, a, guard=guard)  # for a cascade, only its cost per question is used (every tier included)
     c, v = b["chosen"], b["value"]
     if decided:  # a cascade: report what it did instead of searching thresholds again
         c = decided_measures(recs, a["max_wrong_rate"])
         v = monthly_value(c, b["usd_per_question"], a)
-    tiers = [r.get("tier") for r in recs if r.get("tier")]
+    tiers = [r.get("tier") for r in recs if r.get("tier")]  # cascade records name the tier that took each question
     return {"config": name, "guard": guard, "automation": c["automation_rate"], "wrong": c["wrong_rate"],
             "escalated": c["escalation_rate"], "meets_target": c["meets_target"],
             "usd_per_question": b["usd_per_question"], "monthly_saving_yen": v["monthly_saving_yen"],
@@ -49,22 +61,24 @@ def main() -> None:
     args = ap.parse_args()
     a = load_assumptions(ROOT / "business_assumptions.json")
     s, l = read_jsonl(Path(args.student)), read_jsonl(Path(args.large))
+    # the replay pairs the two runs question by question
     assert {r["id"] for r in s} == {r["id"] for r in l}, "the two runs must cover the same questions"
 
     rows = []
-    for guard in ("off", "mismatch"):
+    for guard in ("off", "mismatch"):  # without and with the 年度 guardrail: what the guardrail adds
         rows.append(row("student-only", s, a, guard))
         rows.append(row("large-only", l, a, guard))
+        # each tier's threshold: --threshold for both, or the one its standalone run chose under the same guard mode
         ths = [args.threshold if args.threshold is not None else summarize(x, a, guard=guard)["chosen"]["threshold"]
                for x in (s, l)]
         ths = [1.0 if t is None else t for t in ths]  # a tier that never meets the limit answers only when unanimous
         casc = cascade_records([("student", s, ths[0]), ("large", l, ths[1])], guard=guard)
         rows.append(row("cascade", casc, a, "off", decided=True))  # guard already applied inside each tier
         rows[-1]["tier_thresholds"] = ths
-        rows[-1]["guard"] = guard
+        rows[-1]["guard"] = guard  # label the cascade with the guard mode its tiers used
     for r in rows:
         r.setdefault("tier_thresholds", None)
-    cols = [k for k in rows[0] if k != "tier_thresholds"]
+    cols = [k for k in rows[0] if k != "tier_thresholds"]  # the thresholds list stays in the JSON only
     print(" | ".join(cols))
     for r in rows:
         print(" | ".join("-" if r[k] is None else (f"{r[k]:.3f}" if isinstance(r[k], float) else str(r[k]))
@@ -74,6 +88,7 @@ def main() -> None:
                               indent=1))
     if args.log:
         import wandb
+        # the configuration within the wrong-answer limit that saves the most per month
         best = max((r for r in rows if r["meets_target"]), key=lambda r: r["monthly_saving_yen"], default=None)
         run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="cascade", name=args.name,
                          config={"student": Path(args.student).stem, "large": Path(args.large).stem,

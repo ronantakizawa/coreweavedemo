@@ -2,11 +2,16 @@
 
 IDs checked against https://docs.coreweave.com/products/inference/serverless/models (Dec 2026).
 Prices live in prices.json (from the Forge pricing page), so cost numbers are versioned with the code.
+
+A preset is the keyword arguments of SqlAgent and agent.draft_answer: model_name, base_url, and optionally
+api_key_env (the environment variable with the key; default WANDB_API_KEY) and extra_body (extra request fields).
+run_eval.py --models, simulate_traffic.py, build_distill.py, bench_serving.py and the console pick presets by name.
 """
 import json
 import os
 from pathlib import Path
 
+# W&B Inference: CoreWeave Serverless Inference behind an OpenAI-compatible API, billed per token
 WANDB_INFERENCE = "https://api.inference.wandb.ai/v1"
 WANDB_TRAINING = "https://forge.coreweave.com/api/training/v1"  # Serverless Training API: models, jobs, checkpoints
 OLLAMA = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1")  # free local models (no Forge credits)
@@ -14,15 +19,15 @@ os.environ.setdefault("OLLAMA_API_KEY", "ollama")  # Ollama ignores the key, but
 # Self-hosted vLLM (your own GPU): one server for the large model, one for the student and its LoRA adapter.
 VLLM_LARGE = os.environ.get("VLLM_LARGE_URL", "http://localhost:8001/v1")
 VLLM_SMALL = os.environ.get("VLLM_SMALL_URL", "http://localhost:8002/v1")
-os.environ.setdefault("VLLM_API_KEY", "vllm")
-PRICES_FILE = Path(__file__).resolve().parents[2] / "prices.json"
+os.environ.setdefault("VLLM_API_KEY", "vllm")  # the same for a vLLM server started without --api-key
+PRICES_FILE = Path(__file__).resolve().parents[2] / "prices.json"  # at the repo root
 
 
 def load_prices() -> dict[str, list[float]]:
     """USD per 1M tokens [input, output] by model ID. PRICES_JSON in the environment overrides prices.json."""
     prices = json.loads(PRICES_FILE.read_text(encoding="utf-8")) if PRICES_FILE.exists() else {}
     prices |= json.loads(os.environ.get("PRICES_JSON") or "{}")
-    return {k: v for k, v in prices.items() if not k.startswith("_")}
+    return {k: v for k, v in prices.items() if not k.startswith("_")}  # keys starting with _ are notes, not models
 
 
 def price_for(model_id: str, prices: dict[str, list[float]]) -> list[float] | None:
@@ -41,6 +46,7 @@ def lora_artifact(model_id: str) -> str | None:
 
 
 def presets() -> dict[str, dict]:
+    """Model configurations by preset name. presets.local.json, CLOSED_MODEL and TRAINED_MODEL add more."""
     p = {
         # Cheap "student" models (3B active parameters), also available for Serverless SFT.
         "qwen3.6-35b-a3b": {"model_name": "Qwen/Qwen3.6-35B-A3B", "base_url": WANDB_INFERENCE},
@@ -51,6 +57,8 @@ def presets() -> dict[str, dict]:
         # Inference runs Qwen3.8 with thinking on unless told otherwise; these ask for it off, as our vLLM served them.
         "qwen3.8-27b": {"model_name": "Qwen/Qwen3.8-27B", "base_url": WANDB_INFERENCE,
                         "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
+        # chat_template_kwargs goes to the server's chat template, where Qwen's enable_thinking switch lives. The
+        # LoRA's alias step1 is the training job's step count (ART's), the end of its one epoch, not a gradient step.
         "sft-qwen38-27b": {"model_name": "wandb-artifact:///ronantakizawa-demo/ja-text2sql/ja-sql-qwen38-27b:step1",
                            "base_url": WANDB_INFERENCE,
                            "extra_body": {"chat_template_kwargs": {"enable_thinking": False}}},
@@ -91,7 +99,7 @@ def presets() -> dict[str, dict]:
     # Untracked extra presets for side experiments (e.g. another OpenAI-compatible provider), same fields.
     local = Path(__file__).resolve().parents[2] / "presets.local.json"
     if local.exists():
-        p |= json.loads(local.read_text(encoding="utf-8"))
+        p |= json.loads(local.read_text(encoding="utf-8"))  # a local preset with a built-in's name replaces it
     # A closed model, called directly. Set CLOSED_MODEL (for example an OpenAI model ID) and OPENAI_API_KEY.
     if os.environ.get("CLOSED_MODEL"):
         p["closed"] = {"model_name": os.environ["CLOSED_MODEL"], "base_url": "https://api.openai.com/v1",

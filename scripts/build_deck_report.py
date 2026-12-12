@@ -12,6 +12,12 @@ The text's numbers are written in, so check() first recomputes them from the log
 results/lenient/, results/training_run.json) and refuses to publish if any differ; the charts are computed from the
 same results. Every evaluation the report shows ran on W&B Inference (scripts/pipeline_coreweave.sh). The full analysis, with every number rebuilt from the results, is results/report.md (make report).
 
+Publishing (main()), in order: check the numbers; fetch the training run's numbers into results/training_run.json;
+download the training data Artifact for the three rows the report shows; check again, with the training run's numbers;
+draw the figures; save the custom-chart preset (or reuse it); log the figures and the rows to the report-figures run;
+wait until the server's run summary has every table; save the report (wandb_workspaces.reports.v2). It needs
+WANDB_ENTITY in .env. make report runs the dry run, and tests/test_report.py builds the blocks and runs check().
+
 Usage:
   python scripts/build_deck_report.py --dry-run            # check the numbers, build the blocks; no W&B calls
   python scripts/build_deck_report.py --dry-run --dump F   # also write every figure's shapes to F for a preview
@@ -29,20 +35,25 @@ from pathlib import Path
 
 from _common import ENTITY, PROJECT, RESULTS, ROOT, read_jsonl, require_entity
 
-sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT / "src"))  # the project's package, ja_sql (check() imports it)
 import report_figures as F  # noqa: E402 - the figures, and the names of the run and results the report shows
 
+# The report's identity: save() updates the report titled TITLE or one of OLD_TITLES (its earlier titles), so a rename
+# keeps the same report and URL. WIDTH "fixed" is the fixed-width layout (not full width) that the figures' sizes and
+# report_figures.TEXT_SCALE assume.
 TITLE ="A Japanese analytics assistant that answers safely and runs cheaply"
 OLD_TITLES = ("Japanese analytics assistant: benchmark experiments report",)
 DESCRIPTION = "W&B Demo Project · Ronan Takizawa"
 WIDTH = "fixed"
-FORGE = "https://forge.coreweave.com"
+FORGE = "https://forge.coreweave.com"  # the CoreWeave Forge web app; its W&B pages are under /wandb
+# The training run's saved workspace view (setup_workspaces.py makes it; nw= names the view)
 VIEWS = {"training": f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf"}
 # The training data's lineage page. A report artifact block opens on its Overview tab whatever tab it's given, so the
 # report links straight to the lineage tab instead.
 LINEAGE = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/artifacts/dataset/sft-mix-v3.1/v0/lineage"
 # The LoRA's lineage: the training data → the Serverless SFT run → the LoRA → the evaluation runs that loaded it
 LORA_LINEAGE = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/artifacts/lora/ja-sql-qwen38-27b/v1/lineage"
+# The training data's Files tab (every row) and the training run's page
 DATA_FILES = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/artifacts/dataset/sft-mix-v3.1/v0/files"
 TRAINING_URL = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/runs/ja-sql-qwen38-27b"
 # English glosses of the training rows the report shows (report_figures.training_rows picks them): a newly picked row
@@ -53,6 +64,8 @@ GLOSS = {"トランザクションのすべての日付と共有数を表示し�
          "2025年度の日用品の返品数は合計でいくつ？":
              "how many household goods were returned in fiscal 2025, April 2025 to March 2026?"}
 ROW_TABLE = "training_row_{}"  # summary key of each training row's table in the figures run, by source
+# Result-name prefixes (report_figures): the fine-tuned 27B (S31: trained on sft-mix-v3.1), gpt-oss-120b, the base 27B.
+# Run t of the factory test is results/<prefix>_t<t>.jsonl; another test set adds its name: <prefix>-<set>_t<t>.jsonl.
 S31, BIG, BASE = F.FT_RUNS, F.BIG_RUNS, F.BASE_RUNS
 # Lenient accuracy on the databases never seen in training (base 27B, fine-tuned 27B, gpt-oss), and the share right
 # when the 3 samples agree there (fine-tuned 27B, gpt-oss): the numbers the text states
@@ -60,23 +73,32 @@ UNSEEN = {"manufacturing_ja": [41.1, 53.8, 50.7], "spider_dev_ja": [56.9, 76.0, 
 UNSEEN_AGREED = [79.7, 77.7]
 # Panel height for a figure: report panel grids use 32 px rows with 16 px gaps; a figure is drawn to fill an assumed
 # ~1,000 px wide panel, plus ~44 px for the panel's title bar.
+# ROW_PX is one grid row and its gap (32 + 16); chart() in blocks() turns a figure's size into rows.
 PANEL_PX, CHROME_PX, ROW_PX = 1000, 44, 48
 
 
 def check() -> None:
-    """The numbers written into the text, recomputed from the logged results; exits if any differ."""
+    """The numbers written into the text, recomputed from the logged results; exits if any differ.
+
+    Each check is (what, the numbers the text states, the same numbers recomputed, tolerance). A number passes within
+    its tolerance, usually half of the last digit the text shows (pct for one decimal, 0.005 for two), 0 for counts.
+    So a change in the results can't leave the text stale: the build stops before anything is published."""
     from ja_sql.business import guard_effect, load_assumptions, summarize
     from ja_sql.stats import mcnemar_exact
 
-    def rows(name: str) -> list[dict]:
+    def rows(name: str) -> list[dict]:  # one evaluation's records, one per question (run_eval.py)
         return read_jsonl(RESULTS / f"{name}.jsonl")
 
-    def acc(recs: list[dict]) -> float:
+    def acc(recs: list[dict]) -> float:  # execution accuracy, %: the share whose SQL returned the gold rows
         return 100 * sum(r["correct"] for r in recs) / len(recs)
 
-    a = load_assumptions(ROOT / "business_assumptions.json")
+    a = load_assumptions(ROOT / "business_assumptions.json")  # volume, analyst time and pay, the 1% wrong limit
+    # Safe automation, %: answered automatically and right, at the confidence threshold summarize() picks for the 1%
+    # wrong limit. guard "mismatch": the 年度 guardrail on; "off": confidence only.
     safe = lambda name, guard="mismatch": 100 * summarize(rows(name), a, guard=guard)["chosen"]["automation_rate"]  # noqa: E731
     pct = 0.05  # the text shows one decimal
+    # The factory test (117 questions, 3 runs a model): accuracy and safe automation per run and their means; the
+    # untrained 27B with thinking on (1 run); the fine-tuned 27B on the probe of 27 new phrasings
     checks = [("factory accuracy, fine-tuned 27B runs", [95.7, 97.4, 100.0], [acc(rows(f"{S31}_t{t}")) for t in range(3)],
                pct),
               ("factory accuracy, gpt-oss runs", [99.1, 98.3, 98.3], [acc(rows(f"{BIG}_t{t}")) for t in range(3)], pct),
@@ -95,6 +117,7 @@ def check() -> None:
     deploy = [(summarize(rows(f"{BIG}_t{t}"), a, guard="mismatch"), len(rows(f"{BIG}_t{t}"))) for t in range(3)]
     checks += [("deploy, means: wrong %, escalated %", [0.3, 1.1],
                 [sum(100 * s["chosen"][k] for s, _ in deploy) / 3 for k in ("wrong_rate", "escalation_rate")], pct),
+               # counts over 3 × 117 answers: each run's rate × its questions, rounded back to whole answers
                ("deploy, of 351 answers: wrong, escalated", [1, 4],
                 [sum(round(s["chosen"][k] * n) for s, n in deploy) for k in ("wrong_rate", "escalation_rate")], 0),
                ("deploy, monthly saving, ¥M (mean of runs)", [2.82],
@@ -102,17 +125,20 @@ def check() -> None:
 
     # the guardrail: safe automation with it off and on (runs averaged), and the wrong answers it blocked in the runs
     # that meet the 1% limit
-    def safe_mean(name: str, n: int, guard: str) -> float:
+    def safe_mean(name: str, n: int, guard: str) -> float:  # safe automation averaged over the first n runs
         return sum(safe(f"{name}_t{t}", guard) for t in range(n)) / n
 
     def blocked(name: str, n: int) -> int:
+        """Wrong answers the guardrail stopped (guard_effect's "prevented") among those confidence alone would send
+        out at the run's threshold. Records keep the guardrail's verdict, so this is counted offline."""
         out = 0
         for t in range(n):
             recs = rows(f"{name}_t{t}")
             chosen = summarize(recs, a, guard="mismatch")["chosen"]
-            if chosen["meets_target"]:
+            if chosen["meets_target"]:  # a run that misses the limit has no threshold: it escalates everything
                 out += guard_effect(recs, threshold=chosen["threshold"], guard="mismatch")["prevented"]
         return out
+    # the first check's 6 numbers: each configuration with the guardrail off, then on
     checks += [("guardrail, safe automation off -> on: gpt-oss without the glossary, with it; fine-tuned 27B",
                 [0.0, 47.9, 91.7, 98.6, 88.0, 88.0],
                 [safe_mean(m, n, g) for m, n in ((F.BIG0_RUNS, 1), (BIG, 3), (S31, 3)) for g in ("off", "mismatch")],
@@ -123,27 +149,32 @@ def check() -> None:
     # 2-of-3 majorities (exactly 2 samples agree): how often they were wrong, which decides whether a model can answer
     # on a majority within the 1% limit
     def majority(recs: list[dict]) -> list[dict]:
+        """The answers 2 of 3 samples agreed on: with 3 samples the vote share is 0, 1/3, 2/3 or 1, and only 2/3 falls
+        in [0.6, 1); the 1e-3 keeps a rounded 1.0 out."""
         return [r for r in recs if 0.6 <= r.get("confidence", 0.0) < 1 - 1e-3]
-    maj = {m: [majority(rows(f"{m}_t{t}")) for t in range(3)] for m in (S31, BIG)}
+    maj = {m: [majority(rows(f"{m}_t{t}")) for t in range(3)] for m in (S31, BIG)}  # per model, per run
     checks.append(("2-of-3 majorities, wrong and all: gpt-oss over 3 runs; fine-tuned 27B in runs 1-2; its run 3 wrong",
                    [3, 57, 7, 39, 0],
                    [sum(not r["correct"] for x in maj[BIG] for r in x), sum(len(x) for x in maj[BIG]),
                     sum(not r["correct"] for x in maj[S31][:2] for r in x), sum(len(x) for x in maj[S31][:2]),
                     sum(not r["correct"] for r in maj[S31][2])], 0))
+    # gpt-oss's wrong majorities with a mismatch verdict (the guardrail blocks those); how many are quarter questions
     caught = [r for x in maj[BIG] for r in x if not r["correct"] and r.get("guard_verdict") == "mismatch"]
     checks.append(("gpt-oss's wrong 2-of-3 majorities the guardrail blocked; of them, quarter questions", [2, 2],
                    [len(caught), sum(r["category"] == "quarter" for r in caught)], 0))
     unseen_p, ahead = {}, {}  # the fine-tuned 27B against gpt-oss and the base 27B: paired lenient p, points ahead
     for split, want in UNSEEN.items():
+        # question id → right, per model, from the lenient re-scores (rescore_lenient.py); one run each
         ok = {m: {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{m}-{split}_t0.jsonl")}
               for m in (BASE, S31, BIG)}
         got = {m: 100 * sum(ok[m].values()) / len(ok[m]) for m in (BASE, S31, BIG)}
         checks.append((f"lenient {split}: base 27B, fine-tuned 27B, gpt-oss", want, [got[m] for m in (BASE, S31, BIG)],
                        pct))
-        ids = sorted(ok[S31])
+        ids = sorted(ok[S31])  # pairs the models question by question for McNemar's test
         unseen_p[split] = [mcnemar_exact([ok[o][i] for i in ids], [ok[S31][i] for i in ids])["p_value"]
                            for o in (BIG, BASE)]
         ahead[split] = [got[S31] - got[o] for o in (BIG, BASE)]
+    # BIRD dev's 43 flagged translations, scored on their own (lenient): how many, each model's accuracy, the paired p
     flagged = {m: {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{m}-bird_dev_ja_flagged_t0.jsonl")}
                for m in (BASE, S31, BIG)}
     ids = sorted(flagged[S31])
@@ -151,6 +182,7 @@ def check() -> None:
                 [len(ids)] + [100 * sum(flagged[m].values()) / len(flagged[m]) for m in (BASE, S31, BIG)], pct),
                ("flagged BIRD dev, paired p: fine-tuned 27B vs gpt-oss", [0.77],
                 [mcnemar_exact([flagged[BIG][i] for i in ids], [flagged[S31][i] for i in ids])["p_value"]], 0.005)]
+    # strict scores: results/ keeps run_eval.py's own scoring; results/lenient/ holds the re-scored copies
     strict = {m: acc(rows(f"{m}-manufacturing_ja_t0")) for m in (BIG, S31)}
     checks += [("unseen, points the fine-tuned 27B is ahead of gpt-oss: manufacturing, Spider dev, BIRD dev",
                 [3.0, 6.8, 1.6], [ahead[s][0] for s in UNSEEN], pct),
@@ -159,19 +191,23 @@ def check() -> None:
                ("strict manufacturing: gpt-oss, fine-tuned 27B", [30.4, 52.9], [strict[BIG], strict[S31]], pct),
                ("unseen, paired p, fine-tuned 27B vs gpt-oss: manufacturing, BIRD dev", [0.20, 0.29],
                 [unseen_p[s][0] for s in ("manufacturing_ja", "bird_dev_ja")], 0.005),
+               # "p < 0.0001" in the text: 0 with tolerance 0.0001, so p must be at most 0.0001
                ("unseen, paired p, fine-tuned 27B vs gpt-oss: Spider dev, below 0.0001", [0],
                 [unseen_p["spider_dev_ja"][0]], 0.0001),
                ("unseen, paired p, fine-tuned 27B vs base 27B: all below 0.0001", [0, 0, 0],
                 [unseen_p[s][1] for s in UNSEEN], 0.0001)]
+    # The factory runs pooled: both models' answers paired by run and question (both in gpt-oss's question order), so
+    # McNemar's test counts the questions only one of them got right
     big, small = [], []
     for t in range(3):
         b = {r["id"]: r["correct"] for r in rows(f"{BIG}_t{t}")}
         s = {r["id"]: r["correct"] for r in rows(f"{S31}_t{t}")}
         big += [b[i] for i in sorted(b)]
         small += [s[i] for i in sorted(b)]
-    m = mcnemar_exact(big, small)
+    m = mcnemar_exact(big, small)  # a = gpt-oss, b = the fine-tuned 27B; only_b: questions only the 27B got right
     checks.append(("factory, runs pooled: only the fine-tuned 27B right, only gpt-oss right; p", [5, 8, 0.58],
                    [m["only_b"], m["only_a"], m["p_value"]], 0.005))
+    # AI cost per question, $: each record's cost_usd (its 3 samples' tokens × list price), averaged over the 3 runs
     cost = {k: sum(r["cost_usd"] for t in range(3) for r in rows(f"{k}_t{t}")) / (3 * len(rows(f"{k}_t0")))
             for k in (BIG, S31)}
     checks += [("AI cost per question, $: gpt-oss, fine-tuned 27B", [0.00082, 0.0081], [cost[BIG], cost[S31]], 0.00005),
@@ -190,24 +226,28 @@ def check() -> None:
         checks.append(("training run: steps, LoRA rank, minutes training, minutes from submission to the first step",
                        [3984, 8, 103, 90], [run["steps"], run["lora_r"], round(run["wall_s"] / 60),
                                             round(run["to_first_step_s"] / 60)], 0))
+        # the training time only, not the time in the queue; 0.05, since the text says "about $4.60"
         checks.append(("training at the Serverless SFT list price ($2.70 per active GPU-hour), $", [4.60],
                        [2.70 * run["wall_s"] / 3600], 0.05))
 
+    # The last group: the 3-sample vote (how often agreed and split answers are wrong), the glossary, the cost of an
+    # escalation and the training data's make-up
     def agreed(r: dict) -> bool:  # all 3 samples returned the same rows, with SQL: decide()'s condition to answer
         return r.get("confidence", 0.0) >= 1 - 1e-3 and bool(r.get("sql"))
 
-    def acc_where(recs: list[dict], keep) -> float:
+    def acc_where(recs: list[dict], keep) -> float:  # accuracy among the records keep() selects
         return acc([r for r in recs if keep(r)])
 
-    factory = {m: [r for t in range(3) for r in rows(f"{m}_t{t}")] for m in (S31, BIG)}
-    unseen = {m: [r for s in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja")
+    factory = {m: [r for t in range(3) for r in rows(f"{m}_t{t}")] for m in (S31, BIG)}  # 3 runs pooled: 351 a model
+    unseen = {m: [r for s in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja")  # the 3 unseen databases, pooled
                   for r in read_jsonl(RESULTS / "lenient" / f"{m}-{s}_t0.jsonl")] for m in (S31, BIG)}
-    no_g, with_g = rows(f"{F.BIG0_RUNS}_t0"), rows(f"{BIG}_t0")
+    no_g, with_g = rows(f"{F.BIG0_RUNS}_t0"), rows(f"{BIG}_t0")  # gpt-oss's first run without and with the glossary
 
-    def by_cat(recs: list[dict], category: str) -> float:
+    def by_cat(recs: list[dict], category: str) -> float:  # accuracy on one question category
         return acc([r for r in recs if r["category"] == category])
 
-    mix = json.loads((RESULTS / "mix_v3_stats.json").read_text())
+    mix = json.loads((RESULTS / "mix_v3_stats.json").read_text())  # the training mix's counts (build_mix.py)
+    # the targeted examples (make_measure_examples.py); the mix holds each 5 times
     targeted = len(read_jsonl(ROOT / "data" / "sft_measure_v31.jsonl"))
     minutes = a["analyst_minutes_per_question"]
     checks += [("factory, wrong when the samples agree / split: fine-tuned 27B, gpt-oss", [0.3, 12.1, 0.0, 8.3],
@@ -216,6 +256,7 @@ def check() -> None:
                 [acc_where(unseen[m], agreed) for m in (S31, BIG)], pct),
                ("factory, answers where the samples disagree, of 351: fine-tuned 27B, gpt-oss", [58, 60],
                 [sum(not agreed(r) for r in factory[m]) for m in (S31, BIG)], 0),
+               # 0.5: the text gives these as whole percentages
                ("glossary, gpt-oss: 年度 and 四半期 right without it, 年度 with it", [57, 75, 100],
                 [by_cat(no_g, "fiscal_year"), by_cat(no_g, "quarter"), by_cat(with_g, "fiscal_year")], 0.5),
                ("glossary, gpt-oss: accuracy without, with", [82.1, 99.1], [acc(no_g), acc(with_g)], pct),
@@ -224,6 +265,7 @@ def check() -> None:
                ("training data: Spider, BIRD, calendar, targeted × 5, total", [6997, 7896, 830, 210, 15933],
                 [mix["spider/kept"], mix["bird/kept"], mix["calendar/kept"], 5 * targeted,
                  mix["train_examples"] + 5 * targeted], 0)]
+    # A group fails when any number is off by more than its tolerance (the 1e-9 absorbs float error)
     bad =[(label, want, [round(g, 4) for g in got]) for label, want, got, tol in checks
            if any(w is None or abs(g - w) > tol + 1e-9 for g, w in zip(got, want))]  # None: not filled in yet
     if bad:
@@ -232,12 +274,19 @@ def check() -> None:
 
 
 def preset_name() -> str:
-    """The custom-chart preset's name, versioned by the spec, so a changed spec gets a new preset."""
+    """The custom-chart preset's name, versioned by the spec, so a changed spec gets a new preset.
+
+    The suffix is the first 8 hex digits of the SHA-256 of the spec's JSON (keys sorted, so the same spec always gives
+    the same name). Saving a name twice fails (see ensure_preset()), so a changed spec needs a new name."""
     from report_figures import spec
     return "report-figure-" + hashlib.sha256(json.dumps(spec(), sort_keys=True).encode()).hexdigest()[:8]
 
 
 def ensure_preset(api) -> str:
+    """Save report_figures.spec() as a custom-chart preset of the entity, or find it saved, and return its ID
+    ("entity/name"), which every figure panel names as its chart. spec_type "vega2" is W&B's type for Vega and
+    Vega-Lite specs; access "public" makes it readable beyond the entity, so whoever the report is shared with can
+    draw its panels."""
     from report_figures import spec
     name = preset_name()
     try:
@@ -247,7 +296,7 @@ def ensure_preset(api) -> str:
         # Forge reports a re-saved preset as a database "Duplicate entry"; other W&B servers say it already exists
         if not any(s in str(e).lower() for s in ("exist", "already", "duplicate entry")):
             raise
-        return f"{ENTITY}/{name}"
+        return f"{ENTITY}/{name}"  # the ID create_custom_chart returns
 
 
 def log_figures(figs: dict, rows: list[dict], resume: str | None = None) -> str:
@@ -256,12 +305,16 @@ def log_figures(figs: dict, rows: list[dict], resume: str | None = None) -> str:
     line, which the report shows as W&B table panels. With resume, update that run instead of starting one."""
     import wandb
     from report_figures import COLUMNS, ROW_COLUMNS
+    # A new run, or with resume that run again (resume="must": fail rather than start a new run if the ID doesn't
+    # exist). entity None: the account's default entity. The config records the figures, the script that drew them
+    # and the preset that draws them in the report.
     run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="report-figures", name="report-figures",
                      id=resume, resume="must" if resume else None,
                      config={"figures": sorted(figs), "drawn_by": "scripts/report_figures.py", "preset": preset_name()})
+    # each figure's shapes under its key (the panel's tableKey), then each training row's turns under ROW_TABLE
     run.summary.update({k: wandb.Table(columns=COLUMNS, data=f.table()) for k, f in figs.items()})
     run.summary.update({ROW_TABLE.format(r["source"]): wandb.Table(columns=ROW_COLUMNS, data=r["turns"]) for r in rows})
-    run.finish()
+    run.finish()  # uploads everything; the server's copy of the summary catches up later (wait_for_tables())
     return run.id
 
 
@@ -273,6 +326,7 @@ def wait_for_tables(run_id: str, keys: list[str], timeout_s: int = 600) -> None:
     import wandb
     deadline = time.monotonic() + timeout_s
     while True:
+        # a new Api each time: Api.run() caches the run it loaded, and with it a stale summary
         have = set(wandb.Api(timeout=60).run(f"{ENTITY}/{PROJECT}/{run_id}").summary.keys())
         missing = sorted(set(keys) - have)
         if not missing:
@@ -280,14 +334,21 @@ def wait_for_tables(run_id: str, keys: list[str], timeout_s: int = 600) -> None:
         if time.monotonic() > deadline:
             raise SystemExit(f"run {run_id}: these tables never reached the summary: {missing}")
         print(f"waiting for {len(missing)} tables in the run summary ...")
-        time.sleep(15)
+        time.sleep(15)  # poll every 15 s, up to timeout_s (10 min by default)
 
 
 def blocks(fig_run: str, preset: str) -> list:
+    """The report's blocks (wandb_workspaces.reports.v2), in the deck's order. fig_run is the figures run whose tables
+    the panels draw; preset is the custom-chart preset's ID. Building them calls no W&B API, so a dry run passes
+    placeholders.
+
+    Helpers come first (text, a figure panel, the training run's live charts, the training rows), then the sections.
+    check() verifies the numbers computed from the logged results and the training run; a few quoted from other
+    sources (list prices, the translation and gold-query counts) are not checked."""
     import wandb_workspaces.reports.v2 as wr
     from report_figures import COLUMNS, SIZES
     E, P = ENTITY, PROJECT
-    h1, h2, p, callout = wr.H1, wr.H2, wr.P, wr.CalloutBlock
+    h1, h2, p, callout = wr.H1, wr.H2, wr.P, wr.CalloutBlock  # the block types, by short names
 
     def md(text: str):  # escape $ and ~ so they print as written (no inline math, no strikethrough)
         return wr.MarkdownBlock(text.replace("$", "\\$").replace("~", "\\~"))
@@ -296,11 +357,18 @@ def blocks(fig_run: str, preset: str) -> list:
         return md(f"*{text}*")
 
     def chart(key: str):
+        """One figure as a full-width custom-chart panel: the preset draws the table logged under key in the figures
+        run's summary. The height follows the figure's aspect ratio at the assumed PANEL_PX width, plus the title bar,
+        in grid rows (a panel n rows tall is n × 48 - 16 px, one gap fewer than rows: hence the + 16)."""
         w, h = SIZES[key]
         rows = math.ceil((PANEL_PX * h / w + CHROME_PX + 16) / ROW_PX)
+        # query: the table logged under key in the run's summary; chart_name: the preset's ID; chart_fields: each
+        # ${field:NAME} in the spec reads the column NAME; layout: all 24 columns of the grid, rows tall
         panel = wr.CustomChart(query={"summaryTable": {"tableKey": key}}, chart_name=preset,
                                chart_fields={c: c for c in COLUMNS}, chart_strings={},
                                layout=wr.Layout(x=0, y=0, w=24, h=rows))
+        # a run set of the figures run alone (Metric('ID') is the run ID), so the panel draws that run's table and no
+        # other's; hide_run_sets hides the run-set selector under the panel
         return wr.PanelGrid(runsets=[wr.Runset(E, P, "Report figures", query="",
                                                filters=f"Metric('ID') == '{fig_run}'")],
                             panels=[panel], hide_run_sets=True)
@@ -314,23 +382,33 @@ def blocks(fig_run: str, preset: str) -> list:
     def training_charts():
         """The training run's own curves, drawn live by W&B from the run's per-step history (sft/*). GPU utilization
         is a system metric keyed by the training worker's name, so it is matched by a pattern."""
+        # exponential smoothing (factor 0.8) for the noisy per-step curves; the raw values stay visible, faint
         smooth = {"smoothing_factor": 0.8, "smoothing_type": "exponential", "smoothing_show_original": True}
+        # (title, metric, smoothing); the learning rate and peak memory need none
         plots = [("Training loss", "sft/loss/train", smooth), ("Learning rate", "sft/loss/learning_rate", {}),
                  ("Gradient norm", "sft/loss/grad_norm", smooth),
                  ("Tokens per second", "sft/throughput/train_logical_tok_per_s", smooth),
                  ("Peak GPU memory (bytes)", "sft/pipeline/peak_memory_bytes", {})]
+        # by training step, in a 3 × 2 grid: each panel 8 of the grid's 24 columns wide and 6 rows tall
         panels = [wr.LinePlot(title=t, x="sft/gradient_step", y=[k], **kw,
                               layout=wr.Layout(x=8 * (i % 3), y=6 * (i // 3), w=8, h=6))
                   for i, (t, k, kw) in enumerate(plots)]
+        # The sixth slot: GPU utilization by wall-clock time (system metrics are sampled over time, not per step). The
+        # trailing / keeps only series keyed by a worker (system.gpu.0.gpu/l:<worker>): unkeyed ones come from the Mac
+        # that submitted the job (setup_workspaces.worker_gpu).
         panels.append(wr.LinePlot(title="GPU utilization (%)", x="WallTime", metric_regex=r"^system[./]gpu\.0\.gpu/",
                                   layout=wr.Layout(x=16, y=6, w=8, h=6)))
+        # a run set of the training run alone (its run ID is its name)
         return wr.PanelGrid(runsets=[wr.Runset(E, P, "Training run", filters=f"ID == '{F.TRAINING_RUN}'")],
                             panels=panels, hide_run_sets=True)
 
     def row_table(key: str, turns: int):
         """A training row's table (one turn a line) as a W&B table panel over the figures run, tall enough for its
         turns."""
+        # about 34 px a turn plus 120 px for the panel's header, in grid rows: at least 8, at most 14 (one screen)
         h = min(14, max(8, math.ceil((34 * turns + 120) / ROW_PX)))
+        # WeavePanelSummaryTable shows a table from the run's summary ("Weave" names W&B's panel system here, not the
+        # Weave tracing toolkit)
         return wr.PanelGrid(runsets=[wr.Runset(E, P, "Report figures", query="",
                                                filters=f"Metric('ID') == '{fig_run}'")],
                             panels=[wr.WeavePanelSummaryTable(table_name=key, layout=wr.Layout(x=0, y=0, w=24, h=h))],
@@ -339,7 +417,7 @@ def blocks(fig_run: str, preset: str) -> list:
     def training_row_tables() -> list:
         """Three rows of the training data as the model saw them, straight from the dataset Artifact, each a W&B table
         of its turns: the tool definitions, the system prompt, the question, every tool call and result, the answer."""
-        rows = F.training_rows()
+        rows = F.training_rows()  # empty until the dataset Artifact is downloaded (main() does it when publishing)
         if not rows:
             return [md("*Three rows of the training data appear here when the dataset Artifact is downloaded "
                        "(publishing does).*")]
@@ -348,10 +426,14 @@ def blocks(fig_run: str, preset: str) -> list:
         out = [md(f"**Three rows of sft-mix-v3.1, as the model saw them** ([all 15,933 rows]({DATA_FILES})): every "
                   "turn in order, from the tool definitions and the system prompt to the answer.")]
         for r in rows:
+            # a caption (the database, the question and its English gloss: a row missing from GLOSS stops the build
+            # with a KeyError), then the row's table
             out += [md(f"**{source[r['source']]}**, database `{r['db']}`: 「{r['question']}」 ({GLOSS[r['question']]})"),
                     row_table(ROW_TABLE.format(r["source"]), len(r["turns"]))]
         return out
 
+    # The sections in the deck's order: "# N" is the slide's number in the deck, and part() opens each part. A section
+    # is an H2 (the slide's title), then its text, figure panels (chart()), callouts and a footnote (note()).
     return [
         # 2
         h2("Agenda"),
@@ -362,6 +444,7 @@ def blocks(fig_run: str, preset: str) -> list:
 5. **Part 4: Benefits of CoreWeave Forge:** the Forge AI loop in this project, and what Forge took off my hands
 6. **Final remarks:** next steps"""),
 
+        # Project overview: the project and its results on one slide (3), why it matters (4), the four parts (6)
         *part("Project overview"),
         # 3
         h2("A Japanese analytics assistant, built with W&B"),
@@ -388,6 +471,8 @@ def blocks(fig_run: str, preset: str) -> list:
 4. **Part 4:** Benefits of CoreWeave Forge"""),
 
         # 7
+        # Part 1: the training architecture (9), the harness (the glossary, the 3-sample vote (10), the 年度 guardrail
+        # (11)), the training data as the model saw it (12), how it was built (14), the training run in W&B (15)
         *part("Part 1: The agent and the fine-tuned model", "Weave traces the agent; W&B Models tracks the fine-tune"),
         # 9
         h2("Training architecture: a LoRA fine-tune on CoreWeave Serverless SFT"),
@@ -446,6 +531,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **A Weave guardrail:** the draft runs as an op and call.apply_scorer scores it, so the verdict is on every trace; it's a rule, so it costs nothing per call
 - **Checked on the gold SQL:** 0 false alarms on all 390 gold queries; calendar misreads, strftime('%Y') and wrong quarters all come out as mismatches"""),
         # 12
+        # links to the live lineage graphs, then the three training rows as W&B tables (training_row_tables())
         h2("What the training run records"),
         p(["Live in W&B: ", wr.Link("the LoRA's lineage", LORA_LINEAGE), " opens W&B's lineage graph end to end: the "
            "training data, the Serverless SFT run that used it, the LoRA it produced and the evaluation runs that "
@@ -471,6 +557,7 @@ def blocks(fig_run: str, preset: str) -> list:
         note("Bake-off scores from results/translate/bakeoff.json (W&B run translation-bakeoff, WMT26 en→ja method). "
              "Counts from results/mix_v3_stats.json and data/sft_measure_v31.jsonl."),
         # 15
+        # the run's headline tiles (fig_training_run), then its own curves, drawn live from the run (training_charts())
         h2("In W&B: the training run"),
         chart("fig_training_run"),
         training_charts(),
@@ -483,6 +570,8 @@ def blocks(fig_run: str, preset: str) -> list:
            wr.Link("its workspace view (every logged metric, GPU system metrics)", VIEWS["training"]), "."]),
 
         # 16
+        # Part 2: the deploy decision (17), the fine-tuned 27B against gpt-oss-120b on the factory test (18) and on
+        # unseen databases (19), safe automation per run (20), what the glossary (21) and the guardrail (22) add
         *part("Part 2: Evaluations and results", "The fine-tuned 27B against gpt-oss-120b, on the same questions"),
         # 17
         h2("Benchmark: which configuration to deploy"),
@@ -536,6 +625,7 @@ def blocks(fig_run: str, preset: str) -> list:
              "For the fine-tuned 27B it had nothing to block (88.0% either way): it stays on as the safety net."),
 
         # 23
+        # Part 3: the AI cost per question (26), and where the money is: analyst time (27)
         *part("Part 3: Business and cost"),
         # 26
         h2("AI cost: per token on W&B Inference"),
@@ -556,6 +646,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Assumptions:** all invented; measure the customer's volume and time first"""),
 
         # 28
+        # Part 4: the Forge AI loop in this project (29), Forge's benefits here (30), what Forge took off my hands (31)
         *part("Part 4: Benefits of CoreWeave Forge"),
         # 29
         h2("This project runs the CoreWeave Forge AI loop end to end"),
@@ -584,6 +675,7 @@ def blocks(fig_run: str, preset: str) -> list:
              "checked Dec 9, 2026."),
 
         # 32
+        # Final remarks: next steps (34), then the closing slide (35)
         *part("Final Remarks", "Next steps"),
         # 34
         h2("What we'd do next"),
@@ -605,9 +697,11 @@ def save(new_blocks: list) -> str:
     """Update the project's report in place (same report ID), or create it."""
     import wandb
     import wandb_workspaces.reports.v2 as wr
+    # the project's reports with this title or an earlier one
     existing = [r for r in wandb.Api(timeout=60).reports(f"{ENTITY}/{PROJECT}")
                 if r.display_name in (TITLE, *OLD_TITLES)]
     if existing:
+        # load the latest of them as an editable report and replace its content: report.save() keeps its ID and URL
         report = wr.Report.from_url(max(existing, key=lambda r: r.updated_at).url)
         report.title, report.description, report.width, report.blocks = TITLE, DESCRIPTION, WIDTH, new_blocks
     else:
@@ -618,31 +712,36 @@ def save(new_blocks: list) -> str:
 
 
 def main() -> None:
+    """Check the numbers, then publish the report; with --dry-run, only build it. The module docstring lists the
+    steps."""
     import report_figures as F
+    # --help prints the module docstring with its line breaks
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true", help="check the numbers and build the blocks; no W&B calls")
     ap.add_argument("--dump", type=Path, help="write every figure's shapes to this JSON file (for a local preview)")
     ap.add_argument("--figures-run", metavar="RUN_ID", help="update this report-figures run instead of starting one")
     args = ap.parse_args()
-    have_results = (RESULTS / f"{S31}_t0.jsonl").exists()
+    have_results = (RESULTS / f"{S31}_t0.jsonl").exists()  # the fine-tuned 27B's first factory run stands for results/
     if have_results:
         check()
-    elif not args.dry_run:
+    elif not args.dry_run:  # never publish numbers that weren't checked
         raise SystemExit("no results/ to check the report's numbers against (make results)")
     else:
         print("check skipped: no results/ (make results)")
     if args.dry_run:
+        # placeholder run and preset IDs: building the blocks calls no W&B API
         print(f"dry run: {len(blocks('dry-run', 'entity/preset'))} blocks built; nothing saved")
         if args.dump and have_results:
             F.dump(F.draw_all(F.numbers()), args.dump)
             print("wrote", args.dump)
         return
-    require_entity()
+    require_entity()  # stops with a message when WANDB_ENTITY isn't set
     import wandb
     api = wandb.Api(timeout=120)
+    # the training run's numbers, which check() and the figures read
     (RESULTS / "training_run.json").write_text(json.dumps(F.training_run(api, ENTITY, PROJECT), indent=1))
     data = ROOT / "artifacts" / f"{F.TRAINING_DATA}:v0"  # the training rows the report shows come from this copy
-    if not (data / "sft_mix_v31.jsonl").exists():
+    if not (data / "sft_mix_v31.jsonl").exists():  # downloaded once, then reused
         api.artifact(f"{ENTITY}/{PROJECT}/{F.TRAINING_DATA}:v0", type="dataset").download(root=str(data))
     if len(F.training_rows()) != 3:
         raise SystemExit(f"expected 3 training rows from {data}")
@@ -654,6 +753,7 @@ def main() -> None:
     print("preset:", preset)
     rows = F.training_rows()
     fig_run = log_figures(figs, rows, resume=args.figures_run)
+    # every figure's table and every training row's table must be on the server before the report points at them
     wait_for_tables(fig_run, sorted(figs) + [ROW_TABLE.format(r["source"]) for r in rows])
     print("report:", save(blocks(fig_run, preset)))
 

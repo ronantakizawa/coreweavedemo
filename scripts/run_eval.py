@@ -28,6 +28,16 @@ The 年度 guardrail (--guard, default "mismatch") only changes the escalation d
 each run also logs the business measures with the guard off (biz_noguard/*) and what the guard did
 (guard/*: wrong answers prevented, false alarms, misses). cascade_report.py replays student -> large model
 -> analyst from two of these runs.
+
+Inputs and outputs: the questions are data/<split>.jsonl (make_data.py writes factory_eval, make_measure_examples.py
+factory_probe, build_mix.py and build_flagged_dev.py the v3 test sets; `make results` fetches the logged ones), and
+--models takes preset names from src/ja_sql/models.py. compare.py, business_report.py, cascade_report.py,
+rescore_lenient.py and build_report.py read the results files. pipeline_coreweave.sh runs every evaluation of the
+W&B Report with this script.
+
+Concurrency: --concurrency questions run at once and each runs its --vote samples at once, so up to
+concurrency x vote requests are in flight (6 x 3 = 18 in pipeline_coreweave.sh, under W&B Inference's limit of 20
+per user and model). A request over the limit gets HTTP 429 and the client retries it (agent.make_client).
 """
 import argparse
 import asyncio
@@ -38,6 +48,7 @@ import wandb
 import weave
 from weave import EvaluationLogger
 
+# _common loads .env and puts src/ on the import path, so it comes before the ja_sql imports
 from _common import (DATA, ENTITY, PROJECT, RESULTS, ROOT, WEAVE_PROJECT, git_rev, read_jsonl, require_entity,
                      write_jsonl)
 from ja_sql.agent import SqlAgent, make_client, provider_for
@@ -60,17 +71,21 @@ async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, tri
     Scorers run inside their own score calls (`with pred.log_score(...)`), so they stay out of the
     agent's trace. API failures are recorded on the row, not raised, so a late error can't lose the run.
     """
+    # At most `concurrency` questions at once; each one runs its vote_n samples in parallel (agent.run_voted).
     sem = asyncio.Semaphore(concurrency)
     # The judge client is created inside this event loop (one asyncio.run per trial).
     jclient = make_client(judge[0], judge[1], WEAVE_PROJECT) if judge else None
 
     async def one(r: dict) -> tuple:
+        """Answer and score one question: (agent output, execution accuracy, grounding, judge flag or None)."""
         async with sem:
+            # example_id and trial_index let Weave line up the same question across trials
             with ev.log_prediction(inputs={"question": r["question"], "db": r["db"]},
                                    example_id=r["id"], trial_index=trial) as pred:
                 try:
                     out = await agent.predict(question=r["question"], db=r["db"])
                 except Exception as e:  # noqa: BLE001 - record API failures as failures, don't crash the run
+                    # no SQL and escalated: scored wrong, never answered automatically, counted in api_errors
                     out = {"answer": "", "sql": None, "rows": None, "finished": False, "escalated": True,
                            "error": repr(e)[:300]}
                 pred.output = out
@@ -86,9 +101,12 @@ async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, tri
                     s.value = grd = answer_grounded(out)
                 with pred.log_score("efficiency") as s:
                     s.value = efficiency(out)
+                # the guardrail verdict the agent already computed (no new check), as a column of its own
                 with pred.log_score("calendar_guard") as s:
                     s.value = {"verdict": out.get("guard_verdict", "n/a"), "blocked": bool(out.get("guard_blocked"))}
                 flag = None
+                # Optional LLM judge (the Signal's definition): it flags answers that look wrong. main() compares its
+                # flags with execution accuracy, so the judge is measured before anyone relies on it.
                 if judge:
                     with pred.log_score("judge_likely_wrong") as s:
                         try:
@@ -99,10 +117,13 @@ async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, tri
                     flag = s.value["flagged"]
             return out, acc, grd, flag
 
+    # gather returns the results in question order, so main() can zip them with rows
     return await asyncio.gather(*(one(r) for r in rows))
 
 
 # The dataset Artifact behind each test set (log_data.py, build_mix.py, make_measure_examples.py --log)
+# The evaluation reads the local data/<split>.jsonl and records the Artifact's latest version as its input, so the
+# two must hold the same questions: `make data` rebuilds the synthetic sets exactly, `make results` fetches the v3 ones.
 SPLIT_ARTIFACTS = {"factory_eval": "factory-eval:latest", "factory_traffic": "factory-traffic:latest",
                    "factory_probe": "factory-probe:latest", "manufacturing_ja": "text2sql-tests-ja:latest",
                    "spider_dev_ja": "text2sql-tests-ja:latest", "bird_dev_ja": "text2sql-tests-ja:latest",
@@ -119,6 +140,7 @@ def stratified_sample(rows: list[dict], n: int, seed: int = 0) -> list[dict]:
         rng.shuffle(group)
     out, i = [], 0
     while len(out) < min(n, len(rows)):
+        # round i takes the i-th question of every category that still has one
         out += [g[i] for g in by_cat.values() if i < len(g)][: n - len(out)]
         i += 1
     return sorted(out, key=lambda r: r["id"])
@@ -135,15 +157,18 @@ def cost_usd(model_id: str, out: dict) -> float | None:
         p = price_for(m, PRICES)
         if not p:
             return None
-        total += (i * p[0] + o * p[1]) / 1e6
+        total += (i * p[0] + o * p[1]) / 1e6  # prices are USD per 1M tokens, [input, output]
     return total
 
 
 def main() -> None:
+    """Evaluate each preset in --models, --trials times, and log every trial to Weave, W&B and results/."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", required=True)
     ap.add_argument("--glossary", action="store_true")
     ap.add_argument("--vote", type=int, default=3, help="samples per question (confidence signal)")
+    # --threshold only sets each answer's live escalation flag (1.0 = all samples agree). The business measures
+    # below don't use it: they try every threshold and pick the one that keeps wrong answers under the limit.
     ap.add_argument("--threshold", type=float, default=1.0, help="escalation threshold used live")
     ap.add_argument("--guard", choices=GUARD_MODES, default="mismatch", help="年度 guardrail mode")
     ap.add_argument("--trials", type=int, default=1)
@@ -157,13 +182,15 @@ def main() -> None:
     args = ap.parse_args()
 
     require_entity()
-    weave.init(WEAVE_PROJECT)
+    weave.init(WEAVE_PROJECT)  # from here on every op call (agent, tools, scorers) is traced to team/project
     rows = read_jsonl(DATA / f"{args.split}.jsonl", args.limit)
     if args.sample:  # a fixed subset across categories: every model sees the same questions (paired tests work)
         rows = stratified_sample(rows, args.sample)
     ps = presets()
+    # The models run one after another, on the same questions with the same settings.
     for key in args.models.split(","):
-        cfg = ps[key]
+        cfg = ps[key]  # model_name, base_url, and optionally api_key_env and extra_body
+        # SqlAgent is a weave.Model, so each evaluation records this exact configuration as a versioned object.
         # W&B-served models (W&B Inference, and LoRAs served from Forge's training API) are billed to a project
         agent = SqlAgent(project=WEAVE_PROJECT if provider_for(cfg["base_url"]) == "wandb" else None,
                          glossary=args.glossary, vote_n=args.vote, escalate_threshold=args.threshold,
@@ -172,21 +199,28 @@ def main() -> None:
         # overwrite the factory results, whose names stay as they were
         name = (f"{key}{'-glossary' if args.glossary else ''}-n{args.vote}"
                 + ("" if args.split == "factory_eval" else f"-{args.split}"))
+        # the customer's numbers (volume, analyst cost, cost of a wrong answer, wrong-answer limit): invented, stated
         assumptions = load_assumptions(ROOT / "business_assumptions.json")
         if not price_for(cfg["model_name"], PRICES):
             print(f"WARNING: no price for {cfg['model_name']} in prices.json; cost and savings will be incomplete")
+        # the judge as (base URL, API key variable, model ID); run_trial makes its client inside its event loop
         jc = ps[args.judge] if args.judge else None
         judge = (jc["base_url"], jc.get("api_key_env", "WANDB_API_KEY"), jc["model_name"]) if jc else None
+        # Each trial samples every question again; the spread between trials is the run-to-run noise.
         for t in range(args.trials):
             done = RESULTS / f"{name}_t{t}.jsonl"
+            # A results file is written in one go when its trial ends, so one line per question means it finished.
             if args.skip_done and done.exists() and sum(1 for _ in done.open(encoding="utf-8")) == len(rows):
                 print(f"skip {done.name}: already complete ({len(rows)} rows)")
                 continue
+            # One Weave evaluation per trial: model links the versioned SqlAgent, dataset the questions with their
+            # gold SQL; eval_attributes are filterable metadata, including the git revision of the code.
             ev = EvaluationLogger(name=f"{name}-t{t}", model=agent, dataset=rows,
                                   eval_attributes={"split": args.split, "trial": t, "limit": args.limit or 0,
                                                    "sample": args.sample or 0,
                                                    "git": git_rev()})
             scored = asyncio.run(run_trial(agent, rows, ev, t, args.concurrency, judge))
+            # One flat record per question: the results file, the W&B table and every report read these fields.
             records, by_cat = [], defaultdict(list)
             for r, (out, acc, grd, flag) in zip(rows, scored):
                 c = cost_usd(cfg["model_name"], out)
@@ -205,8 +239,9 @@ def main() -> None:
                 by_cat[r["category"]].append(acc["correct"])
             k = sum(x["correct"] for x in records)
             n = len(records)
-            lo, hi = wilson(k, n)
+            lo, hi = wilson(k, n)  # 95% Wilson interval: unlike the normal approximation, it stays sensible near 100%
             costs = [x["cost_usd"] for x in records if x["cost_usd"] is not None]
+            # per question, end to end with tool calls; the samples run in parallel, so the slowest one counts
             lat = sorted(x["latency_s"] for x in records)
             summary = {
                 "accuracy": k / n, "accuracy_ci_low": lo, "accuracy_ci_high": hi, "n": n,
@@ -228,30 +263,41 @@ def main() -> None:
             }
             judged = [x for x in records if x["judge_flagged"] is not None]
             if judged:  # how well the LLM-judge Signal tracks ground truth (wrong = not correct)
+                # precision: flagged answers that are really wrong; recall: wrong answers that got flagged
                 tp = sum(x["judge_flagged"] and not x["correct"] for x in judged)
                 fp = sum(x["judge_flagged"] and x["correct"] for x in judged)
                 fn = sum(not x["judge_flagged"] and not x["correct"] for x in judged)
                 summary["judge_precision"] = tp / (tp + fp) if tp + fp else 0.0
                 summary["judge_recall"] = tp / (tp + fn) if tp + fn else 0.0
             if costs and k:
-                summary["usd_per_correct"] = sum(costs) / k
+                summary["usd_per_correct"] = sum(costs) / k  # the efficiency measure (PITFALLS.md A2)
+            # Business measures (ja_sql.business): the policy curve over every confidence threshold, the threshold
+            # with the most safe automation that keeps wrong answers within the customer's limit, and its monthly
+            # value in yen. The threshold is picked on these same questions, so the chosen point is in-sample.
             biz = summarize(records, assumptions, guard=args.guard)
             summary |= {f"biz/{k2}": v for k2, v in biz["chosen"].items() if v is not None}
             summary |= {f"biz/{k2}": v for k2, v in biz["value"].items() if v is not None}
             if biz["usd_per_question"] is not None:
                 summary["biz/usd_per_question"] = biz["usd_per_question"]
             # Same samples, guard off: the confidence-only policy, for the "what did the guard add" view
+            # (numbers only: True/False flags and missing values are left out)
             nog = summarize(records, assumptions, guard="off")
             summary |= {f"biz_noguard/{k2}": v for k2, v in (nog["chosen"] | nog["value"]).items()
                         if isinstance(v, (int, float)) and not isinstance(v, bool)}
             chosen_t = biz["chosen"]["threshold"]  # None when no threshold meets the limit; 0.0 is a valid choice
+            # What the guard did among the answers confidence alone would send: prevented, false alarms, missed
             ge = guard_effect(records, threshold=args.threshold if chosen_t is None else chosen_t, guard=args.guard)
             summary |= {f"guard/{k2}": v for k2, v in ge.items() if v is not None}
+            # questions that name a period the guard couldn't check: the SQL has no readable date bounds
             summary["guard/unverifiable"] = sum(x["guard_verdict"] == "unverifiable" for x in records)
+            # Weave summarizes the logged scores itself (means; counts and fractions for True/False values), stores
+            # this dict next to them, and closes the evaluation
             ev.log_summary(summary)
             write_jsonl(RESULTS / f"{name}_t{t}.jsonl", records)
 
             lora = lora_artifact(cfg["model_name"])  # a trained LoRA is recorded by its Artifact path (see models.py)
+            # One W&B run per configuration and trial. The config holds every setting that can change the numbers,
+            # for grouping and filtering runs; reinit=True closes any run still open (one process logs many runs).
             run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="eval", name=f"eval-{name}-t{t}",
                              config={"model": lora or cfg["model_name"], "preset": key, "glossary": args.glossary,
                                      "vote_n": args.vote, "escalate_threshold": args.threshold, "guard": args.guard,
@@ -266,12 +312,14 @@ def main() -> None:
                 run.use_artifact(SPLIT_ARTIFACTS[args.split])
             else:
                 print(f"WARNING: no dataset Artifact for split {args.split}; the run gets no lineage input")
+            # The per-question table, and the policy curve (one point per threshold) drawn as a line chart
             table = wandb.Table(columns=list(records[0].keys()), data=[list(x.values()) for x in records])
             curve = wandb.Table(columns=list(biz["curve"][0].keys()), data=[list(p.values()) for p in biz["curve"]])
             run.log({"per_question": table, "policy_curve": curve,
                      "automation_vs_wrong": wandb.plot.line(curve, "wrong_rate", "automation_rate",
                                                             title="Safe automation vs wrong answers"),
                      **summary})
+            # The results file as this run's output; each trial logs the next version of eval-results-<name>
             res = wandb.Artifact(f"eval-results-{name}", type="eval-results", metadata=summary)
             res.add_file(str(RESULTS / f"{name}_t{t}.jsonl"))
             run.log_artifact(res)

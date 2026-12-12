@@ -16,6 +16,10 @@ Writes data/sft_gold_v2.jsonl and, unless --no-log, the dataset Artifact sft-gol
 Train on it with: python selfhosted/train_sft_local.py --data sft-gold-v2:latest --lora-r 8 --no-grad-ckpt --seed 0
 (the settings of the evaluated v1 rank-8 adapter; selfhosted/pipeline_s2.sh does this and the evaluation)
 
+Input: data/logistics_train.jsonl (make_data.py). build_mix.py reuses these 166 examples as the fiscal-calendar part
+of the v3 training mix. `make data` runs this script with --no-log; the seed fixes every random choice, so each run
+writes the same file.
+
 Usage: python scripts/make_sft_v2.py [--seed 0] [--recovery 0.33] [--no-log]
 """
 import argparse
@@ -35,7 +39,7 @@ LETTERS = "abcdefghjkmnpqrstuvwxyz"  # single letters are never SQL keywords
 
 def realias(sql: str, style: str, rng: random.Random) -> str:
     """The same query with new table aliases: 'none' (qualify with table names), 'letters' or 'numbered' (t1, t2)."""
-    old = {a: t for a, t in aliases(sql).items() if a != t}
+    old = {a: t for a, t in aliases(sql).items() if a != t}  # alias -> table (tables without an alias excluded)
     if not old:
         return sql
     if style == "letters":
@@ -55,6 +59,7 @@ def realias(sql: str, style: str, rng: random.Random) -> str:
 
 
 def same_rows(path: str, a: str, b: str) -> bool:
+    """Both queries run and return the same rows in the same order: the check every rewrite must pass."""
     ra, _, ea = run_sql(path, a)
     rb, _, eb = run_sql(path, b)
     return not ea and not eb and ra == rb
@@ -65,20 +70,23 @@ def wrong_alias(sql: str, path: str, tables: dict[str, set[str]], rng: random.Ra
     (faulty sql, column, right qualifier, wrong qualifier) or None."""
     refs = aliases(sql)
     quals = {q: t for q, t in refs.items()}  # alias or table name -> table
+    # every qualified column reference, as (qualifier, column): f."出荷数" or "出荷実績"."出荷数"
     uses = re.findall(r'(?<![\w"])("?[^\s."(),]+"?)\."([^"]+)"', sql)
-    rng.shuffle(uses)
+    rng.shuffle(uses)  # try them in a random (seeded) order
     for q, col in uses:
         right = q.strip('"')
         if right not in quals:
             continue
+        # qualifiers of the query's other tables that lack this column, so the query is sure to fail
         others = [o for o, t in quals.items() if t != quals[right] and col not in tables.get(t, set())
                   and (o != t or not any(a != t2 and t2 == t for a, t2 in quals.items()))]  # aliased tables only by alias
         if not others:
             continue
         wrong = rng.choice(others)
-        wq = f'"{wrong}"' if wrong == quals[wrong] else wrong
-        faulty = sql.replace(f'{q}."{col}"', f'{wq}."{col}"', 1)
+        wq = f'"{wrong}"' if wrong == quals[wrong] else wrong  # a table name is quoted, as in the gold SQL
+        faulty = sql.replace(f'{q}."{col}"', f'{wq}."{col}"', 1)  # only the first use
         _, _, err = run_sql(path, faulty)
+        # kept only if SQLite really fails the way the student did on the factory test
         if err and "no such column" in err:
             return faulty, col, q, wq
     return None
@@ -94,12 +102,14 @@ def trajectory(r: dict, sql: str, fault=None) -> dict:
     if fault:
         faulty, col, right, wrong = fault
         calls.append(("run_sql", json.dumps({"sql": faulty}, ensure_ascii=False), None))
+        # the note before the fixed query: "<col> is a column of <right>, so refer to it through <right>, not <wrong>."
         note = f"{col} は {right.strip(chr(34))} の列なので、{wrong.strip(chr(34))} ではなく {right.strip(chr(34))} で参照します。"
         calls.append(("run_sql", json.dumps({"sql": sql}, ensure_ascii=False), note))
     else:
         calls.append(("run_sql", json.dumps({"sql": sql}, ensure_ascii=False), None))
     info = {}
     for i, (name, args, note) in enumerate(calls, start=1):
+        # the real tool output, including the real SQLite error for the faulty query
         text, info = execute_tool(path, name, args)
         msgs.append({"role": "assistant", "content": note, "tool_calls": [
             {"id": f"call_{i}", "type": "function", "function": {"name": name, "arguments": args}}]})
@@ -115,6 +125,7 @@ def trajectory(r: dict, sql: str, fault=None) -> dict:
 
 
 def schema(path: str) -> dict[str, set[str]]:
+    """table -> its column names, to find the tables that lack a column."""
     import sqlite3
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
@@ -125,6 +136,8 @@ def schema(path: str) -> dict[str, set[str]]:
 
 
 def main() -> None:
+    """Rewrite each sft-gold example's aliases, add a failed-query recovery to about a third of the examples with a
+    JOIN, write data/sft_gold_v2.jsonl, print the alias statistics and log the Artifact."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--recovery", type=float, default=0.33, help="share of JOIN examples that get a failed query first")
@@ -136,18 +149,22 @@ def main() -> None:
     out, stats = [], Counter()
     for i, r in enumerate(src):
         path = db_path(r["db"])
-        style = styles[i % 3]
+        style = styles[i % 3]  # the three styles in turn: a third of the examples each
         sql = realias(r["gold_sql"], style, rng)
+        # fail closed: a rewrite that changes the result is rejected and the original SQL stays
         if sql != r["gold_sql"] and not same_rows(path, r["gold_sql"], sql):
             stats["rewrite_rejected"] += 1
             sql = r["gold_sql"]
         stats[f"style_{style if sql != r['gold_sql'] else 'unchanged'}"] += 1
         fault = None
+        # only a query over two or more tables can read a column through the wrong one
         if len(set(aliases(sql).values())) > 1 and rng.random() < args.recovery:
             fault = wrong_alias(sql, path, schema(path), rng)
             stats["recovery" if fault else "recovery_not_possible"] += 1
         out.append(trajectory(r, sql, fault))
     write_jsonl(DATA / "sft_gold_v2.jsonl", out)
+    # The evidence for fix 1: (alias, table) pairs in v1's SQL vs in v2's run_sql calls, and how many letters
+    # stand for more than one table in v2 (in v1 none does).
     old = Counter((a, t) for r in src for a, t in aliases(r["gold_sql"]).items() if a != t)
     new = Counter()
     for ex in out:

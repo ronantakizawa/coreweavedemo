@@ -7,6 +7,15 @@ Splits (disjoint by question text):
   data/logistics_val.jsonl    validation prompts for choosing the SFT checkpoint
   data/sft_gold.jsonl         SFT demonstrations (tool-calling trajectories) built from logistics_train
 
+Leakage design: the factory (customer) database holds the test and traffic questions; the logistics database
+(another company, the same shape, other names) holds the training and validation questions. Within a database the
+split is by query key (category + parameters), so one query in two phrasings can't land in two splits. Traffic can
+become training data (mine_failures.py), so the eval and traffic keys are asserted disjoint.
+
+Every random choice is seeded, so each run writes identical files (data/*.db and data/*.jsonl are not in git;
+`make data` runs this first). log_data.py versions them as W&B Artifacts; run_eval.py evaluates on factory_eval;
+make_sft_v2.py and build_distill.py start from logistics_train; simulate_traffic.py samples factory_traffic.
+
 Usage: python scripts/make_data.py
 """
 import json
@@ -24,6 +33,10 @@ from ja_sql.sqlcheck import nontrivial, run_sql  # noqa: E402
 
 
 def validated(db: str, rows: list[dict], exclude: set[str]) -> list[dict]:
+    """The questions whose gold SQL runs and returns a non-trivial result, numbered <db>-0000, <db>-0001, ...
+
+    An empty gold result would match any empty prediction, so those questions are dropped. Questions whose text is
+    in exclude are skipped (every call here passes an empty set)."""
     out = []
     for i, r in enumerate(rows):
         if r["question"] in exclude:
@@ -37,12 +50,14 @@ def validated(db: str, rows: list[dict], exclude: set[str]) -> list[dict]:
 
 
 def write(name: str, rows: list[dict]) -> None:
+    """One JSON object per line, Japanese kept readable (ensure_ascii=False)."""
     with open(DATA_DIR / name, "w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     print(f"{name}: {len(rows)} rows")
 
 
+# The double-quoted table names after FROM or JOIN in a gold query (make_sft_v2.py imports it too)
 TABLE_RE = re.compile(r'(?:FROM|JOIN)\s+"([^"]+)"')
 
 
@@ -62,11 +77,12 @@ def gold_trajectory(r: dict) -> dict:
     calls.append(("run_sql", json.dumps({"sql": r["gold_sql"]}, ensure_ascii=False)))
     info = {}
     for i, (name, args) in enumerate(calls, start=1):
+        # the real tool output, exactly what the agent sees when serving
         text, info = execute_tool(path, name, args)
         msgs.append({"role": "assistant", "content": None, "tool_calls": [
             {"id": f"call_{i}", "type": "function", "function": {"name": name, "arguments": args}}]})
         msgs.append({"role": "tool", "tool_call_id": f"call_{i}", "content": text})
-    rows = info["rows"]
+    rows = info["rows"]  # the gold result, from the last call (run_sql)
     fmt = lambda x: round(x, 4) if isinstance(x, float) else x  # noqa: E731
     if len(rows) == 1 and len(rows[0]) == 1:
         body = f"結果は {fmt(rows[0][0])} です。"
@@ -77,9 +93,10 @@ def gold_trajectory(r: dict) -> dict:
 
 
 def main() -> None:
+    """Build both databases, enumerate and split the questions, keep the valid ones, and write every file."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     for domain in ("factory", "logistics"):
-        build_db(domain, DATA_DIR / f"{domain}.db")
+        build_db(domain, DATA_DIR / f"{domain}.db")  # seeded: the same rows on every run
     # Customer DB: held-out eval set and simulated production traffic, split by query key.
     fac = split_by_key(enumerate_questions("factory", seed=0), {"eval": 0.6, "traffic": 0.4}, seed=0)
     ev = validated("factory", fac["eval"], set())
