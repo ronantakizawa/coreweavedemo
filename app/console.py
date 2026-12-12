@@ -65,9 +65,10 @@ CATS = {"電子部品": "electronic parts", "樹脂部品": "resin parts", "金�
 METRICS = {"qty": "production volume (生産数)", "bad": "defects (不良数)"}
 QUARTERS = {1: "Q1 (Apr–Jun)", 2: "Q2 (Jul–Sep)", 3: "Q3 (Oct–Dec)", 4: "Q4 (Jan–Mar of the next year)"}
 HALVES = {"上期": "first half (Apr–Sep)", "下期": "second half (Oct–Mar)"}
-# The escalation reasons agent.decide() sets, in English for the "Handed to an analyst" banner
+# The escalation reasons agent.decide() and the agreement gate set, in English for the "Handed to an analyst" banner
 REASONS = {"low_confidence": "the sampled answers disagreed, so confidence is too low",
-           "calendar_guard": "the SQL's date range doesn't match the period the question names (年度 guardrail)"}
+           "calendar_guard": "the SQL's date range doesn't match the period the question names (年度 guardrail)",
+           "models_disagree": "the two models' queries returned different rows, and the large model wasn't sure"}
 # The report's models, first in the menus: the fine-tuned 27B, gpt-oss-120b, the same 27B untrained
 FEATURED = ["sft-qwen38-27b", "gpt-oss-120b", "qwen3.8-27b"]
 # The question types of the first menu; builder() picks the branch by how the label starts
@@ -174,8 +175,10 @@ async def ask(question: str, route: dict) -> tuple[dict, object]:
     # The policy, shared by the three routes. agent_spans: every model call and tool call becomes a span of this turn.
     kw = {"threshold": route["threshold"], "guard": route["guard"], "n": route["n"], "glossary": route["glossary"],
           "agent_spans": True}
-    # The same conversation_id all session long: the Agents view shows the session's questions as one conversation
-    with weave.start_conversation(agent_name=AGENT, conversation_id=st.session_state.conversation_id):
+    # The same conversation_id all session long: the Agents view shows the session's questions as one conversation.
+    # traffic=production on every call of this question: the Weave monitors' filter (scripts/setup_monitors.py).
+    with weave.attributes({"traffic": "production"}), \
+            weave.start_conversation(agent_name=AGENT, conversation_id=st.session_state.conversation_id):
         # One turn: this question and its answer. system_instructions is the base prompt; each model-call span
         # records the exact prompt, glossary included.
         with weave.start_turn(user_message=question, model=route["label"], agent_name=AGENT,
@@ -238,7 +241,7 @@ def render(entry: dict) -> None:
     # confidence is the share of the n samples in the winning group: back to a count, for "k/n agree"
     agree = round(r.get("confidence", 0.0) * n)
     if r["escalated"]:
-        # a reason missing from REASONS (the agreement gate's models_disagree) gets the default text
+        # no reason at all means no draft produced SQL, hence the default text
         st.warning(f"**Handed to an analyst** (担当者に確認します): {REASONS.get(r.get('escalation_reason'), 'no usable SQL')}.")
     else:
         st.success("**Answered automatically.**")

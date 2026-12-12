@@ -11,7 +11,8 @@ that save per month, and what's the cheapest way to run it?**
   - Traces of every call, tool call and error, plus the Agents view.
   - Evaluations with custom scorers: execution accuracy, the 年度 guardrail, grounding and an LLM judge.
   - Business measures: safe automation, wrong answers, escalation and cost.
-  - Monitors: the guardrail scores every call; Agent Lens tags; W&B Automations.
+  - Monitors: the guardrail scores every call; a Weave monitor's LLM judge (W&B Inference) scores every
+    production answer; W&B Automations gate the evaluations.
 - **W&B Models:**
   - LoRA fine-tuning: Qwen3.8-27B on CoreWeave Serverless SFT (the reported model); earlier, 4B students on a rented
     GPU, with MFU and GPU telemetry.
@@ -33,7 +34,7 @@ that save per month, and what's the cheapest way to run it?**
 | Datasets, test sets and adapters as W&B Artifacts with lineage | **Ran** |
 | W&B Inference (serverless models) | **Ran** (Dec 12): every evaluation in the W&B Report, the fine-tuned LoRA served by its W&B name (`scripts/pipeline_coreweave.sh`, $87.54 at list prices) |
 | Serverless SFT (OpenPipe ART on CoreWeave) | **Ran** (Dec 10): the reported model, a rank-8 LoRA on Qwen3.8-27B (`scripts/train_sft_serverless.py`) |
-| Weave Signals / Agent Lens tags (LLM judges) | Created before the inference credits arrived, so they haven't scored traffic yet. The judge was measured offline on the earlier runs: precision 0.88, recall 0.93 |
+| Weave monitors (Signals) | **Ran** (Dec 12): `monitor-likely-wrong` (`scripts/setup_monitors.py`), an LLM judge on W&B Inference that scores every production answer (the console's and `simulate_traffic.py`'s, tagged `traffic=production`). Calibrated on 351 labelled answers: 0 false alarms on 329 correct ones, catches 4 of 22 wrong. On 32 simulated questions it flagged one, the planted unanswerable question. Agent Lens tags were created earlier but never scored; a judge monitor on agent turns produced no scores on Forge, so escalation is tracked from the turn attribute instead |
 | Closed-model baseline | Skipped |
 
 ## Results (2026-12-12, on W&B Inference)
@@ -50,7 +51,8 @@ trained on CoreWeave Serverless SFT.
   the cost per question. Fine-tuning takes the untrained 27B from 86.0% and no safe automation to 97.7% and 88.0%.
 - **On databases never seen in training** (lenient scoring): the fine-tuned 27B beats gpt-oss-120b on Spider dev
   (76.0% vs 69.2%, p < 0.0001) and ties on BIRD dev (53.2% vs 51.6%) and manufacturing (53.8% vs 50.7%); fine-tuning
-  adds 7 to 19 points on each.
+  adds 7 to 19 points on each. One overlap: BIRD dev's formula_1 database (170 of its 1,480 questions) is also in
+  Spider's training data (64 examples); without it BIRD dev gives the same answer (+1.5 vs gpt-oss-120b, p = 0.34).
 - **The glossary is the biggest lever:** gpt-oss-120b goes from 82.1% to 99.1% accuracy with it.
 
 ## Earlier results (2026-12-09: 4B students on a rented GPU)
@@ -259,7 +261,9 @@ It runs on W&B Inference, like the report's evaluations. By default the fine-tun
 served by its W&B artifact name, with thinking off as in the evaluations. The sidebar switches to gpt-oss-120b, the
 untrained 27B or another W&B Inference model, to the cascade (27B → gpt-oss-120b → analyst) or to the agreement gate.
 It needs `WANDB_API_KEY` in `.env` and inference credits: a question takes 5 to 10 seconds and costs about $0.008 with
-the 27B, $0.0008 with gpt-oss-120b (3 samples).
+the 27B, $0.0008 with gpt-oss-120b (3 samples). Every question is production traffic for the Weave monitor
+(`scripts/setup_monitors.py`): its LLM judge scores the answer within a minute, visible on the trace as
+`likely-wrong` next to the guardrail's verdict.
 
 Build a question from English menus (period type, year, plant, metric) or type one in Japanese. For each question the
 console shows the agent's tool calls, the final SQL and its result, how many of the 3 samples agreed, the 年度
@@ -291,7 +295,7 @@ from the factory-test evaluations on W&B Inference (`python tests/test_business_
 | `scripts/build_mix.py`, `make_measure_examples.py`, `extend_mix.py` | v3 real-data mix and test sets; v3.1 targeted examples and probe |
 | `scripts/rescore_lenient.py`, `gate_report.py` | Lenient scoring, the safety-gate replay (the v3 and v3.1 analyses that run them: `selfhosted/analyze_v3.sh`, `analyze_v31.sh`) |
 | `docs/DATA_SOURCES.md` | Every data source, its license and size |
-| `scripts/` | Data, logging, evaluation (the report's, on W&B Inference: `pipeline_coreweave.sh`), distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_deck_report.py`), full analysis (`build_report.py`), paired comparison, SQL failure analysis (`tool_errors.py`), alerts (`setup_alerts.py`), saved views (`setup_workspaces.py`), MCP loop (`mcp_loop.py`), student data fix (`make_sft_v2.py`) |
+| `scripts/` | Data, logging, evaluation (the report's, on W&B Inference: `pipeline_coreweave.sh`), the production monitor (`setup_monitors.py`), distillation data (`build_distill.py`), traffic simulation, failure mining, Serverless SFT (`train_sft_serverless.py`), business table (`business_report.py`), cascade (`cascade_report.py`), W&B Report (`build_deck_report.py`), full analysis (`build_report.py`), paired comparison, SQL failure analysis (`tool_errors.py`), alerts (`setup_alerts.py`), saved views (`setup_workspaces.py`), MCP loop (`mcp_loop.py`), student data fix (`make_sft_v2.py`) |
 | `selfhosted/` | Everything for the rented GPU VM of the earlier rounds, listed in [selfhosted/README.md](selfhosted/README.md): vLLM serving (`serve_vllm.sh`, `serve_qwen38.sh`), the first run of the report's evaluations (`eval_qwen38_vm.sh`), the VM pipelines (`pipeline_*.sh`) and their analyses, own-GPU training (`train_sft_local.py`), the serving benchmark (`bench_serving.py`), the BIRD translation (`translate_questions.py`), the VM demo launcher (`demo.sh`, `demo_up.sh`), the unattended-GPU watcher (`watch_vm.sh`), GPU telemetry, charts and price (`export_gpu_telemetry.py`, `make_gpu_figures.py`, `figures/`, `gpu_prices.json`), the GPU requirements files |
 
 ## Safety notes

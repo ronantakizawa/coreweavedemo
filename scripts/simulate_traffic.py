@@ -8,6 +8,9 @@ Agent Lens clusters twice a day, so run this at least a day before you need Insi
 Each answer also goes through the 年度 guardrail as a Weave op (draft_answer + CalendarGuardrail scorer).
 Those op calls appear in the Weave Traces tab, not in Agent Lens.
 
+Every call is tagged with the Weave attribute traffic=production, the filter the Weave monitors use
+(scripts/setup_monitors.py): their LLM judges score this traffic and the console's, never the evaluations.
+
 --fallback runs the cascade live: the cheap model answers first, the large model takes what it declines.
 
 A small share of questions is deliberately unanswerable (a fiscal year with no data). This tests
@@ -18,11 +21,12 @@ The local log keeps the question key so mine_failures.py can attach a reviewed l
 (in this demo the gold SQL plays the role of a human reviewer's correction).
 
 Input: data/factory_traffic.jsonl (make_data.py), the factory questions split apart from the evaluation set.
-Output: results/traffic_log.jsonl, one record per question, written when every question is done.
+Output: results/traffic_log.jsonl (or --out), one record per question, written when every question is done.
 
 Usage:
   python scripts/simulate_traffic.py --model deepseek-v4.1-flash --glossary --n 60
   python scripts/simulate_traffic.py --model trained --fallback deepseek-v4.1-flash --glossary --n 60
+  python scripts/simulate_traffic.py --model gpt-oss-120b --glossary --n 30 --out traffic_log_monitors.jsonl
 """
 import argparse
 import asyncio
@@ -52,6 +56,7 @@ async def main() -> None:
     ap.add_argument("--threshold", type=float, default=1.0)
     ap.add_argument("--guard", default="mismatch", choices=("off", "mismatch", "strict"))
     ap.add_argument("--fallback", help="preset for the second tier (cascade), e.g. deepseek-v4.1-flash")
+    ap.add_argument("--out", default="traffic_log.jsonl", help="log file name under results/")
     args = ap.parse_args()
 
     require_entity()
@@ -64,9 +69,10 @@ async def main() -> None:
         return WEAVE_PROJECT if "wandb.ai" in c["base_url"] else None
 
     def model_args(c):
-        """A preset as draft_answer's model arguments."""
+        """A preset as draft_answer's model arguments, extra_body included: the Qwen3.8 presets turn thinking off
+        there, as in the evaluations (W&B Inference runs Qwen3.8 with thinking on unless told otherwise)."""
         return {"model_name": c["model_name"], "base_url": c["base_url"], "project": proj(c),
-                "api_key_env": c.get("api_key_env", "WANDB_API_KEY")}
+                "api_key_env": c.get("api_key_env", "WANDB_API_KEY"), "extra_body": c.get("extra_body")}
 
     tiers = None
     if args.fallback:  # the cascade: the --model answers first, the --fallback model takes what it declines
@@ -81,7 +87,9 @@ async def main() -> None:
     # One question at a time (its samples still run in parallel). Each question is its own conversation with one
     # turn, so the Agents view shows conversation -> turn -> model and tool spans.
     for r in rows:
-        with weave.start_conversation(agent_name=AGENT, conversation_id=f"traffic-{uuid.uuid4().hex[:8]}"):
+        # traffic=production on every call of this question: the Weave monitors' filter (setup_monitors.py)
+        with weave.attributes({"traffic": "production"}), \
+                weave.start_conversation(agent_name=AGENT, conversation_id=f"traffic-{uuid.uuid4().hex[:8]}"):
             with weave.start_turn(user_message=r["question"], model=cfg["model_name"], agent_name=AGENT,
                                   system_instructions=[SYSTEM]) as turn:
                 try:
@@ -110,7 +118,7 @@ async def main() -> None:
                     "category": r.get("category", "unanswerable"), **result})
         flag = "ESCALATED" if result.get("escalated") else "auto"
         print(r["id"], flag, "->", (result.get("sql") or "NO SQL")[:80])
-    write_jsonl(RESULTS / "traffic_log.jsonl", log)
+    write_jsonl(RESULTS / args.out, log)
 
 
 if __name__ == "__main__":

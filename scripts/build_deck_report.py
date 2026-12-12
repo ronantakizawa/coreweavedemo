@@ -182,6 +182,25 @@ def check() -> None:
                 [len(ids)] + [100 * sum(flagged[m].values()) / len(flagged[m]) for m in (BASE, S31, BIG)], pct),
                ("flagged BIRD dev, paired p: fine-tuned 27B vs gpt-oss", [0.77],
                 [mcnemar_exact([flagged[BIG][i] for i in ids], [flagged[S31][i] for i in ids])["p_value"]], 0.005)]
+    # BIRD dev's formula_1 database is also in Spider's training data: how many questions it holds, and BIRD dev's
+    # result without them (the text says the result holds)
+    bird_db = {r["id"]: str(r.get("db")) for r in read_jsonl(ROOT / "data" / "bird_dev_ja.jsonl")}
+    bird = {m: {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{m}-bird_dev_ja_t0.jsonl")}
+            for m in (BASE, S31, BIG)}
+    f1 = {i for i in bird[S31] if "formula_1" in bird_db[i]}
+    rest = sorted(set(bird[S31]) - f1)
+    rest_acc = {m: 100 * sum(bird[m][i] for i in rest) / len(rest) for m in bird}
+    rest_p = {o: mcnemar_exact([bird[o][i] for i in rest], [bird[S31][i] for i in rest])["p_value"] for o in (BIG, BASE)}
+    checks += [("BIRD dev questions on formula_1 (also in Spider's training data), of all", [170, 1480],
+                [len(f1), len(bird[S31])], 0),
+               ("BIRD dev without formula_1, points the fine-tuned 27B is ahead: of gpt-oss, of the base 27B", [1.5, 7.6],
+                [rest_acc[S31] - rest_acc[BIG], rest_acc[S31] - rest_acc[BASE]], pct),
+               ("BIRD dev without formula_1, paired p vs gpt-oss", [0.34], [rest_p[BIG]], 0.005),
+               ("BIRD dev without formula_1, paired p vs the base 27B: below 0.0001", [0], [rest_p[BASE]], 0.0001)]
+    mix_file = ROOT / "artifacts" / f"{F.TRAINING_DATA}:v0" / "sft_mix_v31.jsonl"
+    if mix_file.exists():  # the dataset Artifact's local copy, downloaded when publishing
+        checks.append(("training examples on formula_1 (Spider)", [64],
+                       [sum((r.get("db") or r.get("db_id")) == "formula_1" for r in read_jsonl(mix_file))], 0))
     # strict scores: results/ keeps run_eval.py's own scoring; results/lenient/ holds the re-scored copies
     strict = {m: acc(rows(f"{m}-manufacturing_ja_t0")) for m in (BIG, S31)}
     checks += [("unseen, points the fine-tuned 27B is ahead of gpt-oss: manufacturing, Spider dev, BIRD dev",
@@ -232,7 +251,9 @@ def check() -> None:
 
     # The last group: the 3-sample vote (how often agreed and split answers are wrong), the glossary, the cost of an
     # escalation and the training data's make-up
-    def agreed(r: dict) -> bool:  # all 3 samples returned the same rows, with SQL: decide()'s condition to answer
+    # all 3 samples returned the same rows, with SQL: the agreement half of decide()'s condition to answer (decide()
+    # also needs the run finished and the 年度 guardrail passed)
+    def agreed(r: dict) -> bool:
         return r.get("confidence", 0.0) >= 1 - 1e-3 and bool(r.get("sql"))
 
     def acc_where(recs: list[dict], keep) -> float:  # accuracy among the records keep() selects
@@ -598,6 +619,7 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""- **The fine-tuned 27B vs gpt-oss-120b (paired, lenient):** manufacturing +3.0 points (p = 0.20): a tie · Spider dev +6.8 points (p < 0.0001): the 27B ahead · BIRD dev +1.6 points (p = 0.29): a tie
 - **What fine-tuning added:** against the same 27B untrained, +12.7, +19.2 and +7.0 points (p < 0.0001 on each)
 - **BIRD dev's 43 flagged translations,** scored on their own (the questions the translation checks flag, left out of BIRD dev above): every model scores lower than on the clean questions. Fine-tuned 27B 27.9%, gpt-oss-120b 32.6%, untrained 27B 44.2%; fine-tuned vs gpt-oss p = 0.77, too few questions to tell them apart
+- **One overlap with the training data:** BIRD dev's formula_1 database (170 of its 1,480 questions) is also in Spider's training data (64 examples). Without it BIRD dev gives the same answer: +1.5 points against gpt-oss-120b (p = 0.34), +7.6 against the untrained 27B (p < 0.0001)
 - **Why lenient scoring:** strict scoring counts extra columns as wrong. The fine-tuned 27B learned the benchmarks' answer format; gpt-oss and the untrained 27B didn't. Strict, on manufacturing, gpt-oss scores 30.4% and the fine-tuned 27B 52.9%; lenient (the gold rows appear in the answer), 50.7% and 53.8%. Lenient is the fair comparison, so the results above use it"""),
         callout("Fine-tuned on Spider and BIRD in Japanese, the 27B gains 7 to 19 points on every database it never saw, "
                 "and beats gpt-oss-120b, 4× its size, on Spider dev; on the other two they're level."),

@@ -27,7 +27,10 @@ Automations list. Find them from the project's left sidebar and paste the URLs h
    - If W&B Inference fails (402: no credits left; 429: too many requests at once), show a saved trace from the
      Report's evaluations instead.
 2. **Dry run** everything below once, with a timer.
-3. **Claude Code** in the repo folder (W&B MCP from `.mcp.json`): ask the question from the 18-21 step below and check
+3. **Fresh monitor traffic** (5 min, ~$0.06): `python scripts/simulate_traffic.py --model gpt-oss-120b --glossary --n 30
+   --out traffic_log_monitors.jsonl`. Then check in Weave that the new draft_answer calls carry a `likely-wrong`
+   verdict (Traces, filter on the attribute traffic=production) and that the planted unanswerable questions escalated.
+4. **Claude Code** in the repo folder (W&B MCP from `.mcp.json`): ask the question from the 18-21 step below and check
    that it answers from the Weave evaluation.
 
 ## 30 minutes before
@@ -48,7 +51,7 @@ Automations list. Find them from the project's left sidebar and paste the URLs h
 | 14-18 | Report Part 2 | The fine-tuned 27B ties gpt-oss-120b on the factory test (97.7% vs 98.6%, p = 0.58) and beats it on Spider dev (76.0% vs 69.2%, p < 0.0001); level on BIRD dev and manufacturing. Fine-tuning adds 7 to 19 points over the same 27B untrained. It automates less (88.0% vs 98.6%): its 2-of-3 majorities were wrong 7 times in 39, so it needs all 3 samples to agree. | - |
 | 18-21 | Claude Code + W&B MCP (live) | "Which factory questions do the fine-tuned 27B's samples disagree on? Look at its Weave evaluation." The 58 split answers are the next training examples. | The Report's safe-automation section |
 | 21-23 | Report Part 3, Business case page | The AI is a rounding error: $0.82 a month for 1,000 questions with gpt-oss-120b, about $8 with the 27B (10×: a dense 27B computes with all its weights for every token, gpt-oss-120b with 5.1B). All the money is analyst time: move the volume slider. | The Report's cost sections |
-| 23-24 | Automations, Agent Lens tags | Regression gates (accuracy, escalations, guardrail blocks, latency, API errors, judge precision, MFU, failed runs), each sending ARIA a prompt with the baseline. | - |
+| 23-24 | Weave Monitors, then Automations | Three layers of signals. The 年度 guardrail scores every call (it blocks). The monitor `monitor-likely-wrong` has an LLM judge on W&B Inference score every production answer: calibrated on 351 labelled answers, it never cried wolf (0 of 329 correct answers flagged) but catches few errors (4 of 22), so every flag is worth a look and 2 a day means something changed; on 32 simulated questions it flagged only the planted unanswerable one. The Automations gate the evaluations (accuracy, escalations, guardrail blocks, latency, API errors, judge precision, MFU, failed runs), each sending ARIA a prompt with the baseline. | The setup_monitors.py docstring |
 | 24-25 | Report, What we'd do next | Deploy gpt-oss-120b with the harness on Serverless Inference; more evaluation questions (117 only bound the wrong rate at ~3%); a 3B-active student to bring the cost near gpt-oss-120b's; corrected escalations back into training data. | - |
 
 Cuts if short on time: drop the console (6-10) and the automations (23-24): 20 minutes.

@@ -16,6 +16,9 @@ sys.path.insert(0, str(ROOT / "src"))
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 PAGE = str(ROOT / "app" / "pages" / "1_Business_case.py")
+# The page's names for the report's five configurations (NAMES in the page)
+REPORT_NAMES = {"gpt-oss-120b + glossary", "gpt-oss-120b, no glossary", "fine-tuned 27B + glossary",
+                "27B, not fine-tuned, + glossary", "27B, not fine-tuned, thinking on, + glossary"}
 
 
 def main() -> None:
@@ -30,8 +33,10 @@ def main() -> None:
     saving = {m.label: m.value for m in at.metric}["Monthly saving after AI cost"]
     names = list(at.dataframe[0].value["Configuration"])  # the table's display names
     print("default assumptions:", deploy, "|", saving, "|", names)
-    # the report's configurations only: the factory test on W&B Inference, no self-hosted runs, no other test sets
-    assert not any("vllm" in n or "probe" in n or "_ja" in n for n in names), names
+    # the report's configurations only, each once: the factory test on W&B Inference. A self-hosted run would repeat
+    # a name (label() drops the "vllm-" prefix), and another test set would show a name outside the report's five
+    # (for example "...-factory_probe"), so checking for "vllm" in the names could never fail.
+    assert len(names) == len(set(names)) and set(names) <= REPORT_NAMES, names
     if len(names) == 5:  # the W&B Inference results are in results/: the report's recommendation
         assert deploy == "Deploy: gpt-oss-120b + glossary", deploy
 
