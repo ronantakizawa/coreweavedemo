@@ -12,26 +12,20 @@ Each question is also a turn in a Weave conversation (agent "ja-sql-analyst"), s
 and the Agent Lens tags (likely-wrong, escalated) can score it.
 
 Every model runs on W&B Inference, as in the W&B Report: by default the fine-tuned Qwen3.8-27B (its LoRA served by
-its W&B artifact name, thinking off as in the evaluations), with gpt-oss-120b as the large model of the cascade and the
-agreement gate. Needs WANDB_API_KEY in .env and W&B Inference credits; a question costs about $0.008 with the 27B and
-$0.0008 with gpt-oss-120b (3 samples).
-
-Who answers (the sidebar's routes; each model samples n answers, and the 年度 guardrail checks the one it gives):
-  One model       answers when enough of its samples agree and the guardrail passes; otherwise an analyst does
-  Cascade         the student (default: the fine-tuned 27B) first; if it would escalate, the large model; if that
-                  would too, an analyst (agent.answer_cascade)
-  Agreement gate  both models answer at once. If their final queries return the same rows, the answer goes out;
-                  else the large model answers alone if its own samples agree enough; else an analyst does
-                  (agent.answer_agreement)
+its W&B artifact name, thinking off as in the evaluations). The model samples n answers; it answers when enough of
+them agree and the 年度 guardrail passes, otherwise an analyst does. Needs WANDB_API_KEY and WANDB_ENTITY in .env and
+W&B Inference credits; a question costs about $0.008 with the 27B and $0.0008 with gpt-oss-120b (3 samples).
+The LoRA lives in the author's W&B project: with another account, pick gpt-oss-120b in the sidebar (or start with
+CONSOLE_MODEL=gpt-oss-120b), or serve your own LoRA as the `trained` preset (TRAINED_MODEL, src/ja_sql/models.py).
 
 How the page works: Streamlit runs this whole file again on every click or menu change. What must survive a rerun is
 kept in st.session_state (the Weave conversation ID, the answers so far); slow setup is cached (st.cache_resource,
-st.cache_data). main() draws the page: sidebar_route() (route and policy), builder() (the question), ask() when the
+st.cache_data). main() draws the page: sidebar_route() (model and policy), builder() (the question), ask() when the
 button is clicked (one Weave turn), render() (the latest answer).
 
 Run:  make demo   (= streamlit run app/console.py; opens http://localhost:8501)
-      (models are the W&B Inference presets in src/ja_sql/models.py; defaults via CONSOLE_MODEL, CONSOLE_STUDENT,
-       CONSOLE_LARGE; CONSOLE_NO_WEAVE=1 skips Weave, for offline tests)
+      (models are the W&B Inference presets in src/ja_sql/models.py; the default via CONSOLE_MODEL;
+       CONSOLE_NO_WEAVE=1 runs offline, for the tests: no Weave, and no W&B settings needed)
 """
 import asyncio
 import os
@@ -65,10 +59,9 @@ CATS = {"電子部品": "electronic parts", "樹脂部品": "resin parts", "金�
 METRICS = {"qty": "production volume (生産数)", "bad": "defects (不良数)"}
 QUARTERS = {1: "Q1 (Apr–Jun)", 2: "Q2 (Jul–Sep)", 3: "Q3 (Oct–Dec)", 4: "Q4 (Jan–Mar of the next year)"}
 HALVES = {"上期": "first half (Apr–Sep)", "下期": "second half (Oct–Mar)"}
-# The escalation reasons agent.decide() and the agreement gate set, in English for the "Handed to an analyst" banner
+# The escalation reasons agent.decide() sets, in English for the "Handed to an analyst" banner
 REASONS = {"low_confidence": "the sampled answers disagreed, so confidence is too low",
-           "calendar_guard": "the SQL's date range doesn't match the period the question names (年度 guardrail)",
-           "models_disagree": "the two models' queries returned different rows, and the large model wasn't sure"}
+           "calendar_guard": "the SQL's date range doesn't match the period the question names (年度 guardrail)"}
 # The report's models, first in the menus: the fine-tuned 27B, gpt-oss-120b, the same 27B untrained
 FEATURED = ["sft-qwen38-27b", "gpt-oss-120b", "qwen3.8-27b"]
 # The question types of the first menu; builder() picks the branch by how the label starts
@@ -159,20 +152,16 @@ def model_args(cfg: dict) -> dict:
 
 
 def menu(ps: dict[str, dict]) -> list[str]:
-    """The models offered: the W&B Inference presets, the report's first (self-hosted and local presets need servers
-    this demo doesn't start)."""
+    """The models offered: the W&B Inference presets, the report's first (a preset from presets.local.json on another
+    server isn't offered)."""
     served = [k for k, cfg in ps.items() if cfg.get("base_url") == WANDB_INFERENCE]
     return [k for k in FEATURED if k in served] + [k for k in served if k not in FEATURED]
 
 
 async def ask(question: str, route: dict) -> tuple[dict, object]:
-    """One turn of the console's Weave conversation. Returns (result, draft call or None for a cascade).
-
-    The two-model routes (cascade and agreement gate) make one draft call per model, so there is no single call to
-    link to or to put feedback on.
-    """
-    call = None
-    # The policy, shared by the three routes. agent_spans: every model call and tool call becomes a span of this turn.
+    """One turn of the console's Weave conversation. Returns (result, the draft call): the call is what the trace
+    link opens and the feedback buttons write on."""
+    # The policy. agent_spans: every model call and tool call becomes a span of this turn.
     kw = {"threshold": route["threshold"], "guard": route["guard"], "n": route["n"], "glossary": route["glossary"],
           "agent_spans": True}
     # The same conversation_id all session long: the Agents view shows the session's questions as one conversation.
@@ -184,25 +173,13 @@ async def ask(question: str, route: dict) -> tuple[dict, object]:
         with weave.start_turn(user_message=question, model=route["label"], agent_name=AGENT,
                               system_instructions=[A.SYSTEM]) as turn:
             try:
-                if route.get("agreement"):
-                    # answer_agreement sets each model's threshold itself (a threshold here would clash): the policy
-                    # threshold becomes large_threshold, the bar for the large model to answer alone
-                    kw.pop("threshold")
-                    # the tiers' model arguments, student then large, as answer_agreement's first two arguments
-                    result = await A.answer_agreement(*(cfg for _, cfg in route["tiers"]), question, DB,
-                                                      large_threshold=route["threshold"], **kw)
-                elif route["cascade"]:
-                    # tiers in order: the first one that doesn't escalate answers
-                    result = await A.answer_cascade(route["tiers"], question, DB, **kw)
-                else:
-                    # one model: also returns its draft call, for the trace link and the feedback buttons
-                    result, call = await A.guarded_answer(question, DB, **kw, **model_args(route["cfg"]))
+                result, call = await A.guarded_answer(question, DB, **kw, **model_args(route["cfg"]))
                 # Custom attributes on the turn span, as in scripts/simulate_traffic.py: Signals and Agent Lens tags
                 # can read them and dashboards can filter on them; ja_sql.source marks the console's turns
                 turn.set_attributes({"ja_sql.escalated": result["escalated"], "ja_sql.confidence": result["confidence"],
                                      "ja_sql.guard_verdict": result.get("guard_verdict", "n/a"),
                                      "ja_sql.escalation_reason": result.get("escalation_reason") or "none",
-                                     "ja_sql.tier": result.get("tier", "single"), "ja_sql.source": "console"})
+                                     "ja_sql.source": "console"})
                 # the reply the manager gets (the answer or the escalation message) as the turn's output
                 turn.record(output_messages=[Message.assistant(result["answer"] or "(回答なし)")])
             except Exception as e:
@@ -221,8 +198,8 @@ def trace_url(call) -> str | None:
 
 
 def cost_usd(result: dict) -> float | None:
-    """The question's cost in dollars: the tokens of every model that ran (all samples, every tier) at prices.json
-    rates. None when a model has no price, rather than a total that leaves it out."""
+    """The question's cost in dollars: the tokens of every sample at prices.json rates. None when the model has no
+    price, rather than a total that leaves it out."""
     prices, total = load_prices(), 0.0
     for m, (i, o) in (result.get("usage_by_model") or {}).items():
         p = price_for(m, prices)
@@ -234,8 +211,7 @@ def cost_usd(result: dict) -> float | None:
 
 def render(entry: dict) -> None:
     """Draw one answer: the decision, five headline numbers, then what the manager receives (left) and how the agent
-    got there (right). With two models, confidence and SQL are those of the result returned: the tier that answered,
-    or the last one tried (cascade), and the large model (agreement gate, whose answer is the one shown)."""
+    got there (right)."""
     r, q, gold = entry["result"], entry["question"], entry["gold"]
     n = entry["route"]["n"]
     # confidence is the share of the n samples in the winning group: back to a count, for "k/n agree"
@@ -280,8 +256,6 @@ def render(entry: dict) -> None:
         st.write(f"Question means: `{exp[0]} → {exp[1]}`" if exp else "Question names no period.")
         st.write(f"SQL covers: `{found[0]} → {found[1]}`" if found else "SQL has no readable date bounds.")
         st.caption(f"Verdict: {check['verdict']}" + (f" ({check['reason']})" if check.get("reason") else ""))
-        if r.get("tier"):  # two-model routes only: student, large, agree or analyst
-            st.markdown(f"**Route taken:** {r['tier']}")
         with st.expander(f"Agent steps ({len(r.get('tool_log', []))} tool calls in the chosen sample)", expanded=True):
             # The tool calls of the sample shown (one from the winning group). recovered: a call the model wrote as
             # text, read back by agent.recover_tool_calls
@@ -298,22 +272,15 @@ def render(entry: dict) -> None:
 
 
 def sidebar_route() -> dict:
-    """The sidebar: who answers, and the answer policy. Returns the route ask() runs: the model arguments (one
-    preset, or the student and large tiers), n, threshold, guard mode, glossary, and a label for the trace."""
+    """The sidebar: the model, and the answer policy. Returns the route ask() runs: the preset, n, threshold, guard
+    mode, glossary, and a label for the trace."""
     ps = presets()
     names = menu(ps)
     sb = st.sidebar
-    sb.header("Route")
-    who = sb.radio("Who answers?", ["One model", "Cascade: student → large → analyst",
-                                    "Agreement gate: both models answer; automate when they agree"])
-    # the agreement gate has two tiers as well, so cascade is True for it too; ask() checks agreement first
-    cascade, agreement = who != "One model", who.startswith("Agreement")
-
-    def pick(label, env, fallback):
-        """A model menu preselected from an environment variable, else the fallback; the first entry if neither is
-        offered."""
-        want = os.environ.get(env, fallback)
-        return sb.selectbox(label, names, index=names.index(want) if want in names else 0)
+    sb.header("Model")
+    # preselected from CONSOLE_MODEL, else the fine-tuned 27B; the first entry if neither is offered
+    want = os.environ.get("CONSOLE_MODEL", "sft-qwen38-27b")
+    model = sb.selectbox("Model", names, index=names.index(want) if want in names else 0)
 
     sb.header("Policy")
     # the samples' agreement is the confidence (with 1 sample: 1.0 when it wrote SQL, else 0.0)
@@ -325,17 +292,8 @@ def sidebar_route() -> dict:
     guard = sb.selectbox("年度 guardrail", ["mismatch", "strict", "off"])
     # agent.GLOSSARY: the business-calendar rules (年度, 上期/下期, 四半期, 令和) added to the system prompt
     glossary = sb.checkbox("Business-calendar glossary in the prompt", value=True)
-    if cascade:
-        student, large = pick("Student (answers first)", "CONSOLE_STUDENT", "sft-qwen38-27b"), \
-            pick("Large model (fallback)", "CONSOLE_LARGE", "gpt-oss-120b")
-        tiers = [("student", model_args(ps[student])), ("large", model_args(ps[large]))]
-        label = f"{student} + {large} (agree)" if agreement else f"{student} → {large}"
-        return {"cascade": True, "agreement": agreement, "tiers": tiers, "label": label, "n": n,
-                "threshold": threshold, "guard": guard, "glossary": glossary}
-    model = pick("Model", "CONSOLE_MODEL", "sft-qwen38-27b")
     # cfg is the preset itself: ask() turns it into model arguments
-    return {"cascade": False, "cfg": ps[model], "label": model, "n": n, "threshold": threshold, "guard": guard,
-            "glossary": glossary}
+    return {"cfg": ps[model], "label": model, "n": n, "threshold": threshold, "guard": guard, "glossary": glossary}
 
 
 def main() -> None:
@@ -343,6 +301,12 @@ def main() -> None:
     st.title("📊 Plant analytics assistant")
     st.caption("Japanese business questions answered from the factory database: answered automatically when confident "
                "and the 年度 guardrail passes, otherwise handed to an analyst. Every question is traced in Weave.")
+    # W&B Inference needs the key, and bills a team/project (a bare project name is refused): stop here with what's
+    # missing rather than at the first question. Offline (the tests) needs neither.
+    missing = [v for v in ("WANDB_API_KEY", "WANDB_ENTITY") if not os.environ.get(v)]
+    if missing and not os.environ.get("CONSOLE_NO_WEAVE"):
+        st.error(f"Set {' and '.join(missing)} in .env (see .env.example), then restart `make demo`.")
+        st.stop()
     weave_client()  # weave.init on the first run only (cached)
     # Kept across reruns for this browser session: its Weave conversation, and every answer, newest first
     st.session_state.setdefault("conversation_id", f"console-{uuid.uuid4().hex[:8]}")
@@ -367,13 +331,18 @@ def main() -> None:
                 result, call = asyncio.run(ask(question.strip(), route))
             except Exception as e:  # noqa: BLE001 - show the failure to the viewer instead of a stack trace
                 st.error(f"The model call failed: {type(e).__name__}: {str(e)[:300]}")
+                if route["cfg"]["model_name"].startswith("wandb-artifact:"):
+                    # a LoRA is served only to accounts that can read its Artifact
+                    st.info("This model is a fine-tuned LoRA from a W&B project your account may not be able to read. "
+                            "Pick gpt-oss-120b in the sidebar, or serve your own LoRA: TRAINED_MODEL in .env, "
+                            "then the `trained` model.")
                 return
         # Ground truth only for the menu's question, unchanged: execution_accuracy runs the gold SQL and the agent's
         # SQL on the database and compares their rows
         gold = None
         if row and question.strip() == row["question"]:
             gold = execution_accuracy(result, row["gold_sql"], row["ordered"], DB, row["category"])
-        # latency: the whole question (every sample, every tier); call: kept for the feedback buttons on later reruns
+        # latency: the whole question (every sample); call: kept for the feedback buttons on later reruns
         entry = {"question": question.strip(), "result": result, "route": route, "gold": gold,
                  "gold_sql": row["gold_sql"] if row else None, "latency": time.monotonic() - t0,
                  "cost": cost_usd(result), "trace_url": trace_url(call), "call": call}
@@ -384,7 +353,7 @@ def main() -> None:
         st.divider()
         render(latest)
         call = latest.get("call")
-        # Feedback needs one draft call (the one-model route) and Weave on. The buttons' key holds the history length,
+        # Feedback needs the draft call and Weave on (None offline). The buttons' key holds the history length,
         # so each new answer gets fresh buttons; a click reruns the page and lands here with the same latest answer.
         if call is not None and weave_client() is not None:
             f1, f2, _ = st.columns([1, 1, 6])
@@ -396,7 +365,7 @@ def main() -> None:
         st.subheader("This session")
         # one row per question asked in this browser session
         st.dataframe([{
-            "question": e["question"][:40], "route": e["route"]["label"],
+            "question": e["question"][:40], "model": e["route"]["label"],
             "decision": "escalated" if e["result"]["escalated"] else "answered",
             "confidence": f"{round(e['result'].get('confidence', 0) * e['route']['n'])}/{e['route']['n']}",
             "guardrail": e["result"].get("guard_verdict", "n/a"),

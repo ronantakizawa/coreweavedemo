@@ -1,24 +1,20 @@
-"""Training data v2 for the student: the same 166 logistics questions as sft-gold, changed only where the factory
-evaluation showed the student fails (results/tool_errors.json):
+"""Training data v2: the same 166 logistics questions as sft-gold, changed only where an earlier fine-tune failed on
+the factory test:
 
   1. Alias variety. sft-gold always gives a table the same letter (s = 倉庫, f = 出荷実績, e = 遅延記録, ...), and the
-     student learned the letters instead of the schema. Each example's SQL now gets new aliases, one style per
+     model learned the letters instead of the schema. Each example's SQL now gets new aliases, one style per
      example: none (table names), random letters, or t1/t2/...; every rewrite is checked by execution to return
      exactly the same rows, otherwise the original SQL is kept.
-  2. Recovery. sft-gold has no failed query, so the student stops after its first error. In about a third of the
+  2. Recovery. sft-gold has no failed query, so the model stopped after its first error. In about a third of the
      examples with a JOIN, the first query reads one column through another table's alias (the factory failure),
      gets the real SQLite error from the tool, and the next query fixes it, with a one-line note.
 
 Everything else is unchanged: questions, tools, the schema steps, the answer format, the system prompt (no glossary).
-The validation set in selfhosted/train_sft_local.py stays the same, so validation loss is comparable with the v1 runs.
 
 Writes data/sft_gold_v2.jsonl and, unless --no-log, the dataset Artifact sft-gold-v2 (lineage: sft-gold -> v2).
-Train on it with: python selfhosted/train_sft_local.py --data sft-gold-v2:latest --lora-r 8 --no-grad-ckpt --seed 0
-(the settings of the evaluated v1 rank-8 adapter; selfhosted/pipeline_s2.sh does this and the evaluation)
-
-Input: data/logistics_train.jsonl (make_data.py). build_mix.py reuses these 166 examples as the fiscal-calendar part
-of the v3 training mix. `make data` runs this script with --no-log; the seed fixes every random choice, so each run
-writes the same file.
+build_mix.py reuses these 166 examples as the fiscal-calendar part of the training mix (sft-mix-v3, then v3.1, the
+data of the report's fine-tune). Input: data/logistics_train.jsonl (make_data.py). `make data` runs this script with
+--no-log; the seed fixes every random choice, so each run writes the same file.
 
 Usage: python scripts/make_sft_v2.py [--seed 0] [--recovery 0.33] [--no-log]
 """
@@ -32,9 +28,26 @@ from _common import DATA, ENTITY, PROJECT, git_rev, read_jsonl, write_jsonl
 from ja_sql.agent import SYSTEM, TOOLS, db_path, execute_tool
 from ja_sql.sqlcheck import run_sql
 from make_data import TABLE_RE
-from tool_errors import aliases
+
+# SQL words that can follow a table name, so they are never read as its alias (FROM t WHERE ...)
+STOP = {"on", "where", "join", "left", "right", "inner", "outer", "cross", "natural", "group", "order", "limit",
+        "using", "union", "having"}
+# FROM or JOIN, then the table (a bare word, or double-quoted with "" for a quote inside), then an optional alias,
+# with or without AS; case-insensitive
+TABLE_REF = re.compile(r'\b(?:FROM|JOIN)\s+("(?:[^"]|"")+"|\w+)(?:\s+(?:AS\s+)?([A-Za-z_]\w*))?', re.I)
 
 LETTERS = "abcdefghjkmnpqrstuvwxyz"  # single letters are never SQL keywords
+
+
+def aliases(sql: str) -> dict[str, str]:
+    """alias -> table for the tables in a query's FROM/JOIN clauses (a table without an alias maps to itself)."""
+    out = {}
+    for table, alias in TABLE_REF.findall(sql):
+        table = table.strip('"').replace('""', '"')
+        out[table] = table  # a table can always be referred to by its own name
+        if alias and alias.lower() not in STOP:
+            out[alias] = table
+    return out
 
 
 def realias(sql: str, style: str, rng: random.Random) -> str:

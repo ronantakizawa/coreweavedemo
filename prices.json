@@ -1,20 +1,8 @@
 {
   "_source": "https://coreweave.com/forge-pricing/inference-agents (Serverless Inference, USD per 1M tokens [input, output]), checked 2026-12-08",
   "_note": "Assumption: trained LoRA checkpoints are billed at Serverless Inference rates and are priced here at their base model's rate (TRAINED_BASE_MODEL). Cache-hit discounts are ignored, so costs are upper bounds. PRICES_JSON in .env overrides entries.",
-  "deepseek-ai/DeepSeek-V4.1-Flash": [0.13, 0.59],
-  "zai-org/GLM-5.3": [0.75, 3.00],
   "openai/gpt-oss-120b": [0.03, 0.17],
-  "Qwen/Qwen3.6-35B-A3B": [0.10, 0.89],
-  "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B": [0.07, 0.20],
   "Qwen/Qwen3.8-27B": [0.40, 3.00],
-  "Qwen/Qwen3-4B-Instruct-2507": [0.10, 0.89],
-  "qwen3-4b-sft": [0.10, 0.89],
-  "qwen3-4b-sft-r8": [0.10, 0.89],
-  "qwen3-4b-sft-v2": [0.10, 0.89],
-  "qwen3-4b-sft-v3": [0.10, 0.89],
-  "qwen3-4b-sft-v3-1": [0.10, 0.89],
-  "_selfhosted_note": "Self-hosted vLLM models are priced at W&B Inference rates so the business table answers 'what would this cost on W&B Inference': gpt-oss-120b at its own catalogue price; the 4B student (base and SFT) at the rate of the W&B student it stands in for (Qwen3.6-35B-A3B), which is conservative.",
-  "qwen2.5:7b": [0.0, 0.0],
-  "qwen2.5:3b": [0.0, 0.0],
-  "_local_note": "qwen2.5:* run locally through Ollama on your own hardware: no per-token charge (electricity and hardware not counted)."
+  "deepseek-ai/DeepSeek-V4.1-Flash": [0.13, 0.59],
+  "_judge_note": "DeepSeek-V4.1-Flash is the LLM judge of the Weave monitor (scripts/setup_monitors.py)."
 }

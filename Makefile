@@ -30,15 +30,14 @@ test: data      ## offline tests: no API key, no network, no GPU
 	  echo "== $$t"; $(PY) $$t > .test.log 2>&1 || { tail -n 30 .test.log; rm -f .test.log; exit 1; }; \
 	done; rm -f .test.log; echo "all tests passed"
 
-# fetch_inputs.py: the Artifacts pipeline-results, lenient-rescore and gate-report into results/, and the v3 test
+# fetch_inputs.py: the Artifacts pipeline-results and lenient-rescore into results/, and the v3 test
 # sets (text2sql-tests-ja) into data/. Files already present are kept.
 results:        ## the logged results and the v3 test sets from W&B (needs .env with read access to the project)
 	$(PY) scripts/fetch_inputs.py results
 
-# Runs `results` first. build_report.py --offline rebuilds results/report.md from those files with no W&B calls
-# (training numbers left out); build_deck_report.py --dry-run checks the W&B Report's numbers and saves nothing.
-report: results ## the full analysis rebuilt from the logged results -> results/report.md; the W&B Report's numbers checked
-	$(PY) scripts/build_report.py --offline
+# Runs `results` first. build_deck_report.py --dry-run recomputes every number the W&B Report states from those
+# files and checks it against the report's text; it builds the report's blocks and saves nothing.
+report: results ## check every number in the W&B Report against the logged results (no W&B calls)
 	$(PY) scripts/build_deck_report.py --dry-run
 
 # The Streamlit console (app/console.py), on localhost only; each question calls W&B Inference.

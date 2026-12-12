@@ -1,8 +1,8 @@
 """Weave scorers. Each one takes the model output plus dataset columns by name.
 
 They are weave.op functions, so each score is a traced call with its inputs. run_eval.py logs them for every
-question through EvaluationLogger (judge_likely_wrong only with --judge); train_sft_serverless.py (validation),
-build_distill.py, mine_failures.py and the console use execution_accuracy alone.
+question through EvaluationLogger (judge_likely_wrong only with --judge); train_sft_serverless.py (validation) and
+the console use execution_accuracy alone.
 """
 import re
 

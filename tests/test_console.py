@@ -8,7 +8,7 @@ How: Streamlit's AppTest runs app/console.py headless, in this process, and clic
 ja_sql.agent module as this test, so replacing A.make_client here hands the app a fake client (FakeClient from
 tests/test_agent.py) that replays a scripted tool-calling episode with the SQL chosen here.
 It protects the live demo's main path (menus -> question -> 3 samples -> guardrail -> decision -> ground truth) and
-the defaults the demo relies on: the fine-tuned 27B on W&B Inference, thinking off, no self-hosted presets.
+the defaults the demo relies on: the fine-tuned 27B on W&B Inference, thinking off, W&B Inference presets only.
 """
 import os
 import sys
@@ -20,13 +20,14 @@ ROOT = Path(__file__).resolve().parents[1]
 os.environ["CONSOLE_NO_WEAVE"] = "1"
 # Cases 1 and 2 choose the model through the console's override (the fake answers whatever model is asked);
 # w_and_b_inference_defaults() removes it to check the default
-os.environ["CONSOLE_MODEL"] = "deepseek-v4.1-flash"
+os.environ["CONSOLE_MODEL"] = "gpt-oss-120b"
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "tests"))  # to reuse FakeClient from test_agent.py
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 import ja_sql.agent as A  # noqa: E402
+from ja_sql.models import WANDB_INFERENCE, presets  # noqa: E402
 from ja_sql.questions import enumerate_questions  # noqa: E402
 from test_agent import FakeClient  # noqa: E402
 
@@ -77,8 +78,8 @@ def w_and_b_inference_defaults() -> None:
     model = next(s for s in at.sidebar.selectbox if s.label == "Model")
     print("menu:", model.options, "| default:", model.value, "| request:", seen)
     assert model.value == "sft-qwen38-27b" and model.options[:3] == ["sft-qwen38-27b", "gpt-oss-120b", "qwen3.8-27b"]
-    # no self-hosted (vllm-) or Ollama (local-) presets: the demo starts no servers
-    assert not any(o.startswith(("vllm-", "local-")) for o in model.options), model.options
+    # W&B Inference presets only: the demo starts no model servers
+    assert all(presets()[o]["base_url"] == WANDB_INFERENCE for o in model.options), model.options
     # one request (one model, 3 samples): the LoRA by its W&B artifact name, thinking off
     assert seen == [("wandb-artifact:///ronantakizawa-demo/ja-text2sql/ja-sql-qwen38-27b:step1",
                      {"chat_template_kwargs": {"enable_thinking": False}})], seen

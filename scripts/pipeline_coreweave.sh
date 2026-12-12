@@ -8,10 +8,10 @@
 # What it runs (3 samples a question; glossary on unless noted):
 #   factory_eval (117 questions): fine-tuned, untrained and gpt-oss-120b, 3 runs each; the untrained model with the
 #     LLM judge (gpt-oss-120b), since it has the most wrong answers to detect; gpt-oss-120b without the glossary, 1 run;
-#     the untrained model with thinking on (the Qwen presets ask for it off, as our vLLM served them), 1 run
+#     the untrained model with thinking on (the Qwen presets ask for it off: the training data has no reasoning), 1 run
 #   factory_probe (27 new phrasings): fine-tuned, 3 runs
 #   manufacturing_ja, spider_dev_ja, bird_dev_ja, bird_dev_ja_flagged: the three models, 1 run each
-# then the lenient rescoring, the paired tests, the cascades and the business report.
+# then the lenient rescoring and the paired tests.
 #
 # Usage: V3DB=~/v3db scripts/pipeline_coreweave.sh [> results/logs/coreweave.log 2>&1]
 #   V3DB: the test databases (BIRD dev, works_cycles, beer_factory, Spider dev); CONC: concurrent questions (6).
@@ -33,7 +33,8 @@ PY=.venv/bin/python
 export V3DB
 # Presets in src/ja_sql/models.py: the fine-tuned LoRA, its untrained base model and the large model. G is the suffix
 # run_eval.py gives a run with the glossary and 3 samples, so "$FT$G" names the fine-tuned model's results files.
-FT=sft-qwen38-27b BASE=qwen3.8-27b BIG=gpt-oss-120b G=-glossary-n3
+# FT=trained evaluates your own LoRA (TRAINED_MODEL in .env) in place of the report's.
+FT=${FT:-sft-qwen38-27b} BASE=qwen3.8-27b BIG=gpt-oss-120b G=-glossary-n3
 CONC=${CONC:-6}
 # run_eval.py's results, and rescore_lenient.py's re-scored copies
 R=results L=results/lenient
@@ -104,18 +105,14 @@ done
 step $PY scripts/rescore_lenient.py \
   $R/{$FT,$BASE,$BIG}$G-{manufacturing_ja,spider_dev_ja,bird_dev_ja,bird_dev_ja_flagged}_t0.jsonl --db-root "$V3DB" --log
 # Per factory trial: the paired test of gpt-oss-120b (A) vs the fine-tuned model (B) on the same questions (logged
-# to W&B for trial 0 only), and the cascade fine-tuned -> gpt-oss-120b -> analyst, replayed from those two runs.
+# to W&B for trial 0 only)
 for t in 0 1 2; do
   step $PY scripts/compare.py "$(f $BIG$G $t)" "$(f $FT$G $t)" $([ $t -eq 0 ] && echo --log)
-  step $PY scripts/cascade_report.py --student "$(f $FT$G $t)" --large "$(f $BIG$G $t)" \
-    --out "$R/cascade_ft_t$t.json" --name "cascade-ft-t$t" --log
 done
 # the same paired test on the lenient scores of three of the real-database test sets
 for s in manufacturing_ja spider_dev_ja bird_dev_ja; do
   step $PY scripts/compare.py "$L/$BIG$G-${s}_t0.jsonl" "$L/$FT$G-${s}_t0.jsonl" --log --tag lenient
 done
-# the business table (automation, wrong answers, cost, monthly saving) for the 3 factory trials of both models
-step $PY scripts/business_report.py $(f $FT$G 0) $(f $FT$G 1) $(f $FT$G 2) $(f $BIG$G 0) $(f $BIG$G 1) $(f $BIG$G 2) --log
 
 # 5. version results/ (make results restores it)
 step $PY scripts/log_results.py --note "CoreWeave serverless reruns (pipeline_coreweave.sh)"

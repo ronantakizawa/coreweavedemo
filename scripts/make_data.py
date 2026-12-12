@@ -10,11 +10,11 @@ Splits (disjoint by question text):
 Leakage design: the factory (customer) database holds the test and traffic questions; the logistics database
 (another company, the same shape, other names) holds the training and validation questions. Within a database the
 split is by query key (category + parameters), so one query in two phrasings can't land in two splits. Traffic can
-become training data (mine_failures.py), so the eval and traffic keys are asserted disjoint.
+become training data once a reviewer corrects it, so the eval and traffic keys are asserted disjoint.
 
 Every random choice is seeded, so each run writes identical files (data/*.db and data/*.jsonl are not in git;
 `make data` runs this first). log_data.py versions them as W&B Artifacts; run_eval.py evaluates on factory_eval;
-make_sft_v2.py and build_distill.py start from logistics_train; simulate_traffic.py samples factory_traffic.
+make_sft_v2.py starts from logistics_train; simulate_traffic.py samples factory_traffic.
 
 Usage: python scripts/make_data.py
 """

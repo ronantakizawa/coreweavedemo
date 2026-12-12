@@ -7,11 +7,11 @@ answer format, which inflates its lead over a general model. Here an answer also
 columns, in some order, reproduce the gold result exactly: the same rows, in the same order when the gold query
 orders them. Strictly correct answers stay correct; answers without SQL stay wrong.
 
-Writes results/lenient/<name>.jsonl (each record's "correct" re-scored, "correct_strict" kept), so business_report.py
-and cascade_report.py run on them unchanged, and results/lenient/summary.json; prints strict vs lenient accuracy.
+Writes results/lenient/<name>.jsonl (each record's "correct" re-scored, "correct_strict" kept), so compare.py and
+the business measures run on them unchanged, and results/lenient/summary.json; prints strict vs lenient accuracy.
 
-pipeline_coreweave.sh runs it (step 4) on the unseen-database results. compare.py --tag lenient, gate_report.py and
-the W&B Report's unseen-database numbers read results/lenient/. Each re-scored answer runs two queries (gold and
+pipeline_coreweave.sh runs it (step 4) on the unseen-database results. compare.py --tag lenient and the W&B
+Report's unseen-database numbers read results/lenient/. Each re-scored answer runs two queries (gold and
 answer) on databases that can be slow, so the records are re-scored in a pool of worker processes.
 
 Usage (the test databases copied from the VM, where the result files point to /home/demo/v3db):

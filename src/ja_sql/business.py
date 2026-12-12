@@ -17,8 +17,8 @@ offline from the same evaluation (guard="off" reproduces the confidence-only pol
 
 A record is one question's row in results/*.jsonl, written by run_eval.py: correct, confidence, sql, finished,
 guard_verdict, cost_usd. Everything here is arithmetic on those rows, with no model calls. run_eval.py logs
-summarize() and guard_effect() with each evaluation; the report scripts (business_report.py, cascade_report.py,
-gate_report.py, build_report.py) and the console's business page replay the policies from the same files.
+summarize() and guard_effect() with each evaluation; the W&B Report (build_deck_report.py, report_figures.py) and
+the console's business page replay the policy from the same files.
 """
 import json
 from pathlib import Path
@@ -118,85 +118,3 @@ def guard_effect(records: list[dict], threshold: float = 1.0, guard: str = "mism
             "prevented": prevented, "false_alarms": len(blocked) - prevented, "missed": wrong - prevented,
             "guard_precision": prevented / len(blocked) if blocked else None,
             "guard_recall": prevented / wrong if wrong else None}
-
-
-def cascade_records(tiers: list[tuple], threshold: float = 1.0, guard: str = "mismatch") -> list[dict]:
-    """Replay a cascade (student first, then the large model, then an analyst) from logged evaluations.
-
-    Each tier's records come from its own full evaluation on the same questions, so no extra API calls
-    are needed. A question goes to the next tier only when the current one would escalate it; its cost
-    counts every tier that ran. Assumes each tier behaves the same on the questions it receives as in
-    its full run (true up to sampling noise, because the questions and settings are identical).
-
-    tiers: (name, records) or (name, records, threshold); a tier without its own threshold uses threshold.
-    """
-    by_id = [{r["id"]: r for r in t[1]} for t in tiers]  # each tier's records by question id
-    ths = [t[2] if len(t) > 2 and t[2] is not None else threshold for t in tiers]
-    out = []
-    for qid in by_id[0]:
-        cost, rec, tier = 0.0, None, "analyst"
-        for t, recs, th in zip(tiers, by_id, ths):
-            r = recs[qid]
-            # this tier ran, so its cost counts; one unknown cost makes the total unknown
-            cost = None if (cost is None or r.get("cost_usd") is None) else cost + r["cost_usd"]
-            if answers(r, th, guard):  # this tier answers: the question stops here
-                rec, tier = r, t[0]
-                break
-        base = rec or by_id[0][qid]
-        # The record carries the decision already made: confidence 1.0 and the SQL if answered, 0.0 and no SQL if
-        # not, and the guard already applied (n/a). So answers() and policy_curve() reproduce the cascade at any
-        # threshold, and decided_measures() reads escalated.
-        out.append({**base, "tier": tier, "cost_usd": cost, "guard_verdict": "n/a",
-                    "confidence": 1.0 if rec else 0.0, "sql": base.get("sql") if rec else None,
-                    "escalated": rec is None})
-    return out
-
-
-def agreement_records(student: list[dict], large: list[dict], agree: dict[str, bool], *, unanimous: bool = False,
-                      large_threshold: float | None = None, guard: str = "mismatch") -> list[dict]:
-    """Replay the agreement gate from logged evaluations: both models answer every question (in parallel).
-
-    A question is answered automatically when the two models' final queries return the same result and neither
-    answer is blocked by the 年度 guardrail (with unanimous: also each model's own samples all agreed); otherwise
-    by the large model alone when it is confident at large_threshold (None: never); otherwise by an analyst.
-    Two different models agreeing is stronger evidence than one model agreeing with itself, because their
-    mistakes differ. The answer shown is the large model's. Cost counts both models on every question.
-
-    agree: question id -> the two final queries return the same result (gate_report.py runs both on the database).
-    """
-    big = {r["id"]: r for r in large}  # the large model's records by question id
-    out = []
-    for s in student:
-        b = big[s["id"]]
-        cost = None if s.get("cost_usd") is None or b.get("cost_usd") is None else s["cost_usd"] + b["cost_usd"]
-        # neither answer is blocked by the 年度 guardrail
-        both_ok = not (guard_blocks(s.get("guard_verdict", "n/a"), guard) or guard_blocks(b.get("guard_verdict", "n/a"), guard))
-        # unanimous: each model's own samples all agreed
-        sure = not unanimous or (s.get("confidence", 0.0) >= 1 - 1e-3 and b.get("confidence", 0.0) >= 1 - 1e-3)
-        done = s.get("finished", True) and b.get("finished", True)  # (older records don't have the field)
-        if agree.get(s["id"]) and s.get("sql") and b.get("sql") and both_ok and sure and done:
-            tier = "agree"
-        elif large_threshold is not None and answers(b, large_threshold, guard):
-            tier = "large"
-        else:
-            tier = "analyst"
-        # the decision encoded as in cascade_records: confidence 1.0 with the SQL if answered, 0.0 without if not
-        out.append({**b, "tier": tier, "cost_usd": cost, "guard_verdict": "n/a", "escalated": tier == "analyst",
-                    "confidence": 0.0 if tier == "analyst" else 1.0, "sql": None if tier == "analyst" else b.get("sql")})
-    return out
-
-
-def decided_measures(records: list[dict], max_wrong_rate: float) -> dict:
-    """Business measures for records whose answer/escalate decision is already made (a cascade).
-
-    Unlike choose(), it doesn't search thresholds: it reports what the cascade did, and whether that
-    meets the limit.
-    """
-    n = len(records)
-    answered = [r for r in records if not r.get("escalated")]
-    right = sum(r["correct"] for r in answered)
-    wrong = (len(answered) - right) / n
-    return {"threshold": None, "automation_rate": right / n, "wrong_rate": wrong,
-            "escalation_rate": (n - len(answered)) / n,
-            "precision_of_auto_answers": right / len(answered) if answered else 0.0,
-            "meets_target": wrong <= max_wrong_rate}

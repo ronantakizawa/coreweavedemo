@@ -8,11 +8,11 @@ the two always agree.
 How it works: Streamlit runs the page again on every slider move. For each configuration and each of its runs,
 summarize() picks the confidence threshold with the most safe automation under the wrong-answer limit and prices it
 with the sidebar's assumptions; the table shows the mean over the runs. The recommendation is the configuration with
-the highest mean saving among those that meet the limit in every run: the report's rule (build_report.best_group).
+the highest mean saving among those that meet the limit in every run, as in the report.
 
 Run with the console: make demo (this page appears in the sidebar).
 (Streamlit lists each file in app/pages/ in the sidebar; the 1_ prefix sets the order.) Needs the evaluation results
-in results/, which git doesn't hold: make results downloads them from W&B.
+in results/, which git doesn't hold: `make results` downloads them (from W&B, or the GitHub release).
 """
 import re
 import sys
@@ -23,11 +23,11 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from _common import RESULTS, read_jsonl  # noqa: E402  (loads .env and puts src/ on the path)
-from build_report import config_of, label, split_of  # noqa: E402  (the report's rules for result-file names)
 from ja_sql.business import load_assumptions, summarize  # noqa: E402
 
 st.set_page_config(page_title="Business case", page_icon="💴", layout="wide")
-# The report's names for its configurations (report_figures.FT_RUNS and the rest); any other falls back to label()
+# The configurations the report shows on the factory test, by results-file name (<configuration>_t<run>), with the
+# report's names for them; result files of other configurations or test sets are left out
 NAMES = {"gpt-oss-120b-glossary-n3": "gpt-oss-120b + glossary", "gpt-oss-120b-n3": "gpt-oss-120b, no glossary",
          "sft-qwen38-27b-glossary-n3": "fine-tuned 27B + glossary", "qwen3.8-27b-glossary-n3": "27B, not fine-tuned, + glossary",
          "qwen3.8-27b-think-glossary-n3": "27B, not fine-tuned, thinking on, + glossary"}
@@ -36,14 +36,14 @@ NAMES = {"gpt-oss-120b-glossary-n3": "gpt-oss-120b + glossary", "gpt-oss-120b-n3
 @st.cache_data
 def evaluations() -> dict[str, list[list[dict]]]:
     """configuration -> the records of each repeated run: the factory test (117 questions) on W&B Inference, as in the
-    report. The other test sets (the probe, the unseen databases) and the earlier self-hosted runs (vllm-*) are left
-    out, so every configuration is judged on the same questions. Cached (st.cache_data): the files are read once, not
-    on every slider move."""
+    report. Only the report's configurations (NAMES) count, so every configuration is judged on the same questions: a
+    file of another test set has the set in its name (...-n3-spider_dev_ja_t0) and isn't one of them. Cached
+    (st.cache_data): the files are read once, not on every slider move."""
     out: dict[str, list[list[dict]]] = {}
     for p in sorted(RESULTS.glob("*_t*.jsonl")):
-        # a run file (<configuration>_t<run>), on the factory test (no test-set suffix), not self-hosted
-        if re.search(r"_t\d+$", p.stem) and split_of(p.stem) == "factory_eval" and not p.stem.startswith("vllm-"):
-            out.setdefault(config_of(p.stem), []).append(read_jsonl(p))
+        m = re.fullmatch(r"(.+)_t\d+", p.stem)  # <configuration>_t<run>
+        if m and m.group(1) in NAMES:
+            out.setdefault(m.group(1), []).append(read_jsonl(p))
     return out
 
 
@@ -88,7 +88,7 @@ for cfg, trials in evals.items():
     s = [summarize(recs, a) for recs in trials]
     avg = lambda f: sum(f(x) for x in s) / len(s)  # noqa: E731  (the mean of one measure over the runs)
     # Safe automation, Wrong, Escalated: shares of all questions (answered and right, answered and wrong, analyst)
-    rows.append({"configuration": cfg, "Configuration": NAMES.get(cfg, label(cfg)), "Runs": len(s),
+    rows.append({"configuration": cfg, "Configuration": NAMES[cfg], "Runs": len(s),
                  "Safe automation": avg(lambda x: x["chosen"]["automation_rate"]),
                  "Wrong": avg(lambda x: x["chosen"]["wrong_rate"]),
                  "Escalated": avg(lambda x: x["chosen"]["escalation_rate"]),

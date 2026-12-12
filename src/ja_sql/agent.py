@@ -4,15 +4,15 @@ One function, run_episode(), drives the agent. It is shared by:
   - SqlAgent.predict (Weave evaluations; traced as weave.op calls),
   - scripts/simulate_traffic.py (Agents view / Agent Lens: conversation -> turn -> chat/tool spans),
   - scripts/train_sft_serverless.py (validation of each trained checkpoint).
-scripts/build_distill.py (teacher runs) calls it directly; app/console.py (the live demo) goes through the policies.
+app/console.py (the live demo) goes through guarded_answer.
 
 Layers, bottom to top:
   tools      execute_tool runs list_tables / get_schema / run_sql on the database, read-only.
   episode    run_episode: the model calls tools until it writes a text answer, or runs out of steps.
   vote       sample_answers / run_voted: n episodes; the share whose results agree is the confidence.
   decision   decide: answer, or escalate to an analyst (low confidence, or the 年度 guardrail blocks the SQL).
-  policies   guarded_answer (one model; the Weave guardrail pattern), answer_cascade (cheap model first),
-             answer_agreement (two different models must return the same rows).
+  policy     guarded_answer: the draft as a traced call, the 年度 guardrail as its Weave scorer, then decide()
+             (the Weave guardrail pattern).
   model      SqlAgent: the configuration as a versioned Weave Model, which evaluations call.
 """
 import asyncio
@@ -22,6 +22,7 @@ import os
 import sqlite3
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import weave
 from openai import AsyncOpenAI
@@ -183,9 +184,8 @@ def provider_for(base_url: str) -> str:
         return "wandb"
     if "api.openai.com" in base_url:
         return "openai"
-    if ":11434" in base_url:
-        return "ollama"
-    return "vllm"  # a self-hosted OpenAI-compatible server (selfhosted/serve_vllm.sh)
+    # any other OpenAI-compatible server (a presets.local.json entry): its host name
+    return urlparse(base_url).hostname or "unknown"
 
 
 def span_messages(messages: list[dict]) -> list[Message]:
@@ -402,11 +402,9 @@ async def run_voted(client: AsyncOpenAI, model: str, question: str, db: str, n: 
 
 # What the user sees when a question goes to an analyst. In English: "Confidence in the automatic answer to this
 # question is low, so we will check with the person in charge." / "The period in the question (fiscal year, first
-# half, quarter...) and the period aggregated may not match, so we will check with the person in charge." / "The two
-# models' results don't match, so we will check with the person in charge."
+# half, quarter...) and the period aggregated may not match, so we will check with the person in charge."
 ESCALATION = "この質問は自動回答の確信度が低いため、担当者に確認します。"
 GUARD_ESCALATION = "質問の期間（年度・上期・四半期など）と集計した期間が一致しない可能性があるため、担当者に確認します。"
-DISAGREE_ESCALATION = "2つのモデルの集計結果が一致しないため、担当者に確認します。"
 
 
 async def sample_answers(client: AsyncOpenAI, model: str, question: str, db: str, *, n: int = 3, **kw) -> dict:
@@ -421,7 +419,7 @@ async def sample_answers(client: AsyncOpenAI, model: str, question: str, db: str
     else:
         result = await run_voted(client, model, question, db, n, **kw)
         conf = result["vote_share"]
-    # usage_by_model: tokens by model, so run_eval.cost_usd prices every model that ran (a cascade runs several)
+    # usage_by_model: tokens by model ID, the form run_eval.py and the console price a question's cost from
     return result | {"confidence": conf, "model": model,
                      "usage_by_model": {model: [result.get("input_tokens", 0), result.get("output_tokens", 0)]}}
 
@@ -458,72 +456,6 @@ async def answer_with_policy(client: AsyncOpenAI, model: str, question: str, db:
     """
     result = await sample_answers(client, model, question, db, n=n, **kw)
     return decide(result, question, threshold=threshold, guard=guard)
-
-
-async def answer_cascade(tiers: list[tuple[str, dict]], question: str, db: str, *, threshold: float = 1.0,
-                         guard: str = "mismatch", **draft_kw) -> dict:
-    """Try each (name, model config) tier in order; escalate to an analyst only if every tier declines.
-
-    A model config holds draft_answer's model arguments (model_name, base_url, project, api_key_env).
-    Each tier runs through guarded_answer, so every tier's 年度 guardrail verdict is stored on its trace.
-    Typical tiers: the cheap student first, then the large model. Token usage is summed per model, so
-    cost per question counts every tier that ran.
-    """
-    usage: dict[str, list[int]] = {}
-    out: dict = {}
-    for name, cfg in tiers:
-        # each tier samples, runs the guardrail and decides on its own
-        out, _ = await guarded_answer(question, db, threshold=threshold, guard=guard, **cfg, **draft_kw)
-        for m, (i, o) in out["usage_by_model"].items():  # add this tier's tokens to the question's total
-            u = usage.setdefault(m, [0, 0])
-            u[0] += i
-            u[1] += o
-        if not out["escalated"]:  # this tier answers: stop here
-            return out | {"tier": name, "usage_by_model": usage}
-    return out | {"tier": "analyst", "usage_by_model": usage}  # every tier declined: the last hand-off message stands
-
-
-async def answer_agreement(student: dict, large: dict, question: str, db: str, *, unanimous: bool = False,
-                           large_threshold: float | None = 1.0, guard: str = "mismatch", **draft_kw) -> dict:
-    """Cross-model safety gate: the student and the large model answer in parallel, each with its own samples and the
-    年度 guardrail. Answer automatically when both final queries return the same rows (with unanimous: and each
-    model's own samples all agreed); else when the large model alone is confident at large_threshold (None: never);
-    else hand the question to an analyst. Two different models agreeing is stronger evidence than one model agreeing
-    with itself, because their mistakes differ. gate_report.py replays the same rule on logged evaluations.
-
-    student, large: draft_answer model arguments (model_name, base_url, project, api_key_env). The answer shown is
-    the large model's; cost counts both models.
-    """
-    # Both models at once, so the latency is the slower model's, not the sum. The student's own escalation decision
-    # is not used (only its SQL, rows, finished flag, confidence and guardrail verdict), nor the large model's when
-    # large_threshold is None.
-    (s, _), (b, _) = await asyncio.gather(
-        guarded_answer(question, db, threshold=1.0, guard=guard, **student, **draft_kw),
-        guarded_answer(question, db, threshold=1.0 if large_threshold is None else large_threshold, guard=guard,
-                       **large, **draft_kw))
-    usage: dict[str, list[int]] = {}
-    for r in (s, b):
-        for m, (i, o) in r["usage_by_model"].items():
-            u = usage.setdefault(m, [0, 0])
-            u[0] += i
-            u[1] += o
-    # unanimous: each model's own samples must all agree as well
-    sure = not unanimous or (s.get("confidence", 0.0) >= 1 - 1e-3 and b.get("confidence", 0.0) >= 1 - 1e-3)
-    # both have SQL, neither is blocked by the guardrail, both finished, and the two final queries return the same rows
-    agreed = bool(s.get("sql") and b.get("sql")) and not (s["guard_blocked"] or b["guard_blocked"]) and sure \
-        and s.get("finished", True) and b.get("finished", True) and results_agree(s.get("rows"), b.get("rows"))
-    extra = {"usage_by_model": usage, "agreed": agreed, "student_sql": s.get("sql"),
-             "student_confidence": s.get("confidence", 0.0), "student_guard_verdict": s.get("guard_verdict")}
-    if agreed:
-        # auto_answer: the large model's own answer (its answer field may hold a hand-off message from its decide())
-        return b | extra | {"tier": "agree", "escalated": False, "answer": b["auto_answer"], "escalation_reason": None}
-    if large_threshold is not None and not b["escalated"]:
-        # no agreement: the large model alone, when its own samples agree enough and the guardrail passes
-        return b | extra | {"tier": "large"}
-    # the large model's SQL blocked by the guardrail; any other failure to agree counts as disagreement
-    reason = "calendar_guard" if b["guard_blocked"] else "models_disagree"
-    return b | extra | {"tier": "analyst", "escalated": True, "escalation_reason": reason,
-                        "answer": GUARD_ESCALATION if reason == "calendar_guard" else DISAGREE_ESCALATION}
 
 
 @weave.op

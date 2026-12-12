@@ -1,14 +1,14 @@
-"""Offline checks for the 年度 guardrail, the cascade and pricing. No API key or network needed.
+"""Offline checks for the agent: the 年度 guardrail, voting, retries, Weave paths and pricing. No API key or network
+needed.
 
 Run: python tests/test_agent.py
 A fake OpenAI client replays a fixed tool-calling episode (list_tables -> run_sql -> answer) with the SQL
-we choose, so the agent, voting, guardrail and cascade code run exactly as they do against a real model.
+we choose, so the agent, voting and guardrail code run exactly as they do against a real model.
 
 What it protects, the safety logic the demo rests on: how the guardrail reads dates (and no false alarms on gold
-queries), a confident but wrong answer escalated by the guardrail alone, the cascade and agreement-gate routes (live
-and replayed from records), voting when samples fail or order columns differently, empty replies asked again,
-unfinished runs escalated, the Weave guardrail pattern, tool calls recovered from text, prices, and the spans Agent
-Lens reads. Tests that go through make_client swap A.make_client for a fake and put it back in finally.
+queries), a confident but wrong answer escalated by the guardrail alone, voting when samples fail or order columns
+differently, empty replies asked again, unfinished runs escalated, the Weave guardrail pattern, tool calls recovered
+from text, prices, and the spans Agent Lens reads. Tests that go through make_client swap A.make_client for a fake and put it back in finally.
 Needs the question splits and databases in data/ (make data).
 """
 import asyncio
@@ -90,7 +90,7 @@ class FakeClient:
 
 
 def patch_clients(sql_by_base_url: dict[str, str]):
-    """Make make_client return a fake whose SQL depends on the base URL (one URL per cascade tier).
+    """Make make_client return a fake whose SQL depends on the base URL (one URL per model).
 
     draft_answer looks make_client up in ja_sql.agent each time it runs, so the swap reaches every call that follows.
     """
@@ -141,77 +141,6 @@ async def test_confident_but_wrong():
               f"escalated={res['escalated']} reason={res['escalation_reason']} correct_if_answered={correct}")
         assert res["confidence"] == 1.0 and res["guard_verdict"] == "mismatch" and not correct
         assert res["escalated"] == (mode == "mismatch")
-
-
-async def test_cascade():
-    """Live cascade through guarded_answer: a blocked student falls through to the large model, then an analyst."""
-    tiers = [("student", {"model_name": "s", "base_url": "http://student"}),
-             ("large", {"model_name": "t", "base_url": "http://large"})]
-    orig = A.make_client
-    try:
-        # the student reads the calendar year (blocked), the large model writes the gold SQL
-        patch_clients({"http://student": WRONG_SQL, "http://large": ROW["gold_sql"]})
-        res = await A.answer_cascade(tiers, ROW["question"], ROW["db"], n=3)
-        print("cascade: tier", res["tier"], "| usage", res["usage_by_model"], "| escalated", res["escalated"])
-        # the large model answers, and the usage (the cost) counts both tiers
-        assert res["tier"] == "large" and set(res["usage_by_model"]) == {"s", "t"} and not res["escalated"]
-        patch_clients({"http://student": WRONG_SQL, "http://large": WRONG_SQL})
-        res = await A.answer_cascade(tiers, ROW["question"], ROW["db"], n=3)
-        print("cascade, both tiers blocked ->", res["tier"], res["answer"][:24])
-        assert res["tier"] == "analyst" and res["escalated"]
-    finally:
-        A.make_client = orig
-
-
-async def test_agreement():
-    """Live cross-model gate: same rows -> answered; different rows -> the large model alone or an analyst."""
-    s_cfg, l_cfg = {"model_name": "s", "base_url": "http://student"}, {"model_name": "t", "base_url": "http://large"}
-    other = ROW["gold_sql"].replace("SELECT SUM(", "SELECT COUNT(", 1)  # same period, a different number
-    assert other != ROW["gold_sql"]
-    orig = A.make_client
-    try:
-        # both right: the same rows -> answered, and the cost counts both models
-        patch_clients({"http://student": ROW["gold_sql"], "http://large": ROW["gold_sql"]})
-        res = await A.answer_agreement(s_cfg, l_cfg, ROW["question"], ROW["db"], n=3, large_threshold=None)
-        assert res["tier"] == "agree" and res["agreed"] and not res["escalated"] and set(res["usage_by_model"]) == {"s", "t"}
-        # different rows; the large model's 3 samples agree, enough at large_threshold 1.0 -> it answers alone
-        patch_clients({"http://student": other, "http://large": ROW["gold_sql"]})
-        res = await A.answer_agreement(s_cfg, l_cfg, ROW["question"], ROW["db"], n=3, large_threshold=1.0)
-        assert res["tier"] == "large" and not res["agreed"] and not res["escalated"]
-        # the same disagreement with no large-model fallback (None) -> an analyst
-        res = await A.answer_agreement(s_cfg, l_cfg, ROW["question"], ROW["db"], n=3, large_threshold=None)
-        assert res["tier"] == "analyst" and res["escalation_reason"] == "models_disagree" and res["escalated"]
-        assert res["answer"] == A.DISAGREE_ESCALATION
-        # both make the same 年度 mistake: they agree, but the guardrail blocks it
-        patch_clients({"http://student": WRONG_SQL, "http://large": WRONG_SQL})
-        res = await A.answer_agreement(s_cfg, l_cfg, ROW["question"], ROW["db"], n=3, large_threshold=1.0)
-        assert res["tier"] == "analyst" and res["escalation_reason"] == "calendar_guard" and not res["agreed"]
-        print("agreement gate: agree / large alone / disagree -> analyst / shared 年度 mistake blocked")
-    finally:
-        A.make_client = orig
-
-
-def test_agreement_records():
-    """Offline replay of the gate: tiers, correctness of the shown (large) answer, and cost of both models."""
-    from ja_sql.business import agreement_records, decided_measures
-    def rec(i, correct, conf=1.0, sql="SELECT 1", cost=0.001, verdict="ok"):
-        """One question's logged evaluation record, reduced to what the gate reads."""
-        return {"id": i, "correct": correct, "confidence": conf, "sql": sql, "cost_usd": cost, "guard_verdict": verdict}
-    # a: both right, same rows. b: different rows, the large model sure. c: same rows, the student 2 of 3.
-    # d: same rows, but the large model's period is wrong. e: different rows, the large model unsure (1 of 3).
-    student = [rec("a", True), rec("b", False), rec("c", True, conf=2 / 3), rec("d", True), rec("e", False)]
-    large = [rec("a", True), rec("b", True), rec("c", True), rec("d", False, verdict="mismatch"), rec("e", False, conf=1 / 3)]
-    agree = {"a": True, "b": False, "c": True, "d": True, "e": False}  # do the two final queries return the same rows?
-    r = {x["id"]: x for x in agreement_records(student, large, agree, large_threshold=1.0)}
-    assert [r[k]["tier"] for k in "abcde"] == ["agree", "large", "agree", "analyst", "analyst"]
-    assert r["a"]["cost_usd"] == 0.002 and r["d"]["escalated"]  # cost: both models; d: the guardrail blocks it
-    # unanimous: each model's own samples must all agree as well, and no large-model fallback (large_threshold None)
-    u = {x["id"]: x["tier"] for x in agreement_records(student, large, agree, unanimous=True)}
-    assert u == {"a": "agree", "b": "analyst", "c": "analyst", "d": "analyst", "e": "analyst"}
-    # answered: a, b, c, all right (the large model's answers); d and e go to an analyst
-    m = decided_measures(list(r.values()), 0.01)
-    assert m["automation_rate"] == 3 / 5 and m["wrong_rate"] == 0 and m["escalation_rate"] == 2 / 5
-    print("agreement_records: tiers, unanimous rule, decided measures")
 
 
 class MixedClient(FakeClient):
@@ -345,7 +274,7 @@ def test_prices():
     """The per-token prices (prices.json) behind every cost figure; a trained LoRA is priced as its base model."""
     prices = load_prices()
     assert not any(k.startswith("_") for k in prices), "metadata keys must not be read as models"
-    assert price_for("Qwen/Qwen3.6-35B-A3B", prices) == [0.10, 0.89]
+    assert price_for("openai/gpt-oss-120b", prices) == [0.03, 0.17]
     # A trained LoRA is billed at Serverless Inference rates: priced as its base model (the student, Qwen3.8-27B).
     assert price_for("wandb-artifact:///team/ja-text2sql/ja-sql-qwen38-27b:step1", prices) == prices["Qwen/Qwen3.8-27B"]
     assert price_for("unknown/model", prices) is None
@@ -369,8 +298,8 @@ def test_span_messages_and_provider():
     assert (call.name, call.id, call.arguments) == ("run_sql", "c1", '{"sql": "SELECT 1"}')
     assert out[2].parts[0].id == "c1" and out[3].content == "1 です。" and out[0].content == "質問"
     assert A.provider_for("https://api.inference.wandb.ai/v1") == "wandb"
-    assert A.provider_for("http://localhost:8002/v1") == "vllm"
-    assert A.provider_for("http://localhost:11434/v1") == "ollama"
+    assert A.provider_for("https://api.openai.com/v1") == "openai"
+    assert A.provider_for("http://localhost:8000/v1") == "localhost"  # any other server: its host name
     print("span_messages: user/assistant tool calls/tool results in GenAI form; providers by endpoint")
 
 
@@ -382,9 +311,6 @@ async def main():
     test_prices()
     test_span_messages_and_provider()
     await test_confident_but_wrong()
-    await test_cascade()
-    await test_agreement()
-    test_agreement_records()
     await test_voting_robustness()
     await test_empty_reply_retry()
     test_unfinished_and_ties()

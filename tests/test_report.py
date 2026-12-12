@@ -1,14 +1,12 @@
-"""Offline checks for the report's evidence: repeated runs grouped per configuration, serving cost math, and the SQL
-error classifier. No API key or network needed.
+"""Offline checks for the W&B Report and the evidence behind it. No API key or network needed.
 
 Run: python tests/test_report.py
 
-Two reports: build_report.py writes results/report.md (the long analysis); build_deck_report.py builds the W&B Report
-the demo is presented from, its figures drawn by W&B custom charts from report_figures.py. These tests pin the rules
-behind their numbers (a configuration judged on the mean of its runs, the test set read from the file name, the cost
-formulas), the deck's structure, and that nothing self-hosted shows. Also covered: the training-data checks
-(tool_errors.py, make_sft_v2.realias) and the statistics of the flagged BIRD questions. A few tests need results/
-(make results) or the macOS Arial fonts, and skip without them.
+build_deck_report.py builds the W&B Report, its figures drawn by W&B custom charts from report_figures.py. These tests
+pin the report's structure (parts, sections, panels), that its numbers match the logged results, that nothing
+self-hosted shows, and the figures' drawing rules; also the test set read from a result file's name
+(rescore_lenient.py), the training-data alias rewrite (make_sft_v2.realias) and the statistics of the flagged BIRD
+questions. A few tests need results/ (make results) or the macOS Arial fonts, and skip without them.
 """
 import json
 import os
@@ -22,9 +20,6 @@ os.chdir(ROOT)
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "scripts")]
 
 import build_deck_report as D  # noqa: E402
-import build_report as R  # noqa: E402
-import tool_errors as T  # noqa: E402
-from ja_sql.serving import capacity_level, costs  # noqa: E402
 
 # The W&B Report shows the W&B Inference runs only: no GPU vendor, and no trace of the earlier self-hosted runs
 SELF_HOSTED = ("nebius", "h200", "vllm", "external gpu vendor", "the vm")
@@ -33,122 +28,6 @@ SELF_HOSTED = ("nebius", "h200", "vllm", "external gpu vendor", "the vm")
 def self_hosted_words(text: str) -> list[str]:
     """The SELF_HOSTED words a text contains, in any case."""
     return [w for w in SELF_HOSTED if w in text.lower()]
-
-
-def trial(config: str, t: int, saving: float, automation: float, meets: bool = True) -> dict:
-    """One run's entry, shaped like build_report.config_entry's, with made-up measures."""
-    chosen = {"automation_rate": automation, "wrong_rate": 0.0, "escalation_rate": 1 - automation,
-              "threshold": 1.0, "meets_target": meets}
-    return {"name": f"{config}_t{t}", "config": config, "n": 117, "accuracy": automation, "chosen": chosen,
-            "value": {"monthly_saving_yen": saving}, "usd": 0.001, "noguard": chosen, "judge": None,
-            "guard": {"blocked": 0, "prevented": 0, "false_alarms": 0, "missed": 0}}
-
-
-def test_recommendation_uses_the_configuration_mean():
-    # A has the single best run (400) but the lower mean; the recommendation must not pick a lucky run.
-    configs = [trial("A-n3", 0, 100, 0.5), trial("A-n3", 1, 100, 0.5), trial("A-n3", 2, 400, 0.9),
-               trial("B-n3", 0, 250, 0.7), trial("B-n3", 1, 250, 0.7), trial("B-n3", 2, 250, 0.7)]
-    groups = R.group_trials(configs)
-    assert [g["trials"] for g in groups] == [3, 3]
-    a = next(g for g in groups if g["name"] == "A-n3")
-    assert a["saving"] == {"mean": 200, "min": 100, "max": 400}
-    assert R.best_group({"groups": groups})["name"] == "B-n3"
-    # a configuration with one run that misses the limit is not deployable, even with a better mean
-    configs.append(trial("C-n3", 0, 999, 0.95, meets=False))
-    configs.append(trial("C-n3", 1, 999, 0.95, meets=True))
-    assert R.best_group({"groups": R.group_trials(configs)})["name"] == "B-n3"
-
-
-def test_names_and_formatting():
-    """Result-file names -> configuration, label, test set, preset and evaluation name; and how numbers print."""
-    assert R.config_of("vllm-gpt-oss-120b-glossary-n3_t1") == "vllm-gpt-oss-120b-glossary-n3"
-    assert R.label("vllm-gpt-oss-120b-glossary-n3") == "gpt-oss-120b + glossary"
-    assert R.label("gpt-oss-120b-glossary-n3") == "gpt-oss-120b + glossary · W&B Inference"  # never the same row label
-    # the test set comes from the name: any suffix after -n<k> (a fixed list sent the flagged set to the factory test)
-    assert R.split_of("gpt-oss-120b-glossary-n3-bird_dev_ja_flagged_t0") == "bird_dev_ja_flagged"
-    assert R.split_of("sft-qwen38-27b-glossary-n3-factory_probe_t2") == "factory_probe"
-    assert R.split_of("vllm-gpt-oss-120b-glossary-n3_t1") == "factory_eval"
-    assert R.preset_of("vllm-gpt-oss-120b-glossary-n3") == "vllm-gpt-oss-120b"
-    assert R.preset_of("vllm-qwen3-4b-sft-n3") == "vllm-qwen3-4b-sft"
-    assert R.eval_name("vllm-qwen3-4b-sft-n3_t0") == "vllm-qwen3-4b-sft-n3-t0"
-    assert R.rng({"mean": 0.897, "min": 0.889, "max": 0.906}) == "89.7% (88.9%–90.6%)"
-    assert R.rng({"mean": 0.0, "min": 0.0, "max": 0.0}) == "0.0%"
-    assert R.usd(0.000754) == "$0.00075" and R.usd(0.0029) == "$0.0029"
-    assert R.times(5239.4) == "5,200"
-    by = {"quarter": {"n": 36, "acc_a": 0.64, "acc_b": 1.0}, "topk": {"n": 4, "acc_a": 0.25, "acc_b": 1.0},
-          "rate": {"n": 9, "acc_a": 0.11, "acc_b": 0.33}}
-    assert R.gained(by) == ["quarter", "topk"]  # by questions gained, not by the lowest starting accuracy
-
-
-# A made-up serving benchmark: per concurrency level, throughput (tokens/s), p95 latency (s) and errors
-LEVELS = [{"concurrency": c, "total_tokens_per_s": t, "output_tokens_per_s": t / 6, "e2e_p95_s": p, "errors": e,
-           "input_share": 0.8} for c, t, p, e in ((1, 1000, 1.0, 0), (64, 13000, 6.0, 0), (128, 15000, 12.0, 0),
-                                                   (256, 16000, 7.0, 3))]
-
-
-def test_serving_costs():
-    """serving.costs: capacity is the busiest level within the latency SLO and without errors; from it, the cost per
-    1M tokens self-hosted and serverless, the break-even volume and the customer's monthly cost."""
-    cap = capacity_level(LEVELS, slo_s=8)
-    assert cap["concurrency"] == 64  # 128 is over the SLO; 256 had errors
-    s = costs(LEVELS, 8, gpu_usd_per_hour=3.6, price=[0.03, 0.17], tokens_per_question=10_000,
-              questions_per_month=1000)
-    assert abs(s["selfhosted_usd_per_m_tokens_at_capacity"] - 3.6 / (13000 * 3600) * 1e6) < 1e-12
-    blended = 0.03 * 0.8 + 0.17 * 0.2
-    assert abs(s["serverless_usd_per_m_tokens_same_mix"] - blended) < 1e-12
-    assert abs(s["breakeven_tokens_per_day"] - 3.6 * 24 / (blended / 1e6)) < 1e-3
-    assert s["breakeven_within_capacity"] == (s["breakeven_tokens_per_day"] <= 13000 * 86400)
-    assert s["capacity_is_lower_bound"] is False
-    assert abs(s["customer_monthly_usd_serverless"] - 10_000 * 1000 * blended / 1e6) < 1e-9
-    # a measured cost per question (the evaluation's real token mix) wins over the benchmark's blend
-    # (positional: levels, SLO, GPU $/hour, GPUs, price, tokens per question, questions a month)
-    s2 = costs(LEVELS, 8, 3.6, 1, [0.03, 0.17], 10_000, 1000, usd_per_question=0.00075)
-    assert abs(s2["customer_monthly_usd_serverless"] - 0.75) < 1e-9
-    # nothing within the SLO: no capacity and no cost claims
-    assert "capacity_total_tokens_per_s" not in costs(LEVELS, 0.5, 3.6)
-    # capacity at the highest level tested is only a lower bound
-    assert costs(LEVELS[:2], 8, 3.6)["capacity_is_lower_bound"] is True
-
-
-# A factory-like schema (table -> columns) for the classifier
-TABLES = {"生産実績": {"生産ID", "工場ID", "生産日", "生産数", "不良数"}, "工場": {"工場ID", "工場名"},
-          "停止記録": {"記録ID", "設備ID", "原因", "停止分"}, "設備": {"設備ID", "工場ID"}}
-
-
-def test_classify_sql_errors():
-    """tool_errors.classify: why a run_sql call failed, read from the query's aliases and the schema."""
-    q = 'SELECT SUM(f."不良数") FROM "生産実績" a JOIN "工場" f ON a."工場ID" = f."工場ID"'
-    assert T.aliases(q) == {"生産実績": "生産実績", "a": "生産実績", "工場": "工場", "f": "工場"}
-    # f is 工場, but 不良数 is a column of 生産実績
-    assert T.classify(q, "ERROR: OperationalError: no such column: f.不良数", TABLES) == "column_on_wrong_table"
-    q2 = 'SELECT SUM(x."不良数") FROM "生産実績" a WHERE a."生産日" > 1'
-    assert T.classify(q2, "ERROR: OperationalError: no such column: x.不良数", TABLES) == "undefined_alias"
-    assert T.classify(q, "ERROR: OperationalError: no such column: a.品質", TABLES) == "unknown_column"  # in no table
-    assert T.classify(q, 'ERROR: OperationalError: near "SELEC": syntax error', TABLES) == "other"
-    assert T.aliases('SELECT * FROM "工場" WHERE 1') == {"工場": "工場"}  # WHERE is not an alias
-
-
-def test_training_check():
-    """tool_errors.training_check: examples with a failed query, those that recover from it (a working query after
-    the failed one), and the table each alias names."""
-    def call(i, sql):
-        """A run_sql tool call as a training row holds it."""
-        return {"id": f"c{i}", "type": "function", "function": {"name": "run_sql", "arguments": json.dumps({"sql": sql})}}
-    # one example with a working query; one whose first query fails and the second works
-    rows = [
-        {"messages": [{"role": "assistant", "tool_calls": [call(1, 'SELECT * FROM "倉庫" s')]},
-                      {"role": "tool", "tool_call_id": "c1", "content": "{}"}]},
-        {"messages": [{"role": "assistant", "tool_calls": [call(1, 'SELECT * FROM "倉庫" s JOIN "商品" i')]},
-                      {"role": "tool", "tool_call_id": "c1", "content": "ERROR: no such column"},
-                      {"role": "assistant", "tool_calls": [call(2, 'SELECT * FROM "倉庫" s')]},
-                      {"role": "tool", "tool_call_id": "c2", "content": "{}"}]},
-    ]
-    with tempfile.TemporaryDirectory() as d:
-        p = Path(d) / "train.jsonl"
-        p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
-        out = T.training_check(p)
-    assert out["examples"] == 2 and out["with_failed_query"] == 1 and out["with_recovery"] == 1
-    assert out["alias_tables"] == {"s": "倉庫", "i": "商品"} and out["aliases_consistent"] is True
 
 
 def test_realias_keeps_meaning():
@@ -167,63 +46,6 @@ def test_realias_keeps_meaning():
     assert V.realias(sql, "none", random.Random(0)) == ('SELECT SUM("出荷実績"."返品数") FROM "出荷実績" JOIN "倉庫" ON '
                                                        '"出荷実績"."倉庫ID" = "倉庫"."倉庫ID" WHERE "倉庫"."倉庫名" = \'広島倉庫\'')
     assert V.realias(sql, "numbered", random.Random(0)).startswith('SELECT SUM(t1."返品数") FROM "出荷実績" t1 JOIN "倉庫" t2')
-
-
-def test_v3_section():
-    # every model x test set cell comes from the right group; lenient numbers, paired tests and the cascade read
-    # in the right order
-    def g(acc, auto, n=100, trials=1, wrong=0.0):
-        """A group's measures, the same in every run (mean = min = max)."""
-        st = lambda x: {"mean": x, "min": x, "max": x}  # noqa: E731
-        return {"accuracy": st(acc), "automation": st(auto), "wrong": st(wrong), "n": n, "trials": trials}
-    student, base, big = R.V3_STUDENT, R.V3_ROWS[0][0], R.V3_LARGE
-    m = "manufacturing_ja"
-    # made-up evidence, keyed (configuration, test set): strict scores, then the lenient ones that differ
-    groups = {(student, "factory_eval"): g(0.85, 0.80, 117, 3), (R.V3_ROWS[1][0], "factory_eval"): g(0.826, 0.826, 117, 3),
-              (f"{student}-{m}", m): g(0.48, 0.30, 560), (f"{base}-{m}", m): g(0.18, 0.0, 560),
-              (f"{big}-{m}", m): g(0.32, 0.20, 560)}
-    lenient = dict(groups) | {(f"{student}-{m}", m): g(0.49, 0.31, 560, wrong=0.01),
-                              (f"{big}-{m}", m): g(0.50, 0.40, 560, wrong=0.005)}
-    casc = {m: {"automation": {"mean": 0.45}, "wrong": {"mean": 0.005}, "large_model_share": {"mean": 0.6},
-                "all_meet": True, "runs": 1}}
-    # paired tests: the student against the model before fine-tuning, and against gpt-oss-120b
-    lp = [{"a": f"{base}-{m}_t0", "b": f"{student}-{m}_t0", "acc_a": 0.26, "acc_b": 0.49, "diff_b_minus_a": 0.23,
-           "mcnemar_p": 1e-9, "bootstrap_ci": [0.2, 0.26], "only_a_right": 5, "only_b_right": 130},
-          {"a": f"{big}-{m}_t0", "b": f"{student}-{m}_t0", "acc_a": 0.504, "acc_b": 0.489, "diff_b_minus_a": -0.014,
-           "mcnemar_p": 0.58, "bootstrap_ci": [-0.061, 0.030], "only_a_right": 84, "only_b_right": 76}]
-    ev = {"v3": {"groups": groups, "lenient_groups": lenient, "cascades": casc, "lenient_cascades": casc,
-                 "lenient_paired": lp, "mix": {"spider/kept": 6997, "bird/kept": 7896},
-                 "training": {"train_conversations": 15629, "dropped_long_examples": 94}}, "paired": []}
-    t = R.v3_text(ev)
-    rows = t["table"].splitlines()
-    assert rows[0].startswith("| Accuracy: strict / lenient | Factory calendar (117 × 3) | Manufacturing"), rows[0]
-    v3row = next(r for r in rows if r.startswith("| Student v3"))
-    assert "85.0% / 85.0%" in v3row and "48.0% / 49.0%" in v3row and v3row.endswith("– |"), v3row
-    assert "Manufacturing (BIRD works_cycles, beer_factory) (lenient): v3 49.0% against 26.0%" in t["results"], t["results"]
-    assert "gpt-oss-120b 50.4% (-1.4 points for v3, 95% CI -6.1 to +3.0, p = 0.58" in t["results"], t["results"]
-    assert "15,629 conversations" in t["intro"] and "Cascade" not in t["results"]  # gates are section 7
-    assert R.v3_text({"v3": None})["table"] == ""
-
-
-def test_gate_section():
-    # the gate table reads each policy x test set; the bottom line gains the gate only when it beats the large model
-    # m(): one policy's measures on one test set (ok=False: over the limit in a run, marked in the table)
-    m = lambda a, w, ok=True: {"automation": a, "wrong": w, "all_meet": ok, "runs": 1}  # noqa: E731
-    summ = {"large-only": {"factory_eval": m(0.897, 0.0), "bird_dev_ja": m(0.0, 0.0)},
-            "agree, else large": {"factory_eval": m(0.943, 0.0), "bird_dev_ja": m(0.233, 0.028, False)},
-            "agree, both unanimous": {"factory_eval": m(0.766, 0.0), "bird_dev_ja": m(0.146, 0.0088),
-                                      "manufacturing_ja": m(0.125, 0.0179, False)}}
-    ev = {"gate": {"summary": summ, "max_wrong_rate": 0.01, "chosen": "agree, both unanimous", "choose_on": "bird_dev_ja"}}
-    t = R.gate_text(ev)
-    rows = t["table"].splitlines()
-    assert rows[0].startswith("| Safe automation · wrong | Factory calendar |"), rows[0]
-    assert any(r.startswith("| Same rows, else gpt-oss-120b alone when sure | 94.3% · 0.0%") for r in rows), rows
-    assert any("(chosen on BIRD dev)" in r and "14.6% · 0.9%" in r for r in rows), rows
-    assert "12.5% · 1.8% ✗" in t["table"]
-    assert "| gpt-oss-120b alone (its own samples agree) | 89.7% · 0.0% | – | 0% |" in t["table"], t["table"]
-    assert "94.3% of factory questions go out automatically" in t["bottom"]
-    assert "manufacturing 12.5% at 1.8% wrong" in t["results"], t["results"]
-    assert R.gate_text({"gate": None})["bottom"] == ""
 
 
 def test_deck_report_follows_the_deck():
@@ -367,7 +189,7 @@ def no_version_story(text: str) -> bool:
 
 def test_rescore_finds_any_test_set():
     """A result file's test set comes from its name; a fixed list once sent bird_dev_ja_flagged to the factory test."""
-    import rescore_lenient as R  # this R is rescore_lenient (the module-level R is build_report)
+    import rescore_lenient as R
     # its split_of only accepts a test set that has a file in DATA: point DATA at empty stand-ins, then put it back
     old = R.DATA
     with tempfile.TemporaryDirectory() as d:
@@ -375,10 +197,10 @@ def test_rescore_finds_any_test_set():
         try:
             for s in ("bird_dev_ja", "bird_dev_ja_flagged", "factory_probe"):
                 (Path(d) / f"{s}.jsonl").touch()
-            assert R.split_of("vllm-qwen3-4b-sft-v3-1-glossary-n3-bird_dev_ja_flagged_t0") == "bird_dev_ja_flagged"
-            assert R.split_of("vllm-qwen3-4b-glossary-n3-bird_dev_ja_t0") == "bird_dev_ja"
-            assert R.split_of("vllm-qwen3-4b-sft-v3-1-glossary-n3-factory_probe_t2") == "factory_probe"
-            assert R.split_of("vllm-gpt-oss-120b-glossary-n3_t1") == "factory_eval"
+            assert R.split_of("sft-qwen38-27b-glossary-n3-bird_dev_ja_flagged_t0") == "bird_dev_ja_flagged"
+            assert R.split_of("qwen3.8-27b-glossary-n3-bird_dev_ja_t0") == "bird_dev_ja"
+            assert R.split_of("sft-qwen38-27b-glossary-n3-factory_probe_t2") == "factory_probe"
+            assert R.split_of("gpt-oss-120b-glossary-n3_t1") == "factory_eval"
         finally:
             R.DATA = old
 

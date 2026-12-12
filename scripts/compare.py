@@ -7,9 +7,9 @@ Inputs are the per-question records run_eval.py writes (results/<config>_t<trial
     with k the number of discordant questions.
   - A paired bootstrap resamples questions (each keeps its A and B outcome) for a 95% interval on B - A.
   - Each accuracy gets a 95% Wilson interval.
-Comparing two separate standard errors would ignore the pairing (PITFALLS.md, rule 13). The output also breaks the
-accuracy down by question category and lists the failure types of the wrong answers. pipeline_coreweave.sh runs it
-on the report's model pairs; build_report.py reads the paired_*.json files.
+Comparing two separate standard errors would ignore the pairing. The output also breaks the accuracy down by
+question category and lists the failure types of the wrong answers. pipeline_coreweave.sh runs it on the report's
+model pairs.
 
 Usage: python scripts/compare.py results/A_t0.jsonl results/B_t0.jsonl [--log] [--tag lenient]
   --log  also logs a W&B run (job_type paired-test) and writes results/paired_<A>_vs_<B>.json

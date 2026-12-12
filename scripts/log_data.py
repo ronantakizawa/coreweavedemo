@@ -7,8 +7,8 @@ Artifacts (type "dataset"):
   sft-gold            sft_gold.jsonl                         (ART expects exactly one .jsonl)
 
 Where it sits: run it once per project, after `make data` (make_data.py writes the files). Later runs name these
-Artifacts as their inputs, which is the lineage: run_eval.py (factory-eval), build_distill.py (logistics-train),
-make_sft_v2.py (sft-gold), and train_sft_serverless.py trains on a dataset Artifact. W&B versions an Artifact by its
+Artifacts as their inputs, which is the lineage: run_eval.py (factory-eval), make_sft_v2.py (sft-gold), and
+train_sft_serverless.py trains on a dataset Artifact. W&B versions an Artifact by its
 contents: logging files identical to the latest version adds no version.
 
 Usage: python scripts/log_data.py

@@ -1,11 +1,10 @@
 """Fetch what a fresh clone needs: W&B Artifacts (the exact versions used) and the public Spider databases.
 
   results      the logged results, so every number in the W&B Report can be rebuilt on a laptop, no GPU:
-                 pipeline-results  -> results/          (evaluations, paired tests, cascades, serving, telemetry)
+                 pipeline-results  -> results/          (evaluations, paired tests, training numbers)
                  lenient-rescore   -> results/lenient/  (re-scored real-database results)
-                 gate-report       -> results/gate/     (the safety-gate replay)
                  text2sql-tests-ja -> data/             (the v3 test sets)
-               then `python scripts/build_report.py --offline` writes results/report.md (make results report).
+               then `python scripts/build_deck_report.py --dry-run` checks the report's numbers (make report).
   v3-sources   the inputs of the v3 training mix, as pipeline_v3.sh expects them (it runs this itself when they
                are missing):
                  text2sql-sources  -> <dest>/train_ja.json, dev_ja.json (MultiSpider), dev.json (BIRD dev)
@@ -57,7 +56,7 @@ def fetch_results(overwrite: bool) -> None:
     """The logged results and the v3 test sets, copied file by file into results/ and data/."""
     counts = {"fetched": 0, "kept": 0}
     for name, dest in (("pipeline-results:latest", RESULTS), ("lenient-rescore:latest", RESULTS / "lenient"),
-                       ("gate-report:latest", RESULTS / "gate"), ("text2sql-tests-ja:latest", DATA)):
+                       ("text2sql-tests-ja:latest", DATA)):
         root, files, tmp = artifact_files(name)
         for f in files:
             counts[place(f, dest / f.relative_to(root), overwrite)] += 1

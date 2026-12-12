@@ -36,8 +36,8 @@ Verdicts:
 
 Where it runs: live, as the Weave scorer CalendarGuardrail that agent.guarded_answer applies to each draft answer
 (agent.decide escalates what it blocks); offline, through the verdict stored on each evaluation record, which
-business.py replays per guard mode and scripts/reguard.py recomputes when the rules change. It is regex and date
-arithmetic only: no model call, no database.
+business.py replays per guard mode (a change to the rules means recomputing the stored verdicts with
+calendar_check). It is regex and date arithmetic only: no model call, no database.
 """
 import calendar
 import re
