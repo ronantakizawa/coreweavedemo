@@ -44,8 +44,8 @@ def lora_artifact(model_id: str) -> str | None:
     return model_id.removeprefix("wandb-artifact:").lstrip("/") if model_id.startswith("wandb-artifact:") else None
 
 
-def presets() -> dict[str, dict]:
-    """Model configurations by preset name. presets.local.json and TRAINED_MODEL add more."""
+def presets(local: bool = True) -> dict[str, dict]:
+    """Model configurations by preset name. presets.local.json (unless local=False) and TRAINED_MODEL add more."""
     p = {
         # The large model: a mixture of experts, 117B parameters, 5.1B of them active per token
         "gpt-oss-120b": {"model_name": "openai/gpt-oss-120b", "base_url": WANDB_INFERENCE},
@@ -62,9 +62,9 @@ def presets() -> dict[str, dict]:
                               "extra_body": {"chat_template_kwargs": {"enable_thinking": True}}},
     }
     # Untracked extra presets for side experiments (e.g. another OpenAI-compatible provider), same fields.
-    local = Path(__file__).resolve().parents[2] / "presets.local.json"
-    if local.exists():
-        p |= json.loads(local.read_text(encoding="utf-8"))  # a local preset with a built-in's name replaces it
+    extra = Path(__file__).resolve().parents[2] / "presets.local.json"
+    if local and extra.exists():
+        p |= json.loads(extra.read_text(encoding="utf-8"))  # a local preset with a built-in's name replaces it
     # A trained checkpoint, e.g. wandb-artifact:///<entity>/<project>/ja-sql-qwen38-27b:step1 (ART's step counts
     # checkpoints: step1 is the end of the one-epoch run of 3,984 optimizer steps), served by Serverless Inference like
     # any model (docs.coreweave.com, "Serve LoRAs on Serverless Inference"); billed as inference

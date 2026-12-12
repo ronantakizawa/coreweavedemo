@@ -1,27 +1,39 @@
 """Saved workspace views for the demo: one per act, each with its own run set and grouping.
 
-  Demo 1 - Deploy decision     evaluation runs grouped by configuration (preset + glossary): business outcome,
-                               年度 guardrail, health (latency, errors, judge)
+  Demo 1 - Deploy decision     the factory-test evaluation runs on W&B Inference, grouped by configuration
+                               (preset + glossary): business outcome, 年度 guardrail, health (latency, errors, judge)
   Demo 2 - Training the student
                                the fine-tuned model's training run on CoreWeave Serverless SFT (the report shows one
                                model and one run): loss, learning rate, grad norm, throughput, memory, GPU metrics
-  Demo 3 - Serving benchmark   the fine-tuned 4B and gpt-oss-120b: throughput and latency per concurrency level (the
-                               measurements; costs are in the report, re-priced with selfhosted/gpu_prices.json)
 
-Idempotent: a view with the same name is updated in place (same URL), otherwise created.
+Idempotent: a view with the same name is updated in place (same URL), otherwise created. Re-run it after new
+evaluations: the deploy view lists its runs by ID.
 Usage: python scripts/setup_workspaces.py [--dry-run]
 
 A saved view is a named layout of the project workspace: a run set (which runs, and how they are grouped) and
 sections of panels. They are built in code with the wandb_workspaces library, whose report panel classes double as
-workspace panels; the metric names are the keys the evaluation, training and serving-benchmark runs log.
+workspace panels; the metric names are the keys the evaluation and training runs log.
 """
 import argparse
 import os
 
 from _common import ENTITY, PROJECT, require_entity
+from ja_sql.models import presets
 from report_figures import TRAINING_RUN  # the fine-tuned model's training run (CoreWeave Serverless SFT)
 
-SERVING_RUNS = ["nvsd239z", "ajolorlc"]  # serving-bench-vllm-gpt-oss-120b, serving-bench-vllm-qwen3-4b-sft-v3-1
+
+def deploy_runs() -> list[str]:
+    """Run IDs of the factory-test evaluations of this repo's models (all on W&B Inference), the newest run of each
+    name. A re-run keeps its predecessor's name (six gpt-oss-120b runs were re-run after the harness learned to re-ask
+    on empty replies), and only the newest is a result."""
+    import wandb
+
+    runs = wandb.Api(timeout=60).runs(f"{ENTITY}/{PROJECT}", filters={
+        "jobType": "eval", "config.split": "factory_eval", "config.preset": {"$in": sorted(presets(local=False))}})
+    newest = {}
+    for r in sorted(runs, key=lambda r: r.created_at):  # ISO timestamps sort in time order
+        newest[r.name] = r.id
+    return sorted(newest.values())
 
 
 def worker_gpu(name: str) -> str:
@@ -33,17 +45,18 @@ def worker_gpu(name: str) -> str:
 
 
 def views() -> list:
-    """The three saved views, in the order of the demo."""
+    """The two saved views, in the order of the demo."""
     import wandb_workspaces.reports.v2 as wr
     import wandb_workspaces.workspaces as ws
     from wandb_workspaces import expr
 
     E, P = ENTITY, PROJECT
-    # query: the run-name search box (every evaluation run). Grouping by preset and glossary makes each
-    # configuration one line or bar: the mean of its repeated runs.
+    # The report's evaluation runs, by run ID. Grouping by preset and glossary makes each configuration one line or
+    # bar: the mean of its repeated runs.
     deploy = ws.Workspace(
         entity=E, project=P, name="Demo 1 - Deploy decision",
-        runset_settings=ws.RunsetSettings(query="eval-", groupby=[expr.Config("preset"), expr.Config("glossary")]),
+        runset_settings=ws.RunsetSettings(filters=f"Metric('ID') in {deploy_runs()}",
+                                          groupby=[expr.Config("preset"), expr.Config("glossary")]),
         sections=[
             ws.Section(name="Business outcome (mean of repeated runs)", is_open=True, panels=[
                 wr.BarPlot(title="Safe automation / wrong / escalated",
@@ -96,17 +109,7 @@ def views() -> list:
                 wr.LinePlot(title="GPU power (W)", x="WallTime", metric_regex=worker_gpu("powerWatts")),
             ]),
         ])
-    serving = ws.Workspace(
-        entity=E, project=P, name="Demo 3 - Serving benchmark",
-        runset_settings=ws.RunsetSettings(filters=f"Metric('ID') in {SERVING_RUNS}"),  # the two benchmark runs
-        sections=[
-            ws.Section(name="Capacity within the 8 s p95 latency limit", is_open=True, panels=[
-                wr.BarPlot(title="Total tokens/s at capacity", metrics=["capacity_total_tokens_per_s"]),
-                wr.BarPlot(title="Output tokens/s at capacity", metrics=["capacity_output_tokens_per_s"]),
-                wr.BarPlot(title="Concurrent requests at capacity", metrics=["capacity_concurrency"]),
-            ]),
-        ])
-    return [deploy, training, serving]
+    return [deploy, training]
 
 
 def existing_views() -> dict[str, str]:
