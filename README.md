@@ -7,16 +7,17 @@ analyst when it isn't sure.
 The business question: **how many questions can it answer automatically while keeping wrong answers under 1%, what does
 that save per month, and what's the cheapest way to run it?**
 
-Everything ran on CoreWeave Forge: every model call on W&B Inference, the fine-tuning on Serverless SFT, and the runs,
-Artifacts, Report, Automations, saved views and Weave traces, evaluations and Monitor on W&B. The W&B Report's section
+Everything ran on CoreWeave Forge: every open-model call on W&B Inference, the fine-tuning on Serverless SFT, and the
+runs, Artifacts, Report, Automations, saved views and Weave traces, evaluations and Monitor on W&B. The one closed
+model, Claude Haiku 5.5, ran through Claude Code on the same harness, for an open-vs-closed comparison. The W&B Report's section
 "CoreWeave tools we used, and where" maps each tool to the code that uses it.
 
 ## Results
 
 The [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/A-Japanese-analytics-assistant-that-answers-safely-and-runs-cheaply--VmlldzoxODQyMjc4Mw==)
 tells the whole story. Its W&B project is private, so the link opens for project members only; `make report` checks
-every number in it from this repo, with no key. All evaluations ran on W&B Inference on Dec 12, 2026: 10,560
-questions × 3 samples, $87.54 at list prices.
+every number in it from this repo, with no key. The open-model evaluations ran on W&B Inference on Dec 12, 2026:
+10,560 questions × 3 samples, $87.54 at list prices.
 
 - **Deploy gpt-oss-120b + glossary + 年度 guardrail:** 98.6% of 117 held-out factory questions answered automatically
   and correctly (98.3–99.1% over 3 runs), 1 wrong answer in 351, 1.1% to an analyst, $0.00082 a question.
@@ -27,6 +28,11 @@ questions × 3 samples, $87.54 at list prices.
   (76.0% vs 69.2%) and level on BIRD dev (53.2% vs 51.6%) and manufacturing (53.8% vs 50.7%). Fine-tuning adds 7 to
   19 points on each.
 - **The glossary is the biggest lever:** gpt-oss-120b goes from 82.1% to 99.1% accuracy with it.
+- **A closed model on the same harness,** Claude Haiku 5.5 through Claude Code: 80.1% on the factory test with the
+  answer contained (2.8% with exact columns: it adds columns) and 24.5% automated safely, behind both open
+  configurations on every test set (p < 0.0001). The SQL its answers state is right 95.1% of the time, but it checks
+  its work after answering and the harness scores the last query that returned rows. 3,415 questions × 3 samples,
+  $18.81 at Anthropic's list prices.
 
 The Japanese translation of BIRD made for the training data is public:
 [ronantakizawa/BIRD-SQL-Japanese](https://huggingface.co/datasets/ronantakizawa/BIRD-SQL-Japanese).
@@ -65,7 +71,8 @@ every configuration's monthly saving updates from the results:
 | `make wandb-data` | logs the datasets to your W&B project (Artifacts, and a Weave Dataset) | `.env` | free |
 | `make demo` | the live console on http://localhost:8501 | `.env`, W&B Inference credit | about $0.0008 a question with gpt-oss-120b |
 | `scripts/run_eval.py` | one evaluation: a model on a test set, logged to W&B and Weave | `.env`, credit | about $0.10 for the factory test with gpt-oss-120b |
-| `scripts/pipeline_coreweave.sh` | every evaluation in the report | `.env`, credit, `make test-dbs` | $87.54 at list prices, several hours |
+| `scripts/pipeline_coreweave.sh` | every open-model evaluation in the report | `.env`, credit, `make test-dbs` | $87.54 at list prices, several hours |
+| `scripts/pipeline_claude_code.sh` | the closed-model comparison: Claude Haiku 5.5 through Claude Code | `claude` signed in, `.env`; `unseen` also `make test-dbs` | your Claude plan's usage (no API key): 3,415 questions, $18.81 at Anthropic's list prices; about 10 min, 2 h more with `unseen` |
 | `make v3-sources` | the public inputs of the training mix (about 240 MB) | nothing | free |
 | `make test-dbs` | the Spider and BIRD test databases into `~/v3db` (1.7 GB) | nothing | free |
 | `scripts/train_sft_serverless.py` | fine-tunes Qwen3.8-27B on Serverless SFT | `.env`, W&B Training credit | about $4.60, 1 h 43 min plus queueing |
@@ -94,9 +101,14 @@ Everything is billed to your account. The code's web links default to CoreWeave 
   questions, as the console does.
 - **Gates and views:** `scripts/setup_alerts.py` creates the 7 W&B Automations (regression gates on the evaluation
   runs), `scripts/setup_workspaces.py` the 2 saved workspace views.
-- **Every evaluation in the report:** `make test-dbs`, set `V3DB=~/v3db` in `.env`, then
+- **Every open-model evaluation in the report:** `make test-dbs`, set `V3DB=~/v3db` in `.env`, then
   `FT=trained scripts/pipeline_coreweave.sh` with your own LoRA. It checks each model with one request first, and a
   restart skips what's done.
+- **The closed-model comparison:** `scripts/pipeline_claude_code.sh` (add `unseen` for the three unseen databases)
+  runs Claude Haiku 5.5 on the same harness, each sample a headless Claude Code session (`claude -p`) with the
+  agent's prompt and only its 3 tools, served over MCP. It signs in with your Claude Code login, never an API key, so
+  it uses your Claude plan; each session writes the plan's usage to `$TMPDIR/ja-sql-claude-code/plan_usage.json`.
+  `scripts/rescore_stated.py` then scores the SQL each answer states, from the Weave traces.
 
 ## Rebuild the data and retrain
 
@@ -132,11 +144,12 @@ The main paths. [INDEX.md](INDEX.md) lists every file, one line each.
 | `src/ja_sql/calendar_guard.py` | The 年度 guardrail: the period the question names vs the date range the SQL covers; also a Weave scorer |
 | `src/ja_sql/scorers.py`, `stats.py`, `business.py` | Execution accuracy and the other scorers; Wilson intervals and McNemar's test; safe automation, wrong answers and the monthly saving |
 | `src/ja_sql/sqlcheck.py` | Read-only SQL execution: an authorizer, a timeout, result comparison |
-| `src/ja_sql/models.py`, `prices.json` | Model presets on W&B Inference and their list prices |
+| `src/ja_sql/models.py`, `prices.json` | Model presets (W&B Inference, and Claude Haiku 5.5 through Claude Code) and their list prices |
 | `app/` | The live console and its business-case page (Streamlit) |
 | `scripts/make_data.py`, `make_sft_v2.py`, `make_measure_examples.py`, `build_mix.py`, `extend_mix.py`, `build_flagged_dev.py` | The data: synthetic databases and training data, the v3 mix and test sets, v3.1's examples |
 | `scripts/fetch_inputs.py`, `log_data.py`, `log_results.py` | Getting the data and results, and versioning them as W&B Artifacts |
 | `scripts/run_eval.py`, `pipeline_coreweave.sh`, `rescore_lenient.py`, `compare.py`, `flagged_dev_report.py` | Evaluations on W&B Inference, lenient re-scoring, paired tests |
+| `src/ja_sql/claude_code_agent.py`, `scripts/pipeline_claude_code.sh`, `rescore_stated.py` | The closed-model comparison: Claude Haiku 5.5 as headless Claude Code sessions with our prompt and tools; its answers' stated SQL re-scored |
 | `scripts/train_sft_serverless.py` | Fine-tuning on Serverless SFT (OpenPipe ART) |
 | `scripts/setup_monitors.py`, `simulate_traffic.py`, `setup_alerts.py`, `setup_workspaces.py` | The Monitor, production traffic, Automations, saved views |
 | `scripts/mcp_loop.py`, `.mcp.json` | The W&B MCP server loop, rehearsed on the report's runs (`docs/mcp_loop_output.txt`) |

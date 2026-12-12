@@ -1,5 +1,5 @@
-"""Model presets for evaluations: the report's models on W&B Inference (CoreWeave Serverless Inference).
-Edit model IDs here when the catalogue changes.
+"""Model presets for evaluations: the report's models on W&B Inference (CoreWeave Serverless Inference), and one
+closed model for comparison, Claude Haiku 5.5 run by Claude Code. Edit model IDs here when the catalogue changes.
 
 IDs checked against https://docs.coreweave.com/products/inference/serverless/models (Dec 2026).
 Prices live in prices.json (from the Forge pricing page), so cost numbers are versioned with the code.
@@ -60,6 +60,12 @@ def presets(local: bool = True) -> dict[str, dict]:
         # the untrained 27B with thinking on: does reasoning do what the fine-tuning does?
         "qwen3.8-27b-think": {"model_name": "Qwen/Qwen3.8-27B", "base_url": WANDB_INFERENCE,
                               "extra_body": {"chat_template_kwargs": {"enable_thinking": True}}},
+        # The closed-model comparison: Claude Haiku 5.5, each sample a headless Claude Code session with the same
+        # prompt, tools and step limit (claude_code_agent.py). It signs in with the Claude Code login, not an API key.
+        # As it ships: adaptive thinking at effort medium, Haiku 5.5's default, written out so each evaluation's W&B
+        # config records it. base_url "claude-code" names the runner; it is not an endpoint.
+        "claude-haiku-5-5": {"model_name": "claude-haiku-5-5", "base_url": "claude-code",
+                             "extra_body": {"effort": "medium"}},
     }
     # Untracked extra presets for side experiments (e.g. another OpenAI-compatible provider), same fields.
     extra = Path(__file__).resolve().parents[2] / "presets.local.json"

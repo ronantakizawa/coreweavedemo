@@ -68,6 +68,9 @@ TRAINING_LORA = "ja-sql-qwen38-27b:v1"  # alias step1: the end of the epoch
 # gpt-oss-120b with and without the glossary, and the untrained 27B with thinking on (one run)
 FT_RUNS, BIG_RUNS, BASE_RUNS = "sft-qwen38-27b-glossary-n3", "gpt-oss-120b-glossary-n3", "qwen3.8-27b-glossary-n3"
 BIG0_RUNS, THINK_RUNS = "gpt-oss-120b-n3", "qwen3.8-27b-think-glossary-n3"
+# The closed-model comparison: Claude Haiku 5.5 through the same harness, each sample a headless Claude Code session
+# (scripts/pipeline_claude_code.sh, Dec 12, 2026). The report shows it as a table (build_deck_report.closed_table()).
+CLAUDE_RUNS = "claude-haiku-5-5-glossary-n3"
 
 
 def tw(s: str, size: float) -> float:

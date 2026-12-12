@@ -4,5 +4,7 @@
   "openai/gpt-oss-120b": [0.03, 0.17],
   "Qwen/Qwen3.8-27B": [0.40, 3.00],
   "deepseek-ai/DeepSeek-V4.1-Flash": [0.13, 0.59],
-  "_judge_note": "DeepSeek-V4.1-Flash is the LLM judge of the Weave monitor (scripts/setup_monitors.py)."
+  "_judge_note": "DeepSeek-V4.1-Flash is the LLM judge of the Weave monitor (scripts/setup_monitors.py).",
+  "_claude_note": "claude-haiku-5-5: Anthropic's API list price for prompts up to 100K tokens (platform.claude.com pricing; Claude Code's own cost report for these sessions uses the same rates), checked 2026-12-12. The comparison ran on a Claude Code login, not per-token billing: this puts it on the same per-token footing as the open models.",
+  "claude-haiku-5-5": [0.10, 0.50]
 }

@@ -32,6 +32,8 @@ the W&B project isn't readable.
 **Models** (served by W&B Inference; nothing is downloaded): `Qwen/Qwen3.8-27B` (the student, fine-tuned with
 Serverless SFT) and `openai/gpt-oss-120b` (the large model). The BIRD translation was made with
 `WPS-Qingqiu/Qingqiu-MT-9B`, the winner of a bake-off against `ATH-MaaS/Qwen-MT-Lumen` and gpt-oss-120b
-(`scripts/score_translations.py`). See each model card for its license.
+(`scripts/score_translations.py`). See each model card for its license. The open-vs-closed comparison also ran
+`claude-haiku-5-5` (Claude Haiku 5.5, closed weights), called through Claude Code under Anthropic's terms; the test
+questions and their query results went to Anthropic's API.
 
 The demo is non-commercial (an interview). Check these licenses before any commercial use.

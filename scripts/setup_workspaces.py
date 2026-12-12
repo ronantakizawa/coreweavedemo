@@ -23,9 +23,10 @@ from report_figures import TRAINING_RUN  # the fine-tuned model's training run (
 
 
 def deploy_runs() -> list[str]:
-    """Run IDs of the factory-test evaluations of this repo's models (all on W&B Inference), the newest run of each
-    name. A re-run keeps its predecessor's name (six gpt-oss-120b runs were re-run after the harness learned to re-ask
-    on empty replies), and only the newest is a result."""
+    """Run IDs of the factory-test evaluations of this repo's built-in presets (the open models on W&B Inference, and
+    Claude Haiku 5.5 through Claude Code), the newest run of each name. A re-run keeps its predecessor's name (six
+    gpt-oss-120b runs were re-run after the harness learned to re-ask on empty replies), and only the newest is a
+    result."""
     import wandb
 
     runs = wandb.Api(timeout=60).runs(f"{ENTITY}/{PROJECT}", filters={

@@ -5,6 +5,8 @@ One function, run_episode(), drives the agent. It is shared by:
   - scripts/simulate_traffic.py (Agents view / Agent Lens: conversation -> turn -> chat/tool spans),
   - scripts/train_sft_serverless.py (validation of each trained checkpoint).
 app/console.py (the live demo) goes through guarded_answer.
+A Claude Code preset (Claude Haiku 5.5, the closed-model comparison) runs each episode as a headless Claude Code
+session with the same prompt and tools (claude_code_agent.py): make_client and run_episode hand it off.
 
 Layers, bottom to top:
   tools      execute_tool runs list_tables / get_schema / run_sql on the database, read-only.
@@ -22,6 +24,7 @@ import os
 import sqlite3
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import weave
@@ -30,6 +33,9 @@ from weave.conversation import Message, ToolCallPart
 
 from .calendar_guard import CalendarGuardrail, calendar_check, guard_blocks
 from .sqlcheck import nontrivial, results_agree, run_sql
+
+if TYPE_CHECKING:  # make_client's return type; imported only for type checkers (claude_code_agent imports this module)
+    from .claude_code_agent import ClaudeCode
 
 # The synthetic databases and question splits (built by make data). parents[2] is the repo root; JA_SQL_DATA moves it.
 DATA_DIR = Path(os.environ.get("JA_SQL_DATA", Path(__file__).resolve().parents[2] / "data"))
@@ -184,6 +190,8 @@ def provider_for(base_url: str) -> str:
         return "wandb"
     if "api.openai.com" in base_url:
         return "openai"
+    if base_url.startswith("claude-code"):  # headless Claude Code sessions (claude_code_agent.py), not an endpoint
+        return "claude-code"
     # any other OpenAI-compatible server (a presets.local.json entry): its host name
     return urlparse(base_url).hostname or "unknown"
 
@@ -259,7 +267,14 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
     result["sql"] and result["rows"] come from the last query that ran without error and returned a non-NULL value,
     not from the SQL quoted in the answer text: the vote and the scorers judge what actually ran. A recovered tool
     call goes into transcript as its repaired message dict.
+
+    provider_name "claude-code" (a Claude Code preset) runs the episode as a headless Claude Code session instead,
+    with the same prompt, tools and step limit: claude_code_agent.py.
     """
+    if provider_name == "claude-code":
+        from .claude_code_agent import run_episode as claude_code_episode  # here, not at the top: it imports this module
+        return await claude_code_episode(client, model, question, db, glossary=glossary, max_steps=max_steps,
+                                         temperature=temperature, agent_spans=agent_spans, extra_body=extra_body)
     path = db_path(db)
     messages = [{"role": "system", "content": SYSTEM + (GLOSSARY if glossary else "")},
                 {"role": "user", "content": question}]
@@ -348,11 +363,16 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
     return result, transcript
 
 
-def make_client(base_url: str, api_key_env: str = "WANDB_API_KEY", project: str | None = None) -> AsyncOpenAI:
+def make_client(base_url: str, api_key_env: str = "WANDB_API_KEY",
+                project: str | None = None) -> "AsyncOpenAI | ClaudeCode":
     """An async OpenAI client for any OpenAI-compatible endpoint: W&B Inference, or any other OpenAI-compatible server.
+    For a Claude Code preset, the claude CLI and its sessions' environment instead (claude_code_agent.make_client).
 
     The client retries rate limits (429), timeouts, server errors (5xx) and dropped connections on its own.
     """
+    if provider_for(base_url) == "claude-code":
+        from .claude_code_agent import make_client as claude_code_client  # here, not at the top: it imports this module
+        return claude_code_client()
     # Serverless Inference allows each user 20 requests in flight per model and answers the rest with 429 at once
     # (measured Dec 11, 2026). 8 retries (backoff 0.5 s doubling to 8 s) turn a burst into a wait, not a lost sample.
     kw = {"base_url": base_url, "api_key": os.environ[api_key_env], "max_retries": 8}

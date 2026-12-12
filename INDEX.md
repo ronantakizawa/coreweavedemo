@@ -19,8 +19,10 @@ Every file in the repository, one line each. The [README](README.md) says how to
 - **Training:** `train_sft_serverless.py` fine-tunes Qwen3.8-27B on Serverless SFT. W&B Inference then serves the
   LoRA by its Artifact name.
 - **Evaluation:**
-  - `pipeline_coreweave.sh` runs every evaluation through `run_eval.py`.
-  - `rescore_lenient.py` re-scores the results, and `compare.py` tests one configuration against another.
+  - `pipeline_coreweave.sh` runs every open-model evaluation through `run_eval.py`; `pipeline_claude_code.sh` runs
+    the closed model, Claude Haiku 5.5, through the same harness, each sample a headless Claude Code session.
+  - `rescore_lenient.py` re-scores the results, `rescore_stated.py` scores the SQL Haiku's answers state, and
+    `compare.py` tests one configuration against another.
   - `log_results.py` versions `results/` as a W&B Artifact.
 - **Report:** `build_deck_report.py` and `report_figures.py` publish the W&B Report from those results.
 - **In production:**
@@ -54,10 +56,11 @@ Every file in the repository, one line each. The [README](README.md) says how to
 | [db.py](src/ja_sql/db.py) | Builds their SQLite databases, deterministically for a seed (factory: tested only; logistics: training only) |
 | [questions.py](src/ja_sql/questions.py) | Templated Japanese questions with gold SQL, split by query key so no query appears in two splits |
 | [agent.py](src/ja_sql/agent.py) | The tool-calling agent (`list_tables`, `get_schema`, `run_sql`), the 3-sample vote, answer or escalate, the guarded answer and `SqlAgent` (a `weave.Model`) |
+| [claude_code_agent.py](src/ja_sql/claude_code_agent.py) | The same agent episode for Claude Haiku 5.5: a headless Claude Code session (`claude -p`) with our prompt, and our 3 tools served over MCP by this module |
 | [sqlcheck.py](src/ja_sql/sqlcheck.py) | Runs SQL read-only with a timeout, and compares result sets (execution accuracy) |
 | [calendar_guard.py](src/ja_sql/calendar_guard.py) | The 年度 guardrail: the SQL's date range against the period the question names; also a Weave scorer |
 | [scorers.py](src/ja_sql/scorers.py) | Weave scorers: execution accuracy with failure types, grounding, efficiency, an LLM judge |
-| [models.py](src/ja_sql/models.py) | Model presets on W&B Inference and their per-token prices; edit model IDs here when the catalogue changes |
+| [models.py](src/ja_sql/models.py) | Model presets (W&B Inference, and Claude Haiku 5.5 through Claude Code) and their per-token prices; edit model IDs here when the catalogue changes |
 | [business.py](src/ja_sql/business.py) | Per-question records to business measures: safe automation, wrong answers, escalation, monthly value in yen |
 | [stats.py](src/ja_sql/stats.py) | Wilson intervals, McNemar's exact test, a paired bootstrap |
 
@@ -87,8 +90,10 @@ Every file in the repository, one line each. The [README](README.md) says how to
 | File | What it does |
 |---|---|
 | [run_eval.py](scripts/run_eval.py) | Evaluates agent configurations in business terms: a Weave evaluation, a W&B run and per-question records for each |
-| [pipeline_coreweave.sh](scripts/pipeline_coreweave.sh) | Every evaluation behind the report, on W&B Inference; resumable |
+| [pipeline_coreweave.sh](scripts/pipeline_coreweave.sh) | Every open-model evaluation behind the report, on W&B Inference; resumable |
+| [pipeline_claude_code.sh](scripts/pipeline_claude_code.sh) | The closed-model comparison: Claude Haiku 5.5 through Claude Code on the same harness, on your Claude plan (no API key); resumable |
 | [rescore_lenient.py](scripts/rescore_lenient.py) | Re-scores results leniently: an answer is correct when its rows contain the gold rows |
+| [rescore_stated.py](scripts/rescore_stated.py) | Scores each of Haiku's samples by the SQL its answer states, against the SQL the harness scored, from the Weave traces |
 | [compare.py](scripts/compare.py) | Paired comparison of two result files on the same questions: McNemar's exact test and a paired bootstrap |
 | [flagged_dev_report.py](scripts/flagged_dev_report.py) | Accuracy on BIRD-SQL-Japanese dev, clean vs flagged questions, for the report's three models |
 | [log_results.py](scripts/log_results.py) | Logs `results/` as the next version of the Artifact `pipeline-results` (what `make results` downloads) |

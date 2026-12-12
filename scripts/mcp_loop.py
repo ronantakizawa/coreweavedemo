@@ -103,8 +103,8 @@ def main() -> None:
     scope = {"entity_name": ENTITY, "project_name": PROJECT}  # every tool call names the W&B project it reads
 
     print("\n1. Which configuration should we deploy?")
-    # the factory-test evaluation runs (job type eval) of this repo's models, all on W&B Inference: the summary
-    # metrics and config keys the decision needs, nothing more
+    # the factory-test evaluation runs (job type eval) of this repo's built-in presets (the open models on W&B
+    # Inference, and Claude Haiku 5.5 through Claude Code): the summary metrics and config keys the decision needs
     served = sorted(presets(local=False))
     items = m.call("query_wandb_tool", **scope, resource="runs", limit=100,
                    filters={"jobType": "eval", "config.split": "factory_eval", "config.preset": {"$in": served}},

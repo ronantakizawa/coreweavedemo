@@ -8,7 +8,8 @@ we choose, so the agent, voting and guardrail code run exactly as they do agains
 What it protects, the safety logic the demo rests on: how the guardrail reads dates (and no false alarms on gold
 queries), a confident but wrong answer escalated by the guardrail alone, voting when samples fail or order columns
 differently, empty replies asked again, unfinished runs escalated, the Weave guardrail pattern, tool calls recovered
-from text, prices, and the spans Agent Lens reads. Tests that go through make_client swap A.make_client for a fake and put it back in finally.
+from text, prices, and the spans Agent Lens reads; and the Claude Code runner (claude_code_agent.py), with a fake
+claude CLI. Tests that go through make_client swap A.make_client for a fake and put it back in finally.
 Needs the question splits and databases in data/ (make data).
 """
 import asyncio
@@ -303,6 +304,108 @@ def test_span_messages_and_provider():
     print("span_messages: user/assistant tool calls/tool results in GenAI form; providers by endpoint")
 
 
+# A stand-in for the claude CLI in headless mode, for test_claude_code. Like claude -p, it reads the question on
+# stdin and starts the MCP server named in --mcp-config. It then calls list_tables and run_sql(FAKE_CLAUDE_SQL) through
+# that server, the real tools on the real database, and prints stream-json events shaped like Claude Code's.
+# FAKE_CLAUDE_MODE picks the ending: an answer, a reply cut off by the output budget, the step limit, or a failed
+# login. Each call appends its command line, environment variable names and question to FAKE_CLAUDE_ARGS.
+FAKE_CLAUDE = r"""
+import json, os, subprocess, sys
+args, question, mode = sys.argv[1:], sys.stdin.read(), os.environ.get("FAKE_CLAUDE_MODE", "answer")
+with open(os.environ["FAKE_CLAUDE_ARGS"], "a", encoding="utf-8") as f:
+    f.write(json.dumps({"args": args, "env": sorted(os.environ), "question": question}, ensure_ascii=False) + "\n")
+server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["jasql"]
+mcp = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                       env={**os.environ, **server["env"]}, text=True, encoding="utf-8")
+def rpc(i, method, params):
+    mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params}) + "\n")
+    mcp.stdin.flush()
+    return json.loads(mcp.stdout.readline())["result"]
+rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake", "version": "0"}})
+assert [t["name"] for t in rpc(2, "tools/list", {})["tools"]] == ["list_tables", "get_schema", "run_sql"]
+rpc(3, "tools/call", {"name": "list_tables", "arguments": {}})
+rpc(4, "tools/call", {"name": "run_sql", "arguments": {"sql": os.environ["FAKE_CLAUDE_SQL"]}})
+mcp.stdin.close()
+mcp.wait()
+def msg(i, model="claude-haiku-5-5", **kw):
+    return {"type": "assistant", "message": {"id": f"msg_{i}", "model": model, "content": []}, **kw}
+usage = {"input_tokens": 10, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000, "output_tokens": 50}
+events = [{"type": "system", "subtype": "init"}, msg(1), msg(1), msg(2)]  # two events of one call count once
+if mode == "answer":
+    events += [msg(3), {"type": "result", "subtype": "success", "is_error": False, "result": "答えです。", "usage": usage}]
+elif mode == "cut_off":
+    events += [msg(3), msg(4, "<synthetic>", error="max_output_tokens"),
+               {"type": "result", "subtype": "success", "is_error": True, "result": "API Error: ...", "usage": usage}]
+elif mode == "max_turns":
+    events += [{"type": "result", "subtype": "error_max_turns", "is_error": True, "usage": usage}]
+else:  # a failed login
+    events += [msg(3, "<synthetic>", error="authentication_failed"),
+               {"type": "result", "subtype": "success", "is_error": True, "result": "Not logged in", "usage": {}}]
+for e in events:
+    print(json.dumps(e, ensure_ascii=False))
+"""
+
+
+async def test_claude_code():
+    """The Claude Code runner: the same result dict as the open models' loop, our prompt and tools only, no API key
+    or temperature reaching the session, and its endings (answer, cut off, step limit, failure) counted as the
+    harness counts them."""
+    import tempfile
+    from ja_sql import claude_code_agent as C
+    from ja_sql.sqlcheck import run_sql
+    gold = ROW["gold_sql"]
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "claude.py").write_text(FAKE_CLAUDE, encoding="utf-8")
+    assert A.provider_for("claude-code") == "claude-code"
+    # The sessions' environment: no API key (.env may set ANTHROPIC_API_KEY), nothing of a Claude Code session this
+    # runs inside, and the output budget
+    which, os.environ["ANTHROPIC_API_KEY"], os.environ["CLAUDECODE"] = C.shutil.which, "sk-test", "1"
+    try:
+        C.shutil.which = lambda name: "/bin/claude"  # make_client needs claude on PATH; CI has none
+        env = A.make_client("claude-code").env
+    finally:
+        C.shutil.which = which
+        del os.environ["ANTHROPIC_API_KEY"], os.environ["CLAUDECODE"]
+    assert [k for k in env if k.startswith(("ANTHROPIC", "CLAUDE"))] == ["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
+    log = tmp / "args.jsonl"
+
+    def client(mode="answer"):
+        return C.ClaudeCode([sys.executable, str(tmp / "claude.py")],
+                            env | {"FAKE_CLAUDE_ARGS": str(log), "FAKE_CLAUDE_SQL": gold, "FAKE_CLAUDE_MODE": mode})
+
+    kw = {"glossary": True, "provider_name": "claude-code", "extra_body": {"effort": "medium"}}
+    res, calls = await A.run_episode(client(), "claude-haiku-5-5", ROW["question"], ROW["db"], temperature=0.7, **kw)
+    open_res, _ = await A.run_episode(FakeClient(gold), "m", ROW["question"], ROW["db"])
+    assert res.keys() == open_res.keys(), res.keys() ^ open_res.keys()
+    assert res["finished"] and res["sql"] == gold and res["rows"] == run_sql(A.db_path(ROW["db"]), gold)[0]
+    assert (res["steps"], res["tool_calls"], res["truncated"]) == (3, 2, 0), res
+    assert (res["input_tokens"], res["output_tokens"]) == (1110, 50)  # cached input counts, at list price
+    assert [c["tool"] for c in calls] == ["list_tables", "run_sql"]
+    seen = json.loads(log.read_text(encoding="utf-8").splitlines()[0])
+    args = seen["args"]
+    assert args[args.index("--system-prompt") + 1] == A.SYSTEM + A.GLOSSARY and seen["question"] == ROW["question"]
+    assert args[args.index("--tools") + 1] == "" and args[args.index("--max-turns") + 1] == "10"
+    assert args[args.index("--effort") + 1] == "medium" and "--temperature" not in args
+    assert args[args.index("--allowedTools") + 1] == "mcp__jasql__list_tables,mcp__jasql__get_schema,mcp__jasql__run_sql"
+    assert not [k for k in seen["env"] if k.startswith("ANTHROPIC")]
+    # the 3-sample vote: three independent sessions that agree
+    vote = await A.run_voted(client(), "claude-haiku-5-5", ROW["question"], ROW["db"], 3, **kw)
+    assert vote["vote_share"] == 1.0 and vote["failed_samples"] == 0 and vote["input_tokens"] == 3 * 1110, vote
+    # a reply cut off by the output budget, and the step limit: unfinished, but the SQL that ran still votes
+    res, _ = await A.run_episode(client("cut_off"), "claude-haiku-5-5", ROW["question"], ROW["db"], **kw)
+    assert not res["finished"] and res["truncated"] == 1 and res["sql"] == gold and res["steps"] == 3, res
+    res, _ = await A.run_episode(client("max_turns"), "claude-haiku-5-5", ROW["question"], ROW["db"], **kw)
+    assert not res["finished"] and res["truncated"] == 0 and res["sql"] == gold, res
+    # any other error fails the sample: the vote counts it, and raises when every sample fails
+    try:
+        await A.run_voted(client("login"), "claude-haiku-5-5", ROW["question"], ROW["db"], 3, **kw)
+        raise AssertionError("every session failed: expected the error")
+    except RuntimeError as e:
+        assert "authentication_failed" in str(e), e
+    print("claude code: same result dict; our prompt and tools only; no API key or temperature; cut off, step limit "
+          "and failures counted")
+
+
 async def main():
     """Every test in one event loop: the async ones are awaited, the others called."""
     test_guard_no_false_alarms()
@@ -315,6 +418,7 @@ async def main():
     await test_empty_reply_retry()
     test_unfinished_and_ties()
     await test_weave_paths()
+    await test_claude_code()
     print("ALL OFFLINE TESTS PASSED")
 
 
