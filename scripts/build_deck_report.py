@@ -529,7 +529,7 @@ def blocks(fig_run: str, preset: str) -> list:
 2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
 3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, what the harness adds
 4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, where the money is
-5. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, the Forge AI loop in this project, and what Forge took off my hands
+5. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, the Forge AI loop in this project, what keeps a customer on CoreWeave, and what Forge took off my hands
 6. **Final remarks:** next steps
 7. **Appendix:** the libraries behind this report"""),
 
@@ -795,6 +795,13 @@ def blocks(fig_run: str, preset: str) -> list:
         note("Benefits paraphrased from coreweave.com/products/coreweave-forge, the launch blog and press release (Sept 30, "
              "2026); the last one is this project's experience. My first W&B project, built and benchmarked for this demo "
              "(not run in production)."),
+        # added: why a customer stays, from what builds up in the project over time
+        h2("What keeps a customer on CoreWeave: what accumulates over time"),
+        md("""- **The evaluation history:** every test set (their 100–150 questions, plus each mistake added later), every evaluation run, and the paired comparisons. That baseline is how they know whether a new model, prompt or provider is safe; rebuilding it elsewhere means losing the comparison with everything before
+- **The improvement loop, already wired up:** analyst corrections feed versioned training data, which feeds Serverless SFT, which feeds evaluation against the baseline, which feeds a deploy decision
+- **Lineage for audits:** for a customer who once restated a KPI, being able to show which data produced which model, and which evaluation approved it, is governance they would have to rebuild
+- **Monitoring in place:** the traces of production answers, the Monitor's flags, the Automations and their baselines, the dashboards their analysts and managers use
+- **Convenience on the inference side:** Serverless Inference serves their LoRA at the base model's price with nothing to deploy. Elsewhere they need a host that serves adapters at that price, and that isn't a given (Part 3)"""),
         # 31
         h2("What Forge took off my hands"),
         md("""- **Serverless SFT (used here):** fine-tuning with nothing to provision: register the model, submit the data, get a W&B run and a LoRA Artifact. *Here:* the job waited 1 h 30 min for its first step (jobs start in the order submitted), then trained 1 h 43 min on one GPU: about $4.60 at the list price of $2.70 per active GPU-hour.
