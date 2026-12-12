@@ -1,6 +1,6 @@
 """Offline checks for the 年度 guardrail, the cascade and pricing. No API key or network needed.
 
-Run: python tests/test_guard_cascade.py
+Run: python tests/test_agent.py
 A fake OpenAI client replays a fixed tool-calling episode (list_tables -> run_sql -> answer) with the SQL
 we choose, so the agent, voting, guardrail and cascade code run exactly as they do against a real model.
 

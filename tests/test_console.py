@@ -6,7 +6,7 @@ Case 2: it reads 年度 as the calendar year -> confident but blocked by the gua
 
 How: Streamlit's AppTest runs app/console.py headless, in this process, and clicks its widgets. The app imports the same
 ja_sql.agent module as this test, so replacing A.make_client here hands the app a fake client (FakeClient from
-tests/test_guard_cascade.py) that replays a scripted tool-calling episode with the SQL chosen here.
+tests/test_agent.py) that replays a scripted tool-calling episode with the SQL chosen here.
 It protects the live demo's main path (menus -> question -> 3 samples -> guardrail -> decision -> ground truth) and
 the defaults the demo relies on: the fine-tuned 27B on W&B Inference, thinking off, no self-hosted presets.
 """
@@ -22,13 +22,13 @@ os.environ["CONSOLE_NO_WEAVE"] = "1"
 # w_and_b_inference_defaults() removes it to check the default
 os.environ["CONSOLE_MODEL"] = "deepseek-v4.1-flash"
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "tests"))  # to reuse FakeClient from test_guard_cascade.py
+sys.path.insert(0, str(ROOT / "tests"))  # to reuse FakeClient from test_agent.py
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 import ja_sql.agent as A  # noqa: E402
 from ja_sql.questions import enumerate_questions  # noqa: E402
-from test_guard_cascade import FakeClient  # noqa: E402
+from test_agent import FakeClient  # noqa: E402
 
 # The console's default menu selection: fiscal year 2025, production volume, by plant.
 ROW = {r["key"]: r for r in enumerate_questions("factory", seed=0)}["fiscal_year|2025|qty|by_site"]
