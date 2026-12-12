@@ -1,7 +1,7 @@
 """Log results/ as the next version of the W&B Artifact pipeline-results, the one `make results` downloads.
 
-Run it after an analysis, so a fresh clone can rebuild every number of the report from exactly these files
-(`make report`). results/report.md itself is left out: it's what the clone rebuilds.
+Run it after an analysis, so a fresh clone can check every number of the report against exactly these files
+(`make report`).
 
 Usage: python scripts/log_results.py [--note "after the v3.1 analysis"]
 """
@@ -13,7 +13,6 @@ from _common import ENTITY, PROJECT, RESULTS, git_rev, require_entity
 
 # The other side of this upload: scripts/fetch_inputs.py downloads pipeline-results:latest into results/.
 # The docstring above doubles as the --help text (description=__doc__).
-SKIP = {"report.md"}  # matched by file name, in any subfolder
 
 
 def main() -> None:
@@ -22,9 +21,8 @@ def main() -> None:
     ap.add_argument("--note", default="")  # free text stored in the run's config and the version's metadata
     args = ap.parse_args()
     require_entity()
-    # every file under results/, subfolders included (lenient/, gate/, logs/, ...), but not report.md or hidden
-    # files such as .DS_Store
-    files = sorted(p for p in RESULTS.rglob("*") if p.is_file() and p.name not in SKIP and not p.name.startswith("."))
+    # every file under results/, subfolders included (lenient/, logs/, ...), but not hidden files such as .DS_Store
+    files = sorted(p for p in RESULTS.rglob("*") if p.is_file() and not p.name.startswith("."))
     # A short run that only uploads. Its job type keeps it apart from evaluation and training runs in the project,
     # and its config records the code revision at upload time.
     run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="results-upload", name="pipeline-results",

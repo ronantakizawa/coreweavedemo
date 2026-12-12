@@ -175,9 +175,12 @@ def main() -> None:
 
     print("\n4. Proposed next step")
     if bad and len(skip) > len(bad) / 2:  # one mistake makes most of the wrong answers
+        # taught on the training database, whose 遅延記録 -> 配送車 -> 倉庫 mirrors 停止記録 -> 設備 -> 工場: the factory
+        # schema stays test-only (make_measure_examples.py fixed an earlier mistake the same way)
         print("   Its wrong split answers sum downtime per plant by joining 停止記録 straight to 工場, skipping 設備. "
-              "One variable: add training examples that go 停止記録 -> 設備 -> 工場, retrain on Serverless SFT, "
-              "evaluate 3 runs, and run a paired test against "
+              "One variable: add training examples on the logistics database that sum delays per warehouse through "
+              "配送車 (遅延記録 -> 配送車 -> 倉庫, the same shape), retrain on Serverless SFT, evaluate 3 runs, and "
+              "run a paired test against "
               f"{label(best)}. The deploy decision stays: {label(best)} with the 年度 guardrail.")
     else:
         print("   The wrong answers have no single cause: read them by category in the per_question table next.")

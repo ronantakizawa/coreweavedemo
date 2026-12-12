@@ -1,20 +1,23 @@
-"""The W&B Report, the one the demo is presented from: the deck's story from the agenda to "Thank you!", in order.
+"""The W&B Report, the one the demo is presented from: the deck's story from the agenda to "Thank you!", in order,
+then an appendix.
 
 One section per slide, under the slide's title. Text is written out as short bullets. Every diagram and chart is
 drawn by W&B itself: report_figures.py turns the logged results into shapes, this script logs them as tables to the
 W&B run report-figures, and each panel draws one table with a custom-chart preset (a Vega-Lite spec). The training
 section is the training run's own data: W&B draws its logged curves live from the run (CoreWeave Serverless SFT), three
 rows of its training data, as the model saw them, are W&B tables logged to the same run as the figures (straight from
-the dataset Artifact), and the lineage links open the live graph from the data to the run, the LoRA and its
-evaluations. The report shows one fine-tuned model and its one training run.
+the dataset Artifact), as is the factory database's schema (read from data/factory.db), and the lineage links open
+the live graph from the data to the run, the LoRA and its evaluations. The report shows one fine-tuned model and its
+one training run.
 
 The text's numbers are written in, so check() first recomputes them from the logged results (results/,
 results/lenient/, results/training_run.json) and refuses to publish if any differ; the charts are computed from the
-same results. Every evaluation the report shows ran on W&B Inference (scripts/pipeline_coreweave.sh). The full analysis, with every number rebuilt from the results, is results/report.md (make report).
+same results. Every evaluation the report shows ran on W&B Inference (scripts/pipeline_coreweave.sh).
 
 Publishing (main()), in order: check the numbers; fetch the training run's numbers into results/training_run.json;
 download the training data Artifact for the three rows the report shows; check again, with the training run's numbers;
-draw the figures; save the custom-chart preset (or reuse it); log the figures and the rows to the report-figures run;
+draw the figures; save the custom-chart preset (or reuse it); log the figures, the rows and the factory schema to the
+report-figures run;
 wait until the server's run summary has every table; save the report (wandb_workspaces.reports.v2). It needs
 WANDB_ENTITY in .env. make report runs the dry run, and tests/test_report.py builds the blocks and runs check().
 
@@ -65,6 +68,12 @@ GLOSS = {"トランザクションのすべての日付と共有数を表示し�
          "2025年度の日用品の返品数は合計でいくつ？":
              "how many household goods were returned in fiscal 2025, April 2025 to March 2026?"}
 ROW_TABLE = "training_row_{}"  # summary key of each training row's table in the figures run, by source
+# The factory database the test asks about, as a table in the figures run: one line per database table. The
+# English names are written in: a table missing from SCHEMA_GLOSS stops the build.
+SCHEMA_TABLE, SCHEMA_COLUMNS = "factory_schema", ["Table", "Rows", "Columns", "Holds"]
+SCHEMA_GLOSS = {"工場": "plants", "製品": "products", "生産実績": "production", "設備": "equipment",
+                "停止記録": "downtime"}
+REPO = "https://github.com/ronantakizawa/coreweavedemo"  # the code behind the report
 # Result-name prefixes (report_figures): the fine-tuned 27B (S31: trained on sft-mix-v3.1), gpt-oss-120b, the base 27B.
 # Run t of the factory test is results/<prefix>_t<t>.jsonl; another test set adds its name: <prefix>-<set>_t<t>.jsonl.
 S31, BIG, BASE = F.FT_RUNS, F.BIG_RUNS, F.BASE_RUNS
@@ -345,10 +354,11 @@ def ensure_preset(api) -> str:
         return f"{ENTITY}/{name}"  # the ID create_custom_chart returns
 
 
-def log_figures(figs: dict, rows: list[dict], resume: str | None = None) -> str:
+def log_figures(figs: dict, rows: list[dict], schema: list[list], resume: str | None = None) -> str:
     """Log each figure as a table in the run's summary, where the report's charts read it (summaryTable): logging
-    a table to the history doesn't put it in the summary. The training rows go in as tables of their own, one turn a
-    line, which the report shows as W&B table panels. With resume, update that run instead of starting one."""
+    a table to the history doesn't put it in the summary. The training rows (one turn a line) and the factory schema
+    (factory_schema(), one database table a line) go in as tables of their own, which the report shows as W&B table
+    panels. With resume, update that run instead of starting one."""
     import wandb
     from report_figures import COLUMNS, ROW_COLUMNS
     # A new run, or with resume that run again (resume="must": fail rather than start a new run if the ID doesn't
@@ -360,8 +370,40 @@ def log_figures(figs: dict, rows: list[dict], resume: str | None = None) -> str:
     # each figure's shapes under its key (the panel's tableKey), then each training row's turns under ROW_TABLE
     run.summary.update({k: wandb.Table(columns=COLUMNS, data=f.table()) for k, f in figs.items()})
     run.summary.update({ROW_TABLE.format(r["source"]): wandb.Table(columns=ROW_COLUMNS, data=r["turns"]) for r in rows})
+    run.summary[SCHEMA_TABLE] = wandb.Table(columns=SCHEMA_COLUMNS, data=schema)
     run.finish()  # uploads everything; the server's copy of the summary catches up later (wait_for_tables())
     return run.id
+
+
+def factory_schema() -> list[list]:
+    """The factory database the test asks about (data/factory.db, from make data), one line per table: its name, row
+    count, columns and what it holds, all read from the database itself."""
+    import sqlite3
+    db = sqlite3.connect(f"file:{ROOT / 'data' / 'factory.db'}?mode=ro", uri=True)  # read-only; a missing file fails
+    one = lambda sql: db.execute(sql).fetchall()  # noqa: E731
+    plants = [n for (n,) in one('SELECT "工場名" FROM "工場" ORDER BY "工場ID"')]
+    kinds = one('SELECT "製品区分", COUNT(*) FROM "製品" GROUP BY 1 ORDER BY MIN("製品ID")')
+    first, last = one('SELECT MIN("生産日"), MAX("生産日") FROM "生産実績"')[0]
+    fy = lambda d: int(d[:4]) - (int(d[5:7]) < 4)  # noqa: E731  (年度: a fiscal year starts in April)
+    per_plant = {n for (n,) in one('SELECT COUNT(*) FROM "設備" GROUP BY "工場ID"')}
+    machines = [n for (n,) in one('SELECT "設備名" FROM "設備" GROUP BY 1 ORDER BY MIN("設備ID")')]
+    stop_first, stop_last = one('SELECT MIN("停止日"), MAX("停止日") FROM "停止記録"')[0]
+    causes = [c for (c,) in one('SELECT "原因" FROM "停止記録" GROUP BY 1 ORDER BY COUNT(*) DESC')]
+    holds = {
+        "工場": ", ".join(plants) + ", with their prefectures",
+        "製品": f"{sum(n for _, n in kinds)} products in {len(kinds)} categories (製品区分): "
+               + ", ".join(f"{k} {n}" for k, n in kinds),
+        "生産実績": f"daily output (生産数) and defects (不良数) per plant and product, {first} to {last} "
+                 f"(fiscal {fy(first)} to {fy(last)})",
+        "設備": f"{'-'.join(map(str, sorted(per_plant)))} machines per plant: " + ", ".join(machines),
+        "停止記録": f"machine stops: date, minutes (停止分) and cause, {stop_first} to {stop_last}; causes: "
+                 + ", ".join(causes),
+    }
+    out = []
+    for (t,) in one("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid"):  # in creation order
+        columns = ", ".join(r[1] for r in db.execute(f'PRAGMA table_info("{t}")'))
+        out.append([f"{t} ({SCHEMA_GLOSS[t]})", one(f'SELECT COUNT(*) FROM "{t}"')[0][0], columns, holds[t]])
+    return out
 
 
 def wait_for_tables(run_id: str, keys: list[str], timeout_s: int = 600) -> None:
@@ -448,11 +490,11 @@ def blocks(fig_run: str, preset: str) -> list:
         return wr.PanelGrid(runsets=[wr.Runset(E, P, "Training run", filters=f"ID == '{F.TRAINING_RUN}'")],
                             panels=panels, hide_run_sets=True)
 
-    def row_table(key: str, turns: int):
-        """A training row's table (one turn a line) as a W&B table panel over the figures run, tall enough for its
-        turns."""
-        # about 34 px a turn plus 120 px for the panel's header, in grid rows: at least 8, at most 14 (one screen)
-        h = min(14, max(8, math.ceil((34 * turns + 120) / ROW_PX)))
+    def row_table(key: str, lines: int):
+        """A table of the figures run (a training row, one turn a line; or the factory schema, one database table a
+        line) as a W&B table panel, tall enough for its lines."""
+        # about 34 px a line plus 120 px for the panel's header, in grid rows: at least 8, at most 14 (one screen)
+        h = min(14, max(8, math.ceil((34 * lines + 120) / ROW_PX)))
         # WeavePanelSummaryTable shows a table from the run's summary ("Weave" names W&B's panel system here, not the
         # Weave tracing toolkit)
         return wr.PanelGrid(runsets=[wr.Runset(E, P, "Report figures", query="",
@@ -485,10 +527,11 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("Agenda"),
         md("""1. **Project overview:** the business problem and why this project
 2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
-3. **Part 2: Evaluations and results:** the fine-tuned 27B vs gpt-oss-120b, unseen databases, what the harness adds
+3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, what the harness adds
 4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, where the money is
-5. **Part 4: Benefits of CoreWeave Forge:** the Forge AI loop in this project, and what Forge took off my hands
-6. **Final remarks:** next steps"""),
+5. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, the Forge AI loop in this project, and what Forge took off my hands
+6. **Final remarks:** next steps
+7. **Appendix:** the libraries behind this report"""),
 
         # Project overview: the project and its results on one slide (3), why it matters (4), the four parts (6)
         *part("Project overview"),
@@ -619,6 +662,14 @@ def blocks(fig_run: str, preset: str) -> list:
         # Part 2: the deploy decision (17), the fine-tuned 27B against gpt-oss-120b on the factory test (18) and on
         # unseen databases (19), safe automation per run (20), what the glossary (21) and the guardrail (22) add
         *part("Part 2: Evaluations and results", "The fine-tuned 27B against gpt-oss-120b, on the same questions"),
+        # added: what the test questions ask about, read from the database (factory_schema())
+        h2("The factory database behind the test"),
+        md("""- **What the questions ask about:** a synthetic SQLite database of a manufacturer, generated for this project with fixed seeds: plants, products, machines, daily production and machine downtime. The 117 test questions and the 27 probe phrasings ask about it
+- **Never in training:** besides Spider and BIRD, the training data uses a logistics database of the same shape (warehouses, goods, shipments, delivery vehicles, delays); the factory database stays out, so the test measures what carries over to a database the model was never trained on
+- **How the agent reads it:** through its three tools only: list_tables, get_schema (the CREATE statement and 3 sample rows) and run_sql (read-only, at most 20 rows). Table and column names are Japanese, as in a Japanese company's own database"""),
+        row_table(SCHEMA_TABLE, 5),
+        note("Read from data/factory.db when the report is published (scripts/make_data.py builds it; make data). The "
+             "fiscal year (年度) runs April to March."),
         # 17
         h2("Benchmark: which configuration to deploy"),
         chart("fig_benchmark"),
@@ -712,6 +763,19 @@ def blocks(fig_run: str, preset: str) -> list:
         # 28
         # Part 4: the Forge AI loop in this project (29), Forge's benefits here (30), what Forge took off my hands (31)
         *part("Part 4: Benefits of CoreWeave Forge"),
+        # added: every CoreWeave tool this project used, how, and where in the code and the report
+        h2("CoreWeave tools we used, and where"),
+        md("""- **Serverless Inference (W&B Inference):** every model call in this report: the agent's 3 samples a question from gpt-oss-120b and Qwen3.8-27B, the fine-tuned LoRA called by its W&B Artifact name, and the LLM judges. *Where:* `src/ja_sql/models.py` (the models), `src/ja_sql/agent.py` (the client), `scripts/run_eval.py`; Parts 2 and 3
+- **Serverless SFT, through OpenPipe ART:** the LoRA fine-tune of Qwen3.8-27B on sft-mix-v3.1, one job. *Where:* `scripts/train_sft_serverless.py`; Part 1
+- **W&B runs:** every evaluation (summary metrics and a per-question table), the training run, the lenient re-scoring, the paired comparisons, and the run that holds this report's figures. *Where:* `run_eval.py`, `rescore_lenient.py`, `compare.py`; Parts 1 and 2
+- **Artifacts and lineage:** the training data, the test sets, the logged results and the LoRA, which Serverless SFT stores in CoreWeave's US region; the lineage runs from the training data to the training run, the LoRA and the evaluations that loaded it. *Where:* `log_data.py`, `build_mix.py`, `extend_mix.py`, `log_results.py`; Part 1
+- **Reports and custom charts:** this report, built in code; every figure is a Vega-Lite custom chart over a table logged to a W&B run. *Where:* `build_deck_report.py`, `report_figures.py`
+- **Saved workspace views:** the deploy decision and the training run. *Where:* `setup_workspaces.py`; the training run's view is linked in Part 1
+- **Automations that prompt ARIA:** 7 regression gates on the evaluation runs (accuracy, escalations, guardrail blocks, latency, API errors, judge precision, failed runs). *Where:* `setup_alerts.py`
+- **W&B MCP server:** Claude Code reads the runs and traces through the hosted server. *Where:* `.mcp.json`; `mcp_loop.py` replays the questions, with the answers in `docs/mcp_loop_output.txt`
+- **Weave:** traces of every agent step (the Agents view) and the agent as a weave.Model (`agent.py`); evaluations with custom scorers (`run_eval.py`, `scorers.py`); the 年度 guardrail as a scorer (`calendar_guard.py`); a Monitor with an LLM judge on live traffic (`setup_monitors.py`, `simulate_traffic.py`); the test questions as a Weave Dataset (`log_data.py`); analysts' feedback on answers (`app/console.py`)
+- **Not used here:** Registry, Sweeps, Agent Lens, Model Distillation"""),
+        p(["The code: ", wr.Link("github.com/ronantakizawa/coreweavedemo", REPO), " (scripts/ unless a path says otherwise)."]),
         # 29
         h2("This project runs the CoreWeave Forge AI loop end to end"),
         chart("fig_loop"),
@@ -726,9 +790,11 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Confidence on your own workload:** evaluate before shipping and keep checking while it runs. *Here:* the factory test, a probe of new phrasings and 3 unseen databases; paired tests decide; 7 Automations watch for regressions and prompt ARIA.
 - **Production behavior feeds the next version:** flagged traces become training data and release-gate evaluations. *Here:* a repeated mistake seen in the evaluation rows (summing downtime for defects) became 42 targeted training examples and a probe of 27 new phrasings that checks it.
 - **Open to any model, framework and cloud:** connect workloads wherever they run, keep assets portable. *Here:* open-weight models (Qwen3.8-27B, gpt-oss-120b), trained on Serverless SFT and served on W&B Inference, all tracked in Forge; the LoRA is a plain PEFT file in a W&B Artifact, so it isn't tied to one server.
-- **Guardrails and agents on the same data:** scorers that block outputs; agents that read your runs. *Here:* the 年度 check runs as a Weave scorer on each draft (0 false alarms on 390 gold queries); Claude Code answered questions over the W&B MCP server."""),
+- **Guardrails and agents on the same data:** scorers that block outputs; agents that read your runs. *Here:* the 年度 check runs as a Weave scorer on each draft (0 false alarms on 390 gold queries); Claude Code answered questions over the W&B MCP server.
+- **No infrastructure or GPU knowledge needed:** managed fine-tuning and inference leave no GPUs to choose, no drivers and no training or serving stack to run, so any AI engineer, or a developer moving into AI, can train and serve a model with Python and an API key. *Here:* one script (train_sft_serverless.py) submitted the training data and got back a W&B run and a LoRA Artifact; the LoRA was then called by its name through the same API as every other model, with no deployment step."""),
         note("Benefits paraphrased from coreweave.com/products/coreweave-forge, the launch blog and press release (Sept 30, "
-             "2026). My first W&B project, built and benchmarked for this demo (not run in production)."),
+             "2026); the last one is this project's experience. My first W&B project, built and benchmarked for this demo "
+             "(not run in production)."),
         # 31
         h2("What Forge took off my hands"),
         md("""- **Serverless SFT (used here):** fine-tuning with nothing to provision: register the model, submit the data, get a W&B run and a LoRA Artifact. *Here:* the job waited 1 h 30 min for its first step (jobs start in the order submitted), then trained 1 h 43 min on one GPU: about $4.60 at the list price of $2.70 per active GPU-hour.
@@ -754,6 +820,19 @@ def blocks(fig_run: str, preset: str) -> list:
         *part("Thank you!"),
         p("Ronan Takizawa"),
         p("W&B Demo Project"),
+
+        # added: the libraries behind the report, with the versions in requirements.lock
+        *part("Appendix"),
+        h2("Libraries behind this report"),
+        md("""- **W&B:** wandb 0.31.3 (runs, Artifacts, Automations, the public API), weave 0.54.1 (traces, evaluations, scorers, the Monitor), wandb-workspaces 0.4.14 (this report and the saved views, in code)
+- **Training:** openpipe-art 0.5.24 (the Serverless SFT job)
+- **Model calls:** openai 2.54.0 (the OpenAI-compatible client for W&B Inference); httpx 0.29.0 (the MCP client and W&B GraphQL calls)
+- **SQL:** sqlite3 from Python's standard library (the databases and every query); sqlglot 30.39.0 (parsing SQL to build the training mix)
+- **Data:** datasets 5.2.0, huggingface-hub 2.6.0 and pyarrow 26.0.1 (Hugging Face downloads and the BIRD-SQL-Japanese dataset); gdown 6.5.2 (the Spider databases from Google Drive)
+- **Translation bake-off:** unbabel-comet (COMET) and sacrebleu (chrF), in an environment of their own
+- **Statistics:** McNemar's test and the Wilson intervals are this project's own code (src/ja_sql/stats.py, on Python's math and random)
+- **Tooling:** Python 3.12, uv 0.9.7 (environments), ruff (lint), python-dotenv 1.2.4 (settings from .env), GitHub Actions (the offline tests)"""),
+        note("Every package with its exact version, dependencies included: requirements.lock in the repository."),
     ]
 
 
@@ -816,9 +895,9 @@ def main() -> None:
     preset = ensure_preset(api)
     print("preset:", preset)
     rows = F.training_rows()
-    fig_run = log_figures(figs, rows, resume=args.figures_run)
-    # every figure's table and every training row's table must be on the server before the report points at them
-    wait_for_tables(fig_run, sorted(figs) + [ROW_TABLE.format(r["source"]) for r in rows])
+    fig_run = log_figures(figs, rows, factory_schema(), resume=args.figures_run)
+    # every table the report shows must be on the server before the report points at it
+    wait_for_tables(fig_run, sorted(figs) + [ROW_TABLE.format(r["source"]) for r in rows] + [SCHEMA_TABLE])
     print("report:", save(blocks(fig_run, preset)))
 
 

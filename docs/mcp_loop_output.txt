@@ -30,4 +30,4 @@
    => the loss is healthy, but it has no validation set: the factory test and the unseen databases decide.
 
 4. Proposed next step
-   Its wrong split answers sum downtime per plant by joining 停止記録 straight to 工場, skipping 設備. One variable: add training examples that go 停止記録 -> 設備 -> 工場, retrain on Serverless SFT, evaluate 3 runs, and run a paired test against gpt-oss-120b + glossary. The deploy decision stays: gpt-oss-120b + glossary with the 年度 guardrail.
+   Its wrong split answers sum downtime per plant by joining 停止記録 straight to 工場, skipping 設備. One variable: add training examples on the logistics database that sum delays per warehouse through 配送車 (遅延記録 -> 配送車 -> 倉庫, the same shape), retrain on Serverless SFT, evaluate 3 runs, and run a paired test against gpt-oss-120b + glossary. The deploy decision stays: gpt-oss-120b + glossary with the 年度 guardrail.

@@ -49,9 +49,9 @@ def test_realias_keeps_meaning():
 
 
 def test_deck_report_follows_the_deck():
-    # the W&B Report tells the deck's story from the agenda to "Thank you!", one section per slide; every figure is a
-    # W&B custom chart over the figures run, and the training run's curves are native W&B charts over that run itself;
-    # no screenshots, no markdown tables, nothing self-hosted (SELF_HOSTED)
+    # the W&B Report tells the deck's story from the agenda to "Thank you!", one section per slide, then an appendix;
+    # every figure is a W&B custom chart over the figures run, and the training run's curves are native W&B charts over
+    # that run itself; no screenshots, no markdown tables, nothing self-hosted (SELF_HOSTED)
     import wandb_workspaces.reports.v2 as wr
     import report_figures as F
     blocks = D.blocks("abc123", "ent/report-figure-x")  # built offline: a made-up figures run ID and chart preset
@@ -59,9 +59,13 @@ def test_deck_report_follows_the_deck():
     parts = [b.text for b in blocks if isinstance(b, wr.H1)]
     assert parts == ["Project overview", "Part 1: The agent and the fine-tuned model", "Part 2: Evaluations and results",
                      "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge",
-                     "Final Remarks", "Thank you!"], parts
+                     "Final Remarks", "Thank you!", "Appendix"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 24 and slides[-1] == "What we'd do next", slides
+    assert len(slides) == 27 and slides[-1] == "Libraries behind this report", slides
+    # the added sections open their parts: the database before its results, the tools before the benefits
+    assert slides.index("The factory database behind the test") + 1 == slides.index("Benchmark: which configuration to deploy")
+    assert (slides.index("CoreWeave tools we used, and where") + 1
+            == slides.index("This project runs the CoreWeave Forge AI loop end to end"))
     assert not any(s.startswith("Inference architecture") for s in slides)  # taken out for now
     assert "What changed from the plan, and why" not in slides and "Product feedback" not in slides
     glossary, guardrail = "The glossary: what 年度 means, in six lines", "年度 guardrail: agreeing on the wrong period escalates"
@@ -73,10 +77,10 @@ def test_deck_report_follows_the_deck():
     grids = [g for g in blocks if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
-    # three training rows as W&B tables (not markdown tables), one per row, over the figures run
+    # three training rows, then the factory schema, as W&B tables (not markdown tables) over the figures run
     tables = [g for g in grids if isinstance(g.panels[0], wr.WeavePanelSummaryTable)]
-    rows = F.training_rows()  # empty without the local copy of the dataset Artifact: then no tables
-    assert [g.panels[0].table_name for g in tables] == [D.ROW_TABLE.format(r["source"]) for r in rows]
+    rows = F.training_rows()  # empty without the local copy of the dataset Artifact: then no row tables
+    assert [g.panels[0].table_name for g in tables] == [D.ROW_TABLE.format(r["source"]) for r in rows] + [D.SCHEMA_TABLE]
     assert len(rows) in (0, 3) and all(len(g.panels) == 1 and g.hide_run_sets
                                        and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in tables)
     assert all(r["turns"][0][1] == "tools" and r["turns"][1][1] == "system" for r in rows)  # as the model saw them
@@ -92,6 +96,19 @@ def test_deck_report_follows_the_deck():
     assert "|---" not in text and not self_hosted_words(text), self_hosted_words(text)
     md = "\n".join(b.text for b in blocks if isinstance(b, wr.MarkdownBlock))
     assert "\\$0.00082" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
+
+
+def test_factory_schema():
+    """The factory database's table in the report, read from data/factory.db (make data; make test builds it)."""
+    if not (ROOT / "data" / "factory.db").exists():
+        print("skip: no data/factory.db (make data)")
+        return
+    schema = D.factory_schema()
+    assert all(len(r) == len(D.SCHEMA_COLUMNS) for r in schema)
+    assert [(r[0], r[1]) for r in schema] == [("工場 (plants)", 5), ("製品 (products)", 8), ("生産実績 (production)", 3288),
+                                         ("設備 (equipment)", 20), ("停止記録 (downtime)", 665)], schema
+    assert schema[4][2] == "記録ID, 設備ID, 停止日, 停止分, 原因"
+    assert "2023-04-01 to 2026-03-31 (fiscal 2023 to 2025)" in schema[2][3] and "3 categories" in schema[1][3]
 
 
 def test_figures():
