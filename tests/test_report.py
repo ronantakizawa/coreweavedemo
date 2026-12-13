@@ -61,7 +61,10 @@ def test_deck_report_follows_the_deck():
                      "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!", "Appendix"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 28 and slides[-1] == "Libraries behind this report", slides
+    assert len(slides) == 30 and slides[-1] == "Libraries behind this report", slides
+    # the appendix: the agent's three tools, where the data comes from, then the libraries
+    assert slides[-3:] == ["The agent's three tools", "Where the training and test data come from",
+                           "Libraries behind this report"], slides[-3:]
     # the closed model (Claude Haiku 5.5 through Claude Code) ends Part 2, after the harness sections
     assert (slides.index("What the guardrail did") + 1
             == slides.index("Open vs closed: Claude Haiku 5.5 trails both open models on this harness"))
