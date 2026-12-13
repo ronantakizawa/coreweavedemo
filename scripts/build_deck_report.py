@@ -81,7 +81,22 @@ CLOSED_COLUMNS = ["Configuration", "Served by", "Factory accuracy, exact columns
                   "Safe automation, exact columns", "Safe automation, answer contained",
                   "Unseen databases, answer contained: manufacturing · Spider dev · BIRD dev",
                   "AI cost per 1,000 factory questions", "Median time a factory question"]
-REPO = "https://github.com/ronantakizawa/coreweavedemo"  # the code behind the report
+# How an answer's SQL is matched with the gold SQL (src/ja_sql/sqlcheck.py), as a table in the figures run: one line
+# per rule, each accepting more than the one before. check() tests each claim on small results.
+SCORING_TABLE, SCORING_COLUMNS = "scoring_rules", ["Rule", "Accepts", "Used for"]
+SCORING_RULES = [
+    ["same_result", "same rows, same columns, same column order", "the building block of same_result_lenient"],
+    ["same_result_lenient",
+     "also columns in another order (up to 4 columns), and a names-only answer to a top-k question",
+     'the score run_eval.py records on every test set ("strict" and "exact columns" in this report), and the vote: '
+     "whether two samples agree (row order ignored)"],
+    ["result_contains",
+     "also extra columns, as long as some of the answer's columns reproduce the gold result exactly",
+     'rescore_lenient.py\'s "answer contained" score ("lenient" in this report): Spider dev, BIRD dev with its '
+     "flagged questions, manufacturing, and the factory test in the open-vs-closed comparison; rescore_stated.py: "
+     "the SQL Haiku's answers state"],
+]
+REPO ="https://github.com/ronantakizawa/coreweavedemo"  # the code behind the report
 # Result-name prefixes (report_figures): the fine-tuned 27B (S31: trained on sft-mix-v3.1), gpt-oss-120b, the base 27B.
 # Run t of the factory test is results/<prefix>_t<t>.jsonl; another test set adds its name: <prefix>-<set>_t<t>.jsonl.
 S31, BIG, BASE = F.FT_RUNS, F.BIG_RUNS, F.BASE_RUNS
@@ -415,6 +430,26 @@ def check() -> None:
                 0),
                ("appendix, data: synthetic share of the training examples, %", [6.5], [100 * synthetic / train_total],
                 pct)]
+    # Appendix: the scoring rules (SCORING_RULES): what each rule accepts, tried on small results, and who uses which
+    import rescore_lenient
+    import rescore_stated
+    from ja_sql import agent, scorers
+    from ja_sql.sqlcheck import result_contains, results_agree, same_result, same_result_lenient
+    gold, swapped, extra = [(1, "a"), (2, "b")], [("a", 1), ("b", 2)], [(1, "a", 9), (2, "b", 9)]
+    four, five = [(0, 1, 2, 3)], [(0, 1, 2, 3, 4)]  # one row each, compared with its columns reversed
+    top, names = [("x", 10), ("y", 7)], [("x",), ("y",)]  # a top-k result (names, then totals), and the names alone
+    checks += [("appendix, scoring: same_result, swapped columns; lenient: swapped columns, 4 wide, 5 wide; names only, "
+                "top-k, other; extra columns; result_contains: extra columns", [0, 1, 1, 0, 1, 0, 0, 1],
+                [same_result(gold, swapped, False), same_result_lenient(gold, swapped, False),
+                 same_result_lenient(four, [r[::-1] for r in four], False),
+                 same_result_lenient(five, [r[::-1] for r in five], False),
+                 same_result_lenient(top, names, True, "topk"), same_result_lenient(top, names, True),
+                 same_result_lenient(gold, extra, False), result_contains(gold, extra, False)], 0),
+               ("appendix, scoring, used by: run_eval's scorer; the vote, rows and columns in any order; "
+                "rescore_lenient; rescore_stated", [1, 1, 1, 1, 1],
+                [scorers.same_result_lenient is same_result_lenient, agent.results_agree is results_agree,
+                 results_agree(gold, swapped[::-1]), rescore_lenient.contains is result_contains,
+                 rescore_stated.result_contains is result_contains], 0)]
     # A group fails when any number is off by more than its tolerance (the 1e-9 absorbs float error)
     bad =[(label, want, [round(g, 4) for g in got]) for label, want, got, tol in checks
            if any(w is None or abs(g - w) > tol + 1e-9 for g, w in zip(got, want))]  # None: not filled in yet
@@ -452,9 +487,9 @@ def ensure_preset(api) -> str:
 def log_figures(figs: dict, rows: list[dict], schema: list[list], closed: list[list], resume: str | None = None) -> str:
     """Log each figure as a table in the run's summary, where the report's charts read it (summaryTable): logging
     a table to the history doesn't put it in the summary. The training rows (one turn a line), the factory schema
-    (factory_schema(), one database table a line) and the closed-model comparison (closed_table(), one configuration
-    a line) go in as tables of their own, which the report shows as W&B table panels. With resume, update that run
-    instead of starting one."""
+    (factory_schema(), one database table a line), the closed-model comparison (closed_table(), one configuration
+    a line) and the scoring rules (SCORING_RULES, one rule a line) go in as tables of their own, which the report
+    shows as W&B table panels. With resume, update that run instead of starting one."""
     import wandb
     from report_figures import COLUMNS, ROW_COLUMNS
     # A new run, or with resume that run again (resume="must": fail rather than start a new run if the ID doesn't
@@ -468,6 +503,7 @@ def log_figures(figs: dict, rows: list[dict], schema: list[list], closed: list[l
     run.summary.update({ROW_TABLE.format(r["source"]): wandb.Table(columns=ROW_COLUMNS, data=r["turns"]) for r in rows})
     run.summary[SCHEMA_TABLE] = wandb.Table(columns=SCHEMA_COLUMNS, data=schema)
     run.summary[CLOSED_TABLE] = wandb.Table(columns=CLOSED_COLUMNS, data=closed)
+    run.summary[SCORING_TABLE] = wandb.Table(columns=SCORING_COLUMNS, data=SCORING_RULES)
     run.finish()  # uploads everything; the server's copy of the summary catches up later (wait_for_tables())
     return run.id
 
@@ -662,7 +698,7 @@ def blocks(fig_run: str, preset: str) -> list:
 4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, where the money is
 5. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, what keeps a customer on CoreWeave, and what Forge took off my hands
 6. **Final remarks:** next steps
-7. **Appendix:** the agent's three tools, where the training and test data come from, and the libraries behind this report"""),
+7. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, and the libraries behind this report"""),
 
         # Project overview: the project and its results on one slide (3), why it matters (4), the four parts (6)
         *part("Project overview"),
@@ -972,8 +1008,8 @@ def blocks(fig_run: str, preset: str) -> list:
         p("Ronan Takizawa"),
         p("W&B Demo Project"),
 
-        # added: the agent's three tools, where the data comes from (fig_data_sources), and the libraries behind the
-        # report with the versions in requirements.lock
+        # added: the agent's three tools, where the data comes from (fig_data_sources), how an answer is scored
+        # (SCORING_RULES) and the libraries behind the report with the versions in requirements.lock
         *part("Appendix"),
         h2("The agent's three tools"),
         md("""- **list_tables():** no arguments; returns the database's table names
@@ -989,6 +1025,14 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Every training example is a scripted episode:** list_tables, get_schema, run_sql with the correct SQL, then an answer, written by our code with the real tool outputs. A model wrote none of it except BIRD's translated questions"""),
         note("Counts from results/mix_v3_stats.json, data/sft_measure_v31.jsonl and the test sets in data/ "
              "(report_figures.data_sources). × 5: the training data holds each of those examples 5 times."),
+        h2("How an answer is scored against the gold SQL"),
+        p("Both queries run again on the read-only database, and their results are compared, never the SQL text. "
+          "Each rule accepts more than the one before."),
+        row_table(SCORING_TABLE, 3),
+        md("""- **Under every rule:** an answer without SQL, or whose SQL fails, is wrong; floats compare to 4 decimals, and 1 equals 1.0
+- **Row order** counts only for ordered questions: the factory's top-k questions, and on Spider and BIRD a gold query with ORDER BY"""),
+        note("Defined in src/ja_sql/sqlcheck.py. run_eval.py scores with scorers.execution_accuracy; the vote uses "
+             "sqlcheck.results_agree."),
         h2("Libraries behind this report"),
         md("""- **W&B:** wandb 0.31.3 (runs, Artifacts, Automations, the public API), weave 0.54.1 (traces, evaluations, scorers, the Monitor), wandb-workspaces 0.4.14 (this report and the saved views, in code)
 - **Training:** openpipe-art 0.5.24 (the Serverless SFT job)
@@ -1063,7 +1107,8 @@ def main() -> None:
     rows = F.training_rows()
     fig_run = log_figures(figs, rows, factory_schema(), closed_table(), resume=args.figures_run)
     # every table the report shows must be on the server before the report points at it
-    wait_for_tables(fig_run, sorted(figs) + [ROW_TABLE.format(r["source"]) for r in rows] + [SCHEMA_TABLE, CLOSED_TABLE])
+    wait_for_tables(fig_run, sorted(figs) + [ROW_TABLE.format(r["source"]) for r in rows]
+                    + [SCHEMA_TABLE, CLOSED_TABLE, SCORING_TABLE])
     print("report:", save(blocks(fig_run, preset)))
 
 

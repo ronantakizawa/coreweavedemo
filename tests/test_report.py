@@ -61,10 +61,10 @@ def test_deck_report_follows_the_deck():
                      "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!", "Appendix"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 30 and slides[-1] == "Libraries behind this report", slides
-    # the appendix: the agent's three tools, where the data comes from, then the libraries
-    assert slides[-3:] == ["The agent's three tools", "Where the training and test data come from",
-                           "Libraries behind this report"], slides[-3:]
+    assert len(slides) == 31 and slides[-1] == "Libraries behind this report", slides
+    # the appendix: the agent's three tools, where the data comes from, how an answer is scored, then the libraries
+    assert slides[-4:] == ["The agent's three tools", "Where the training and test data come from",
+                           "How an answer is scored against the gold SQL", "Libraries behind this report"], slides[-4:]
     # the closed model (Claude Haiku 5.5 through Claude Code) ends Part 2, after the harness sections
     assert (slides.index("What the guardrail did") + 1
             == slides.index("Open vs closed: Claude Haiku 5.5 trails both open models on this harness"))
@@ -86,12 +86,12 @@ def test_deck_report_follows_the_deck():
     grids = [g for g in blocks if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
-    # three training rows, the factory schema, then the open-vs-closed comparison, as W&B tables (not markdown
-    # tables) over the figures run
+    # three training rows, the factory schema, the open-vs-closed comparison, then the scoring rules, as W&B tables
+    # (not markdown tables) over the figures run
     tables = [g for g in grids if isinstance(g.panels[0], wr.WeavePanelSummaryTable)]
     rows = F.training_rows()  # empty without the local copy of the dataset Artifact: then no row tables
     assert ([g.panels[0].table_name for g in tables]
-            == [D.ROW_TABLE.format(r["source"]) for r in rows] + [D.SCHEMA_TABLE, D.CLOSED_TABLE])
+            == [D.ROW_TABLE.format(r["source"]) for r in rows] + [D.SCHEMA_TABLE, D.CLOSED_TABLE, D.SCORING_TABLE])
     assert len(rows) in (0, 3) and all(len(g.panels) == 1 and g.hide_run_sets
                                        and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in tables)
     assert all(r["turns"][0][1] == "tools" and r["turns"][1][1] == "system" for r in rows)  # as the model saw them
