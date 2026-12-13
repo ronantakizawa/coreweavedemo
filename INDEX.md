@@ -106,7 +106,7 @@ Every file in the repository, one line each. The [README](README.md) says how to
 | [setup_monitors.py](scripts/setup_monitors.py) | The Weave Monitor on production traffic, judged by an LLM on W&B Inference |
 | [simulate_traffic.py](scripts/simulate_traffic.py) | Sends simulated production questions through the agent, traced for the Agents view |
 | [setup_alerts.py](scripts/setup_alerts.py) | W&B Automations: regression gates on the evaluation runs, each with a prompt for ARIA |
-| [setup_workspaces.py](scripts/setup_workspaces.py) | The demo's saved workspace views: the deploy decision, and training the student |
+| [setup_workspaces.py](scripts/setup_workspaces.py) | The demo's saved workspace views: the deploy decision, and training the fine-tuned model |
 | [link_registry.py](scripts/link_registry.py) | Links the LoRA (alias `candidate`) and its training and test data into the organization's W&B Registry |
 | [mcp_loop.py](scripts/mcp_loop.py) | The demo's W&B MCP loop, rehearsed: an engineer's questions, answered with the MCP tool calls an agent makes |
 

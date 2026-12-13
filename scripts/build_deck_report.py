@@ -999,11 +999,11 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""- **More evaluation:** even with no wrong answers, 117 questions only bound the wrong rate at ~3%; showing 1% needs ~380 with no errors; start with 50–100 questions the customer's staff write
 - **Choose thresholds on other questions:** choose on run 1, report on runs 2 and 3
 - **Start on the customer's questions:** draft-for-analyst mode on a new database until an evaluation on their own questions meets the limit
-- **A cheaper student:** the same data on a 3B-active model (Qwen3.6-35B-A3B, also on Serverless SFT), to bring the cost per question near gpt-oss-120b's
+- **A cheaper fine-tuned model:** the same data on a 3B-active model (Qwen3.6-35B-A3B, also on Serverless SFT), to bring the cost per question near gpt-oss-120b's
 - **Fewer split answers:** training examples for the questions where the 27B's samples disagree (Weave shows them)
 - **A second look at the closed model:** score the SQL each answer states, and give Haiku a prompt of its own (exact columns, end on the answer query)
 - **Production:** gpt-oss-120b on Serverless Inference with the harness on every answer (the fine-tuned LoRA once it automates as much), Agent Lens scoring live traffic, corrected escalations back into training data
-- **Scale:** Serverless SFT for the next students; on a customer's own GPUs, the same training multi-node on SUNK"""),
+- **Scale:** Serverless SFT for the next models; on a customer's own GPUs, the same training multi-node on SUNK"""),
         # 35
         *part("Thank you!"),
         p("Ronan Takizawa"),

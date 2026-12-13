@@ -2,7 +2,7 @@
 
   Demo 1 - Deploy decision     the factory-test evaluation runs on W&B Inference, grouped by configuration
                                (preset + glossary): business outcome, 年度 guardrail, health (latency, errors, judge)
-  Demo 2 - Training the student
+  Demo 2 - Training the fine-tuned model
                                the fine-tuned model's training run on CoreWeave Serverless SFT (the report shows one
                                model and one run): loss, learning rate, grad norm, throughput, memory, GPU metrics
 
@@ -84,7 +84,7 @@ def views() -> list:
     # exponential smoothing (0.8) for the noisy per-step curves, with the raw line still drawn
     smooth = {"smoothing_factor": 0.8, "smoothing_type": "exponential", "smoothing_show_original": True}
     training = ws.Workspace(
-        entity=E, project=P, name="Demo 2 - Training the student",
+        entity=E, project=P, name="Demo 2 - Training the fine-tuned model",
         runset_settings=ws.RunsetSettings(filters=f"Metric('ID') == '{TRAINING_RUN}'"),  # one run, by its run ID
         sections=[
             ws.Section(name="Loss", is_open=True, panels=[
