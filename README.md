@@ -150,7 +150,7 @@ The main paths. [INDEX.md](INDEX.md) lists every file, one line each.
 | `app/` | The live console and its business-case page (Streamlit) |
 | `scripts/make_data.py`, `make_sft_v2.py`, `make_measure_examples.py`, `build_mix.py`, `extend_mix.py`, `build_flagged_dev.py` | The data: synthetic databases and training data, the v3 mix and test sets, v3.1's examples |
 | `scripts/fetch_inputs.py`, `log_data.py`, `log_results.py` | Getting the data and results, and versioning them as W&B Artifacts |
-| `scripts/run_eval.py`, `pipeline_coreweave.sh`, `rescore_lenient.py`, `compare.py`, `flagged_dev_report.py` | Evaluations on W&B Inference, lenient re-scoring, paired tests |
+| `scripts/run_eval.py`, `pipeline_coreweave.sh`, `rescore_lenient.py`, `rescore_grounded.py`, `compare.py`, `flagged_dev_report.py` | Evaluations on W&B Inference, lenient re-scoring, grounding re-scored from the Weave traces, paired tests |
 | `src/ja_sql/claude_code_agent.py`, `scripts/pipeline_claude_code.sh`, `rescore_stated.py` | The closed-model comparison: Claude Haiku 5.5 as headless Claude Code sessions with our prompt and tools; its answers' stated SQL re-scored |
 | `scripts/train_sft_serverless.py` | Fine-tuning on Serverless SFT (OpenPipe ART) |
 | `scripts/setup_monitors.py`, `simulate_traffic.py`, `setup_alerts.py`, `setup_workspaces.py`, `link_registry.py` | The Monitor, production traffic, Automations, saved views, Registry |

@@ -96,6 +96,13 @@ SCORING_RULES = [
      "flagged questions, manufacturing, and the factory test in the open-vs-closed comparison; rescore_stated.py: "
      "the SQL Haiku's answers state"],
 ]
+# Comparing two evaluations on Weave's comparison page, as a table in the figures run: two different tests side by
+# side, against the same test (compare_table())
+COMPARE_TABLE, COMPARE_COLUMNS = "compare_tests", ["Compared", "Two different tests", "The same test"]
+# The evaluations fig_compare shows, as Weave's comparison page links them: gpt-oss-120b (the baseline) and the
+# fine-tuned 27B, glossary on, run 1 (rescore_grounded.py prints the same IDs)
+COMPARE_EVALS = {"factory": ("01a2664d-c198-74fb-803e-e0baec30fd23", "01a265be-5865-7c21-8a69-acc66fa1fcf7"),
+                 "spider": ("01a26664-7b22-7ee3-8db6-667714799abd", "01a265f8-ebd4-717a-8edc-c53bd7b9113b")}
 REPO ="https://github.com/ronantakizawa/coreweavedemo"  # the code behind the report
 # Result-name prefixes (report_figures): the fine-tuned 27B (S31: trained on sft-mix-v3.1), gpt-oss-120b, the base 27B.
 # Run t of the factory test is results/<prefix>_t<t>.jsonl; another test set adds its name: <prefix>-<set>_t<t>.jsonl.
@@ -410,6 +417,46 @@ def check() -> None:
                 0),
                ("closed, Haiku's evaluations: questions answered, $ at list prices", [3415, 18.81],
                 [len(haiku_all), sum(r["cost_usd"] for r in haiku_all)], 0.005)]
+    # Part 2, comparing evaluations in Weave: the table (compare_table()) and fig_compare's measures, run 1 of each on
+    # the factory test and Spider dev; grounded re-scored with the date fix (results/grounded/, rescore_grounded.py)
+    sp = "-spider_dev_ja"
+
+    def run1(m: str, test: str = "") -> list[dict]:
+        return rows(f"{m}{test}_t0")
+
+    def regrounded(m: str, test: str = "") -> list[dict]:
+        return read_jsonl(RESULTS / "grounded" / f"{m}{test}_t0.jsonl")
+
+    def share(recs: list[dict], key: str) -> float:  # %
+        return 100 * statistics.mean(r[key] for r in recs)
+
+    def per_q(m: str, test: str, f) -> float:  # a question's mean, run 1
+        return statistics.mean(f(r) for r in run1(m, test))
+
+    def contained(m: str) -> float:  # Spider dev, answer contained (rescore_lenient.py)
+        return acc(read_jsonl(RESULTS / "lenient" / f"{m}{sp}_t0.jsonl"))
+
+    tokens = lambda r: r["input_tokens"] + r["output_tokens"]  # noqa: E731 - input and output, 3 samples
+    checks += [("compare table, accuracy: gpt-oss without the glossary (factory), the fine-tuned 27B on BIRD dev's "
+                "flagged questions; then both on the factory test", [82.1, 27.9, 99.1, 95.7],
+                [acc(run1(F.BIG0_RUNS)), acc(run1(S31, "-bird_dev_ja_flagged")), acc(run1(BIG)), acc(run1(S31))], pct),
+               ("compare, Spider dev: exact columns, fine-tuned 27B, gpt-oss, the gap; the gap, answer contained",
+                [75.5, 54.2, 21.3, 6.8],
+                [acc(run1(S31, sp)), acc(run1(BIG, sp)), acc(run1(S31, sp)) - acc(run1(BIG, sp)),
+                 contained(S31) - contained(BIG)], pct),
+               ("compare, grounded re-scored: factory fine-tuned 27B, gpt-oss; Spider dev, the same; gpt-oss "
+                "factory as logged", [100.0, 98.3, 87.3, 84.3, 42.7],
+                [share(regrounded(S31), "grounded"), share(regrounded(BIG), "grounded"),
+                 share(regrounded(S31, sp), "grounded"), share(regrounded(BIG, sp), "grounded"),
+                 share(run1(BIG), "grounded")], pct),
+               ("compare, gpt-oss factory answers still flagged after the re-score", [2],
+                [sum(not r["grounded"] for r in regrounded(BIG))], 0),
+               ("compare, factory tokens a question, thousands: fine-tuned 27B, gpt-oss", [14.4, 17.8],
+                [per_q(S31, "", tokens) / 1000, per_q(BIG, "", tokens) / 1000], pct),
+               ("compare, factory: gpt-oss's extra tokens a question, %", [24],
+                [100 * (per_q(BIG, "", tokens) / per_q(S31, "", tokens) - 1)], 0.5),
+               ("compare, factory seconds a question: fine-tuned 27B, gpt-oss", [4.5, 9.9],
+                [per_q(S31, "", lambda r: r["latency_s"]), per_q(BIG, "", lambda r: r["latency_s"])], pct)]
     # Appendix: the agent's three tools, as defined (their names, run_sql's guard, the limits the tool descriptions
     # give the model), and where the data comes from (report_figures.data_sources, which fig_data_sources draws)
     from ja_sql.agent import TOOLS
@@ -484,12 +531,14 @@ def ensure_preset(api) -> str:
         return f"{ENTITY}/{name}"  # the ID create_custom_chart returns
 
 
-def log_figures(figs: dict, rows: list[dict], schema: list[list], closed: list[list], resume: str | None = None) -> str:
+def log_figures(figs: dict, rows: list[dict], schema: list[list], closed: list[list], compare: list[list],
+                resume: str | None = None) -> str:
     """Log each figure as a table in the run's summary, where the report's charts read it (summaryTable): logging
     a table to the history doesn't put it in the summary. The training rows (one turn a line), the factory schema
     (factory_schema(), one database table a line), the closed-model comparison (closed_table(), one configuration
-    a line) and the scoring rules (SCORING_RULES, one rule a line) go in as tables of their own, which the report
-    shows as W&B table panels. With resume, update that run instead of starting one."""
+    a line), the two ways to compare evaluations (compare_table(), one side a line) and the scoring rules
+    (SCORING_RULES, one rule a line) go in as tables of their own, which the report shows as W&B table panels. With
+    resume, update that run instead of starting one."""
     import wandb
     from report_figures import COLUMNS, ROW_COLUMNS
     # A new run, or with resume that run again (resume="must": fail rather than start a new run if the ID doesn't
@@ -503,6 +552,7 @@ def log_figures(figs: dict, rows: list[dict], schema: list[list], closed: list[l
     run.summary.update({ROW_TABLE.format(r["source"]): wandb.Table(columns=ROW_COLUMNS, data=r["turns"]) for r in rows})
     run.summary[SCHEMA_TABLE] = wandb.Table(columns=SCHEMA_COLUMNS, data=schema)
     run.summary[CLOSED_TABLE] = wandb.Table(columns=CLOSED_COLUMNS, data=closed)
+    run.summary[COMPARE_TABLE] = wandb.Table(columns=COMPARE_COLUMNS, data=compare)
     run.summary[SCORING_TABLE] = wandb.Table(columns=SCORING_COLUMNS, data=SCORING_RULES)
     run.finish()  # uploads everything; the server's copy of the summary catches up later (wait_for_tables())
     return run.id
@@ -540,6 +590,24 @@ def closed_table() -> list[list]:
     return [[name, where, *(f"{c[name][k]:.1f}%" for k in ("acc_exact", "acc_contained", "safe_exact", "safe_contained")),
              " · ".join(f"{x:.1f}%" for x in c[name]["unseen"]), f"${1000 * c[name]['usd']:.2f}",
              f"{c[name]['median_s']:.1f} s"] for name, _, where in CLOSED_CONFIGS]
+
+
+def compare_table() -> list[list]:
+    """What each side of a Weave comparison was, and its accuracy, as table lines: two different tests (gpt-oss-120b
+    without the glossary on the factory test, the fine-tuned 27B on BIRD dev's 43 flagged questions) against the same
+    test (both on the factory test with the glossary). Run 1 of each."""
+    def acc(name: str) -> float:
+        return 100 * statistics.mean(r["correct"] for r in read_jsonl(RESULTS / f"{name}_t0.jsonl"))
+    mixed, same = (acc(F.BIG0_RUNS), acc(f"{S31}-bird_dev_ja_flagged")), (acc(BIG), acc(S31))
+    return [["gpt-oss-120b", "factory test, glossary off", "factory test, glossary on"],
+            ["fine-tuned 27B", "BIRD dev's 43 flagged questions, glossary on", "factory test, glossary on"],
+            ["Accuracy: gpt-oss-120b vs fine-tuned 27B", *(f"{a:.1f}% vs {b:.1f}%" for a, b in (mixed, same))]]
+
+
+def compare_page(evals: tuple[str, str]) -> str:
+    """Weave's comparison page of two evaluation calls (the first is the baseline), on its summary tab."""
+    return (f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/weave/compare-evaluations"
+            f"?evaluationCallIds=%5B%22{evals[0]}%22%2C%22{evals[1]}%22%5D&tab=summary")
 
 
 def factory_schema() -> list[list]:
@@ -694,7 +762,7 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("Agenda"),
         md("""1. **Project overview:** the business problem and why this project
 2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
-3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, what the harness adds, and a closed model (Claude Haiku 5.5) on the same harness
+3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, comparing evaluations in Weave, what the harness adds, and a closed model (Claude Haiku 5.5) on the same harness
 4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, where the money is
 5. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, what keeps a customer on CoreWeave, and what Forge took off my hands
 6. **Final remarks:** next steps
@@ -869,6 +937,25 @@ def blocks(fig_run: str, preset: str) -> list:
         note("One run per model per database (t0). Paired test = McNemar on the same questions (src/ja_sql/stats.py). "
              "Lenient = the answer's columns, in some order, reproduce the gold rows exactly (scripts/rescore_lenient.py). "
              "BIRD is machine-translated."),
+        # added: comparing evaluations in Weave, only on the same test (compare_table()), and the comparison page's
+        # measures for the two models (fig_compare), drawn from the same results
+        h2("Comparing evaluations in Weave: only on the same test"),
+        md("Weave's comparison page puts any two evaluations side by side, so it compares models only when both ran the "
+           "same test with the same settings. On two different tests, the gap is the tests', not the models':"),
+        row_table(COMPARE_TABLE, 3),
+        chart("fig_compare"),
+        p(["Live in Weave: ", wr.Link("the factory test", compare_page(COMPARE_EVALS["factory"])), " and ",
+           wr.Link("Spider dev", compare_page(COMPARE_EVALS["spider"])),
+           ", gpt-oss-120b against the fine-tuned 27B with Weave's own charts."]),
+        md("""- **Accuracy:** on the factory test, 99.1% vs 95.7% in this run (98.6% vs 97.7% over 3 runs: a tie). On Spider dev, Weave's score (exact columns) puts the fine-tuned 27B 21.3 points ahead; with the answer contained, 6.8 points. Most of that gap is the benchmark's answer format, which the 27B was trained on
+- **Grounded:** both models state only numbers their queries returned in almost every answer: 100% and 98.3% on the factory test, 87.3% and 84.3% on Spider dev. Weave's page shows 42.7% for gpt-oss-120b on the factory test: the first version of the check read the dates in its answers (2024-04-01 から 2025-03-31) as numbers. The check is fixed, and the answers logged in Weave are re-scored
+- **Tokens and time:** gpt-oss-120b uses 24% more tokens a question on the factory test (17.8k vs 14.4k) and takes 9.9 s against 4.5 s. Fewer tokens don't make the fine-tuned 27B cheaper: a dense 27B costs more a token (Part 3)"""),
+        note("Run 1 (t0) of each, glossary on, 3 samples a question. Answer contained: scripts/rescore_lenient.py. "
+             "Grounded: every number an answer states is in its query result, years and 1 to 12 aside (answer_grounded "
+             "in src/ja_sql/scorers.py), re-scored by scripts/rescore_grounded.py; the 2 gpt-oss answers still flagged "
+             "state figures the final query didn't return (a rate's two counts, a ratio worked out in the answer). "
+             "Tokens: input and output, all 3 samples. Weave's Cost column prices tokens from its own table, not W&B "
+             "Inference's list prices, so its dollars differ from Part 3's."),
         # 20
         h2("Safe automation: gpt-oss-120b automates more in two of three runs"),
         chart("fig_safe_runs"),
@@ -1106,10 +1193,10 @@ def main() -> None:
     preset = ensure_preset(api)
     print("preset:", preset)
     rows = F.training_rows()
-    fig_run = log_figures(figs, rows, factory_schema(), closed_table(), resume=args.figures_run)
+    fig_run = log_figures(figs, rows, factory_schema(), closed_table(), compare_table(), resume=args.figures_run)
     # every table the report shows must be on the server before the report points at it
     wait_for_tables(fig_run, sorted(figs) + [ROW_TABLE.format(r["source"]) for r in rows]
-                    + [SCHEMA_TABLE, CLOSED_TABLE, SCORING_TABLE])
+                    + [SCHEMA_TABLE, CLOSED_TABLE, COMPARE_TABLE, SCORING_TABLE])
     print("report:", save(blocks(fig_run, preset)))
 
 

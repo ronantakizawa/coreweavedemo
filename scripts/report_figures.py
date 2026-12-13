@@ -7,19 +7,20 @@ shapes render identically in the report and in a local preview (preview(), vl-co
 
 Charts are computed from the logged results (numbers()), diagrams are written out below. Colors follow the reference
 data-viz palette, validated: in every chart whose series are the models (fig_factory_runs, fig_safe_runs, fig_unseen,
-fig_cost), the fine-tuned 27B, gpt-oss-120b and the untrained 27B keep one color each (categorical slots 1-3);
-"setting off / on" comparisons (glossary, guardrail) use a light/dark step of one hue (ordinal). Other charts reuse
-these colors for other things: fig_benchmark's segments are outcomes (safe automation in V31's blue), fig_bakeoff's
-bars are translators (the chosen one in V31; the others, gpt-oss-120b included, in the light blue OFF), and
-fig_data_sources' bars are data origins (ORIGINS: made by our code in V31, public with human Japanese in BIG, public in
-our machine translation in BASE).
+fig_compare, fig_cost), the fine-tuned 27B, gpt-oss-120b and the untrained 27B keep one color each (categorical slots
+1-3); "setting off / on" comparisons (glossary, guardrail) use a light/dark step of one hue (ordinal). Other charts
+reuse these colors for other things: fig_benchmark's segments are outcomes (safe automation in V31's blue),
+fig_bakeoff's bars are translators (the chosen one in V31; the others, gpt-oss-120b included, in the light blue OFF),
+and fig_data_sources' bars are data origins (ORIGINS: made by our code in V31, public with human Japanese in BIG, public
+in our machine translation in BASE).
 
 Where it fits: build_deck_report.py imports this module. It draws every figure with draw_all(numbers()), saves spec()
 as the custom-chart preset, fetches the training run's numbers with training_run() (saved as results/training_run.json)
 and shows the training rows training_rows() picks. numbers() reads the evaluation records run_eval.py wrote to results/
 (scripts/pipeline_coreweave.sh runs them; make results downloads them), their lenient re-scores in results/lenient/
-(rescore_lenient.py), results/translate/bakeoff.json, business_assumptions.json and prices.json; data_sources(), for
-fig_data_sources, reads results/mix_v3_stats.json and the test sets in data/. tests/test_report.py checks the figures
+(rescore_lenient.py), the grounding re-scores in results/grounded/ (rescore_grounded.py),
+results/translate/bakeoff.json, business_assumptions.json and prices.json; data_sources(), for fig_data_sources, reads
+results/mix_v3_stats.json and the test sets in data/. tests/test_report.py checks the figures
 offline: their sizes, colors and shapes, and that every label fits.
 
 Run directly, it only makes a local preview, in two environments (see preview()):
@@ -472,6 +473,35 @@ def fig_unseen(d: dict) -> Fig:
     return f
 
 
+def fig_compare(d: dict) -> Fig:
+    """The fine-tuned 27B and gpt-oss-120b as Weave's evaluation comparison page shows them, run 1 on the factory test
+    and Spider dev: four small charts (accuracy, answers grounded, tokens and seconds a question) under one legend.
+    Spider dev's accuracy also with the answer contained, the score the rest of the report uses."""
+    f = Fig(1000, 450)
+    series = [(N31, V31), (NBIG, BIG)]
+    c, names = d["compare"], ((N31, "v31"), (NBIG, "big"))
+    legend(f, 0, 10, series)
+    f.text(1000, 10, "Run 1 of each model, glossary on", size=12, color=MUTED, align="right")
+    tests = (("Factory test\n117 questions", "factory"), ("Spider dev\n981 questions", "spider"))
+
+    def val(measure: str) -> dict:  # (category, model name) → the measure, on both tests
+        return {(cat, name): c[test][key][measure] for cat, test in tests for name, key in names}
+
+    accuracy = {("Factory test\nexact columns", name): c["factory"][key]["acc"] for name, key in names}
+    accuracy |= {("Spider dev\nexact columns", name): c["spider"][key]["acc"] for name, key in names}
+    accuracy |= {("Spider dev\nanswer contained", name): d["unseen"]["spider_dev_ja"][key] for name, key in names}
+    vbars(f, 0, 34, 470, 200, list(dict.fromkeys(cat for cat, _ in accuracy)), series, accuracy, pct, vmax=100,
+          title="Execution accuracy", show_legend=False)
+    cats = [cat for cat, _ in tests]
+    vbars(f, 530, 34, 470, 200, cats, series, val("grounded"), pct, vmax=100,
+          title="Answers grounded: every number stated is in the result", show_legend=False)
+    vbars(f, 0, 250, 470, 200, cats, series, val("tokens"), lambda v: f"{v / 1000:.1f}k",
+          title="Tokens a question (3 samples)", show_legend=False)
+    vbars(f, 530, 250, 470, 200, cats, series, val("seconds"), lambda v: f"{v:.1f} s",
+          title="Seconds a question", show_legend=False)
+    return f
+
+
 def fig_safe_runs(d: dict) -> Fig:
     """Safe automation per factory run (answered automatically and correctly at the 1% wrong limit), both models."""
     f = Fig(1000, 290)
@@ -685,6 +715,18 @@ def numbers(results: Path = RESULTS) -> dict:
     d["unseen"] = {split: {key: acc(read_jsonl(results / "lenient" / f"{m}-{split}_t0.jsonl"))
                            for key, m in (("base", base), ("v31", s31), ("big", big))}
                    for split in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja")}
+    # fig_compare: the measures of Weave's evaluation comparison page, run 1 of each model on the factory test and
+    # Spider dev: execution accuracy (exact columns, Weave's score), the share of answers grounded (re-scored with the
+    # date fix: results/grounded/, rescore_grounded.py), tokens a question (input and output, 3 samples) and seconds
+    d["compare"] = {}
+    for test, suffix in (("factory", ""), ("spider", "-spider_dev_ja")):
+        for key, m in (("v31", s31), ("big", big)):
+            recs = read_jsonl(results / f"{m}{suffix}_t0.jsonl")
+            regrounded = read_jsonl(results / "grounded" / f"{m}{suffix}_t0.jsonl")
+            d["compare"].setdefault(test, {})[key] = {
+                "acc": acc(recs), "grounded": 100 * mean([r["grounded"] for r in regrounded]),
+                "tokens": mean([r["input_tokens"] + r["output_tokens"] for r in recs]),
+                "seconds": mean([r["latency_s"] for r in recs])}
     # fig_glossary: gpt-oss-120b's first run without (g0) and with (g1) the glossary; accuracy per question category
     g0, g1 = runs[big0][0], runs[big][0]
     by = {}
@@ -863,7 +905,7 @@ FIGURES = {"fig_training": (fig_training, False),
            "fig_bakeoff": (fig_bakeoff, True),
            "fig_training_run": (lambda d: fig_training_run(d["training_run"]), True),
            "fig_benchmark": (fig_benchmark, True), "fig_factory_runs": (fig_factory_runs, True),
-           "fig_unseen": (fig_unseen, True), "fig_safe_runs": (fig_safe_runs, True),
+           "fig_unseen": (fig_unseen, True), "fig_compare": (fig_compare, True), "fig_safe_runs": (fig_safe_runs, True),
            "fig_glossary": (fig_glossary, True), "fig_guard_effect": (fig_guard_effect, True),
            "fig_cost": (fig_cost, True), "fig_case": (fig_case, True), "fig_cards": (fig_cards, True),
            "fig_data_sources": (fig_data_sources, True)}
@@ -872,7 +914,8 @@ FIGURES = {"fig_training": (fig_training, False),
 SIZES = {"fig_training": (1000, 590), "fig_agreement": (1000, 150),
          "fig_guardrail": (1000, 372), "fig_bakeoff": (1000, 170),
          "fig_training_run": (1000, 180), "fig_benchmark": (1000, 268), "fig_factory_runs": (1000, 300),
-         "fig_unseen": (1000, 320), "fig_safe_runs": (1000, 290), "fig_glossary": (1000, 320),
+         "fig_unseen": (1000, 320), "fig_compare": (1000, 450), "fig_safe_runs": (1000, 290),
+         "fig_glossary": (1000, 320),
          "fig_guard_effect": (1000, 300), "fig_cost": (1000, 210), "fig_case": (1000, 250), "fig_cards": (1000, 200),
          "fig_data_sources": (1000, 352)}
 

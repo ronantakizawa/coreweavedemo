@@ -11,7 +11,7 @@
 #     the untrained model with thinking on (the Qwen presets ask for it off: the training data has no reasoning), 1 run
 #   factory_probe (27 new phrasings): fine-tuned, 3 runs
 #   manufacturing_ja, spider_dev_ja, bird_dev_ja, bird_dev_ja_flagged: the three models, 1 run each
-# then the lenient rescoring and the paired tests.
+# then the lenient rescoring, the grounding re-score and the paired tests.
 #
 # Usage: V3DB=~/v3db scripts/pipeline_coreweave.sh [> results/logs/coreweave.log 2>&1]
 #   V3DB: the test databases (BIRD dev, works_cycles, beer_factory, Spider dev); CONC: concurrent questions (6).
@@ -104,6 +104,9 @@ done
 # counts when its result contains the gold result. It runs SQL again, hence --db-root.
 step $PY scripts/rescore_lenient.py \
   $R/{$FT,$BASE,$BIG}$G-{manufacturing_ja,spider_dev_ja,bird_dev_ja,bird_dev_ja_flagged}_t0.jsonl --db-root "$V3DB" --log
+# Grounding re-scored with answer_grounded's date fix, from the answers kept in Weave: the factory test and Spider
+# dev, run 1, gpt-oss-120b and the fine-tuned model (the comparison the W&B Report shows). Writes results/grounded/.
+step $PY scripts/rescore_grounded.py {$BIG,$FT}${G}_t0 {$BIG,$FT}${G}-spider_dev_ja_t0
 # Per factory trial: the paired test of gpt-oss-120b (A) vs the fine-tuned model (B) on the same questions (logged
 # to W&B for trial 0 only)
 for t in 0 1 2; do

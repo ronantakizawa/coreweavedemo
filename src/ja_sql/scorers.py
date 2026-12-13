@@ -12,7 +12,14 @@ from .agent import db_path
 from .sqlcheck import nontrivial, run_sql, same_result_lenient
 
 _DATE = re.compile(r"'(\d{4}-\d{2}-\d{2})'")  # a quoted full date in SQL
-_NUM = re.compile(r"-?\d[\d,]*(?:\.\d+)?")  # a number in prose: a sign, thousands commas, decimals (-1,234.5)
+# a number in prose: a sign, thousands commas, decimals (-1,234.5). A "-" right after a digit separates a range
+# (4月1-15日), so it isn't read as a minus sign, and a match never starts inside a decimal.
+_NUM = re.compile(r"(?<![\d.])-?\d[\d,]*(?:\.\d+)?")
+# a date in prose: 2024-04-01 with any dash models write (ASCII, or U+2010-U+2013 such as the non-breaking
+# hyphen gpt-oss-120b uses) or a slash, and 2024年4月1日 / 4月1日, spaces allowed (2025年3月 31日) and a range of
+# days included (4月1-15日, 4月1〜15日)
+_PROSE_DATE = re.compile(r"\d{4}[-/\u2010-\u2013]\d{1,2}[-/\u2010-\u2013]\d{1,2}"
+                         r"|(?:\d{4}\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}(?:\s*[-~〜～\u2010-\u2013]\s*\d{1,2})?\s*日")
 
 
 def failure_type(output: dict, gold_sql: str, gold_rows, correct: bool) -> str:
@@ -68,14 +75,17 @@ def answer_grounded(output: dict) -> dict:
 
     Catches answers that state numbers the query never returned (hallucinated or mis-copied).
     The two skipped ranges are for months and quarter numbers (1..12) and years (2000..2100). Any value in them is
-    skipped, so a wrong count of 7 or a wrong total of 2,050 goes unchecked.
+    skipped, so a wrong count of 7 or a wrong total of 2,050 goes unchecked. Dates in the prose (2024-04-01,
+    2024年4月1日) are set aside first: read as numbers, a date's day (30, 31) is one the query never returned. Before
+    this, an answer stating its period as 「2024-04-01 から 2025-03-31」 (gpt-oss-120b writes non-breaking hyphens)
+    failed: 42.7% of gpt-oss-120b's factory answers were grounded, 98.3% with dates set aside (rescore_grounded.py).
     """
     # the model's own answer (even when a hand-off message replaced it), prose only: the SQL block after it holds
     # dates and constants
     answer = (output.get("auto_answer") or output.get("answer") or "").split("```")[0]
     values = {round(float(v), 4) for r in (output.get("rows") or []) for v in r if isinstance(v, (int, float))}
     values |= {round(v * 100, 2) for v in list(values)}  # allow a ratio quoted as a percentage
-    claimed = [n for n in _numbers(answer) if not (1 <= n <= 12 or 2000 <= n <= 2100)]
+    claimed = [n for n in _numbers(_PROSE_DATE.sub(" ", answer)) if not (1 <= n <= 12 or 2000 <= n <= 2100)]
     # a match within 0.005, or within 0.1% for large values, so rounding in the prose is fine
     unmatched = [n for n in claimed if not any(abs(n - v) <= max(0.005, abs(v) * 1e-3) for v in values)]
     return {"grounded": bool(answer) and not unmatched, "unmatched_numbers": unmatched[:5]}
