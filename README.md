@@ -101,6 +101,8 @@ Everything is billed to your account. The code's web links default to CoreWeave 
   questions, as the console does.
 - **Gates and views:** `scripts/setup_alerts.py` creates the 7 W&B Automations (regression gates on the evaluation
   runs), `scripts/setup_workspaces.py` the 2 saved workspace views.
+- **Registry:** `scripts/link_registry.py` links the LoRA (alias `candidate`) into your organization's Model
+  registry, and its training data and test sets into the Dataset registry.
 - **Every open-model evaluation in the report:** `make test-dbs`, set `V3DB=~/v3db` in `.env`, then
   `FT=trained scripts/pipeline_coreweave.sh` with your own LoRA. It checks each model with one request first, and a
   restart skips what's done.
@@ -151,7 +153,7 @@ The main paths. [INDEX.md](INDEX.md) lists every file, one line each.
 | `scripts/run_eval.py`, `pipeline_coreweave.sh`, `rescore_lenient.py`, `compare.py`, `flagged_dev_report.py` | Evaluations on W&B Inference, lenient re-scoring, paired tests |
 | `src/ja_sql/claude_code_agent.py`, `scripts/pipeline_claude_code.sh`, `rescore_stated.py` | The closed-model comparison: Claude Haiku 5.5 as headless Claude Code sessions with our prompt and tools; its answers' stated SQL re-scored |
 | `scripts/train_sft_serverless.py` | Fine-tuning on Serverless SFT (OpenPipe ART) |
-| `scripts/setup_monitors.py`, `simulate_traffic.py`, `setup_alerts.py`, `setup_workspaces.py` | The Monitor, production traffic, Automations, saved views |
+| `scripts/setup_monitors.py`, `simulate_traffic.py`, `setup_alerts.py`, `setup_workspaces.py`, `link_registry.py` | The Monitor, production traffic, Automations, saved views, Registry |
 | `scripts/mcp_loop.py`, `.mcp.json` | The W&B MCP server loop, rehearsed on the report's runs (`docs/mcp_loop_output.txt`) |
 | `scripts/build_deck_report.py`, `report_figures.py` | The W&B Report and its figures (W&B custom charts over logged tables) |
 | `scripts/score_translations.py`, `publish_hf_dataset.py`, `annotate_bird_ja.py` | The translation bake-off's scores, and BIRD-SQL-Japanese on Hugging Face |
