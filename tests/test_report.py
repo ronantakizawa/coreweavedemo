@@ -27,6 +27,12 @@ SELF_HOSTED = ("nebius", "h200", "vllm", "external gpu vendor", "the vm")
 METHOD_NAMES = ("mcnemar", "wilson", "bootstrap")
 
 
+def split_jargon(text: str) -> list[str]:
+    """Each standalone "dev" in a text, with some context: the benchmarks' tests go by their names (Spider, BIRD), never
+    by their split's (the user's call). Names in code (spider_dev_ja) and file paths don't count."""
+    return re.findall(r".{0,30}\bdev\b.{0,10}", text, re.I)
+
+
 def self_hosted_words(text: str) -> list[str]:
     """The SELF_HOSTED words a text contains, in any case."""
     return [w for w in SELF_HOSTED if w in text.lower()]
@@ -109,7 +115,7 @@ def test_deck_report_follows_the_deck():
     # the added sections open their parts (the database before its results, the tools before the benefits)
     assert slides.index("The factory database behind the test") + 1 == slides.index("Benchmark: every configuration on the factory test")
     # comparing evaluations in Weave follows the unseen databases, the last of the two models' results
-    unseen = ("Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on Spider dev, level on the other two; "
+    unseen = ("Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on Spider, level on the other two; "
               "Claude Haiku 5.5 trails both")
     assert slides.index(unseen) + 1 == slides.index("Comparing evaluations in Weave: only on the same test")
     assert (slides.index("CoreWeave tools we used, and where") + 1
@@ -128,10 +134,10 @@ def test_deck_report_follows_the_deck():
     grids = [g for g in flat if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
-    # the signals on live traffic and the scoring rules, as W&B tables (not markdown tables) over the figures run; none
-    # on the factory database, comparison or GPU slides
+    # the scoring rules, as a W&B table (not a markdown table) over the figures run; none on the factory database,
+    # comparison or GPU slides, nor the signals on live traffic (the user took that table out in W&B's editor)
     tables = [g for g in grids if isinstance(g.panels[0], wr.WeavePanelSummaryTable)]
-    assert [g.panels[0].table_name for g in tables] == [D.SIGNALS_TABLE, D.SCORING_TABLE]
+    assert [g.panels[0].table_name for g in tables] == [D.SCORING_TABLE]  # the signals table: logged, not shown
     assert all(len(g.panels) == 1 and g.hide_run_sets and g.runsets[0].filters == "Metric('ID') == 'abc123'"
                for g in tables)
     # the training row, when the dataset Artifact is downloaded: a conversation in bullets, not a table or raw JSON
@@ -151,6 +157,7 @@ def test_deck_report_follows_the_deck():
     text = "\n".join(str(b.text) for b in flat if hasattr(b, "text"))
     assert "|---" not in text and not self_hosted_words(text), self_hosted_words(text)
     assert not [w for w in METHOD_NAMES if w in text.lower()]  # p values, without naming the method
+    assert not split_jargon(text) and not split_jargon(json.dumps(D.SCORING_RULES)), split_jargon(text)
     # the message: the fine-tuned 27B has potential for customers with limited compute, not "deploy gpt-oss-120b"
     assert not [s for s in ("Deploy now", "deployed", "today's deployment", "deploy decision's") if s in text]
     assert "The fine-tuned 27B has potential for customers with limited compute" in text and "L40" in text
@@ -221,7 +228,7 @@ def test_figures():
         fig = build()
         assert (fig.w, fig.h) == F.SIZES[key], key
         assert all(0 <= r["x"] <= fig.w and 0 <= r["y"] <= fig.h for r in fig.rows), key
-        assert not any(self_hosted_words(r["text"]) for r in fig.rows), key
+        assert not any(self_hosted_words(r["text"]) or split_jargon(r["text"]) for r in fig.rows), key
         assert all(len(row) == len(F.COLUMNS) for row in fig.table())
         assert {r["fill"] for r in fig.rows} | {r["stroke"] for r in fig.rows} <= set(F.PALETTE), key
         assert {r["shape"] for r in fig.rows} - {""} <= set(F.SHAPES), key
@@ -257,7 +264,8 @@ def test_deck_numbers():
                    for f in figs.values() for r in f.rows)
     # nor do the W&B tables the report shows
     cells = json.dumps([signals, D.SCORING_RULES], ensure_ascii=False).lower()
-    assert not [w for w in METHOD_NAMES if w in cells]
+    assert not [w for w in METHOD_NAMES if w in cells] and not split_jargon(cells)
+    assert not [r["text"] for f in figs.values() for r in f.rows if split_jargon(r["text"])]
     assert {r["fill"] for f in figs.values() for r in f.rows} | {r["stroke"] for f in figs.values() for r in f.rows} \
         <= set(F.PALETTE)
     assert no_version_story("\n".join(r["text"] for f in figs.values() for r in f.rows))

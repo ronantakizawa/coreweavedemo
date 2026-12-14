@@ -24,9 +24,9 @@ every number in it from this repo, with no key. The open-model evaluations ran o
 - **The fine-tuned Qwen3.8-27B ties it on accuracy** (97.7% vs 98.6%, p = 0.58) but automates less (88.0%), at 10×
   the price per question. Fine-tuning takes the untrained 27B from 86.0% and no safe automation to 88.0% answered
   automatically and correctly.
-- **On databases never seen in training** (lenient scoring), the fine-tuned 27B is ahead of gpt-oss-120b on Spider dev
-  (76.0% vs 69.2%) and level on BIRD dev (53.2% vs 51.6%) and manufacturing (53.8% vs 50.7%). Fine-tuning adds 7 to
-  19 points on each.
+- **On databases never seen in training** (lenient scoring), the fine-tuned 27B is ahead of gpt-oss-120b on Spider
+  (76.0% vs 69.2%) and level on BIRD (53.2% vs 51.6%) and manufacturing (53.8% vs 50.7%). Fine-tuning adds 7 to 19
+  points on each.
 - **The glossary is the biggest lever:** gpt-oss-120b goes from 82.1% to 99.1% accuracy with it, Claude Haiku 5.5
   from 65.8% to 84.6% (answer contained); without it both read 「2024年度」 as the calendar year.
 - **A closed model on the same harness,** Claude Haiku 5.5 through Claude Code: 80.1% on the factory test with the

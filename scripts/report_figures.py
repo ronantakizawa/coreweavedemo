@@ -457,7 +457,7 @@ def fig_factory_runs(d: dict) -> Fig:
 def fig_unseen(d: dict) -> Fig:
     """Lenient accuracy of the four models on the three databases never seen in training (one run each)."""
     f = Fig(1000, 320)
-    cats = ["Manufacturing (560)", "Spider dev (981)", "BIRD dev (1,480)"]  # with each test set's question count
+    cats = ["Manufacturing (560)", "Spider (981)", "BIRD (1,480)"]  # with each test set's question count
     keys = ["manufacturing_ja", "spider_dev_ja", "bird_dev_ja"]
     series = [(NBASE, BASE), (N31, V31), (NBIG, BIG), (NHAIKU, HAIKU)]
     # (category, model name) → accuracy; the names pair with numbers()'s keys base, v31, big, haiku in series order
@@ -479,11 +479,11 @@ def fig_compare(d: dict) -> Fig:
     f.text(1000, 10, "Run 1 of each model, glossary on", size=12, color=MUTED, align="right")
     # (category, test, measure): accuracy under both rules on both tests
     acc = (("Factory test\nexact columns", "factory", "acc"), ("Factory test\nanswer contained", "factory", "acc_contained"),
-           ("Spider dev\nexact columns", "spider", "acc"), ("Spider dev\nanswer contained", "spider", "acc_contained"))
+           ("Spider test\nexact columns", "spider", "acc"), ("Spider test\nanswer contained", "spider", "acc_contained"))
     accuracy = {(cat, name): c[test][key][m] for cat, test, m in acc for name, key in names}
     vbars(f, 0, 34, 1000, 210, [cat for cat, _, _ in acc], series, accuracy, pct, vmax=100,
           title="Execution accuracy", show_legend=False)
-    tests = (("Factory test\n117 questions", "factory"), ("Spider dev\n981 questions", "spider"))
+    tests = (("Factory test\n117 questions", "factory"), ("Spider test\n981 questions", "spider"))
     cats = [cat for cat, _ in tests]
     small = (("grounded", "Answers grounded", pct, 100), ("tokens", "Tokens a question (3 samples)",
                                                           lambda v: f"{v / 1000:.1f}k", None),
@@ -656,9 +656,9 @@ def data_sources(results: Path = RESULTS) -> dict:
              ("Targeted examples (logistics)", targeted * REPEAT, "ours", f"{targeted} × {REPEAT}")]
     sizes = {s: len(read_jsonl(ROOT / "data" / f"{s}.jsonl"))  # questions per test set
              for s in ("bird_dev_ja", "spider_dev_ja", "manufacturing_ja", "bird_dev_ja_flagged")}
-    tests = [("BIRD dev", sizes["bird_dev_ja"], "mt", ""), ("Spider dev", sizes["spider_dev_ja"], "people", ""),
+    tests = [("BIRD test", sizes["bird_dev_ja"], "mt", ""), ("Spider test", sizes["spider_dev_ja"], "people", ""),
              ("Manufacturing (2 BIRD databases)", sizes["manufacturing_ja"], "mt", ""),
-             ("BIRD dev, flagged translations", sizes["bird_dev_ja_flagged"], "mt", "")]
+             ("BIRD test, flagged translations", sizes["bird_dev_ja_flagged"], "mt", "")]
     return {"train": train, "tests": tests, "calendar": calendar, "targeted": targeted, "sizes": sizes}
 
 
