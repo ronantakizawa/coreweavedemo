@@ -23,6 +23,8 @@ import build_deck_report as D  # noqa: E402
 
 # The W&B Report shows the W&B Inference runs only: no GPU vendor and no self-hosted serving
 SELF_HOSTED = ("nebius", "h200", "vllm", "external gpu vendor", "the vm")
+# The report gives p values without naming the statistical methods behind them (the user's call)
+METHOD_NAMES = ("mcnemar", "wilson", "bootstrap")
 
 
 def self_hosted_words(text: str) -> list[str]:
@@ -123,7 +125,7 @@ def test_deck_report_follows_the_deck():
     assert all(3 <= g.panels[0].layout.h <= 14 for g in charts)  # each figure fits on one screen
     text = "\n".join(str(b.text) for b in blocks if hasattr(b, "text"))
     assert "|---" not in text and not self_hosted_words(text), self_hosted_words(text)
-    assert "mcnemar" not in text.lower()  # p values, without naming the test
+    assert not [w for w in METHOD_NAMES if w in text.lower()]  # p values, without naming the method
     md = "\n".join(b.text for b in blocks if isinstance(b, wr.MarkdownBlock))
     assert "\\$0.00082" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
 
@@ -169,7 +171,11 @@ def test_deck_numbers():
     import report_figures as F
     figs = F.draw_all(F.numbers())
     assert sorted(figs) == sorted(F.SIZES)
-    assert not any(self_hosted_words(r["text"]) or "mcnemar" in r["text"].lower() for f in figs.values() for r in f.rows)
+    assert not any(self_hosted_words(r["text"]) or any(w in r["text"].lower() for w in METHOD_NAMES)
+                   for f in figs.values() for r in f.rows)
+    # nor do the W&B tables the report shows
+    cells = json.dumps([D.closed_table(), D.compare_table(), signals, D.SCORING_RULES], ensure_ascii=False).lower()
+    assert not [w for w in METHOD_NAMES if w in cells]
     assert {r["fill"] for f in figs.values() for r in f.rows} | {r["stroke"] for f in figs.values() for r in f.rows} \
         <= set(F.PALETTE)
     assert no_version_story("\n".join(r["text"] for f in figs.values() for r in f.rows))

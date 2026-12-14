@@ -1331,7 +1331,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **SQL:** sqlite3 from Python's standard library (the databases and every query); sqlglot 30.39.0 (parsing SQL to build the training mix)
 - **Data:** datasets 5.2.0, huggingface-hub 2.6.0 and pyarrow 26.0.1 (Hugging Face downloads and the BIRD-SQL-Japanese dataset); gdown 6.5.2 (the Spider databases from Google Drive)
 - **Translation bake-off:** unbabel-comet (COMET) and sacrebleu (chrF), in an environment of their own
-- **Statistics:** the paired tests and the Wilson intervals are this project's own code (src/ja_sql/stats.py, on Python's math and random)
+- **Statistics:** the paired tests are this project's own code (src/ja_sql/stats.py, on Python's math module)
 - **Tooling:** Python 3.12, uv 0.9.7 (environments), ruff (lint), python-dotenv 1.2.4 (settings from .env), GitHub Actions (the offline tests)"""),
         note("Every package with its exact version, dependencies included: requirements.lock in the repository."),
     ]
