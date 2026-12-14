@@ -62,14 +62,19 @@ LORA_LINEAGE = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/artifacts/lora/ja-
 # The training data's Files tab (every row) and the training run's page
 DATA_FILES = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/artifacts/dataset/sft-mix-v3.1/v0/files"
 TRAINING_URL = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/runs/ja-sql-qwen38-27b"
-# English glosses of the training rows the report shows (report_figures.training_rows picks them): a newly picked row
-# without a gloss stops the build
-GLOSS = {"トランザクションのすべての日付と共有数を表示します。": "show the dates and share counts of all transactions",
-         "「BOUND CHEAPER」というタイトルの映画の出演俳優IDをリストアップしてください。":
-             "list the IDs of the actors in the film titled BOUND CHEAPER",
-         "2025年度の日用品の返品数は合計でいくつ？":
-             "how many household goods were returned in fiscal 2025, April 2025 to March 2026?"}
-ROW_TABLE = "training_row_{}"  # summary key of each training row's table in the figures run, by source
+# English glosses of the Japanese in the training row the report shows (report_figures.training_example picks it):
+# its question and the assistant's words. A newly picked row without a gloss stops the build (conversation_md())
+GLOSS = {"2025年度の日用品の返品数は合計でいくつ？":
+             "how many household goods were returned in fiscal 2025, April 2025 to March 2026?",
+         "カテゴリ は c の列なので、z ではなく c で参照します。": "the category column is on c, so refer to it through c, not z",
+         "結果は 2448 です。": "the result is 2,448",
+         "データベースのテーブル名一覧を返す。": "the database's table names",
+         "テーブルの CREATE 文とサンプル3行を返す。": "a table's CREATE statement and 3 sample rows",
+         "読み取り専用で SQLite の SELECT を実行し、最大20行を返す。": "runs a read-only SELECT, up to 20 rows"}
+CUT = 120  # the training row's tool results are cut at this many characters, with "…"
+# The two models on their own GPUs (prices_gpu.json): a W&B table in the figures run, one way to run them a line
+GPU_TABLE = "gpu_costs"
+GPU_COLUMNS = ["Where", "Fine-tuned 27B (8-bit, 31 GB)", "gpt-oss-120b (4-bit, 65 GB)", "Cheaper"]
 # The factory database the test asks about, as a table in the figures run: one line per database table. The
 # English names are written in: a table missing from SCHEMA_GLOSS stops the build.
 SCHEMA_TABLE, SCHEMA_COLUMNS = "factory_schema", ["Table", "Rows", "Columns", "Holds"]
@@ -136,6 +141,43 @@ UNSEEN_OPEN = [50.7, 69.2, 51.6, 53.8, 76.0, 53.2]
 # ~1,000 px wide panel, plus ~44 px for the panel's title bar.
 # ROW_PX is one grid row and its gap (32 + 16); chart() in blocks() turns a figure's size into rows.
 PANEL_PX, CHROME_PX, ROW_PX = 1000, 44, 48
+
+
+def conversation_md(ex: dict) -> str:
+    """A training row (report_figures.training_example()) as markdown bullets, one a turn, in the order the model saw
+    them: the tool definitions and the system prompt (the same in all 15,933 rows) summarized in English, then the
+    question, every tool call and result, and the answer. A tool call is written name(argument), the SQL as it ran; a
+    tool result is cut at CUT characters; the answer leaves out the SQL block that repeats its last query. Japanese text
+    gets its English gloss from GLOSS: a line without one stops the build with a KeyError."""
+    def code(t: str) -> str:  # inline code on one line, cut at CUT characters
+        t = " ".join(t.split())
+        return f"`{t if len(t) <= CUT else t[:CUT].rstrip() + ' …'}`"
+
+    def call(fn: dict) -> str:  # list_tables(), get_schema(出荷実績), run_sql(SELECT ...)
+        args = json.loads(fn["arguments"] or "{}")
+        return f"`{fn['name']}({', '.join(str(v) for v in args.values())})`"
+
+    def said(t: str) -> str:  # Japanese text, then its gloss
+        return f"{t} ({GLOSS[t]})"
+
+    tools = ", ".join(f"{t['function']['name']} ({GLOSS[t['function']['description']]})" for t in ex["tools"])
+    out = [f"- **Tools:** {tools}",
+           "- **System prompt:** a data analyst answering in Japanese: check the real tables and columns with the tools "
+           "and run the SQL before answering, then give the number and the SQL that produced it; and the business "
+           "calendar's rules: 年度 runs April to March, its halves and quarters, Reiwa years, rates as decimals"]
+    for m in ex["messages"]:
+        role, text = m["role"], m.get("content") or ""
+        if role == "system":
+            continue  # summarized above
+        if role == "user":
+            out.append(f"- **User:** {said(text)}")
+        elif role == "tool":
+            out.append(f"- **Tool result:** {code(text)}")
+        else:  # the assistant: its words (the answer without the SQL block it repeats), then its tool calls
+            words = text.split("```")[0].strip()
+            parts = ([said(words)] if words else []) + [call(tc["function"]) for tc in m.get("tool_calls") or []]
+            out.append(f"- **Assistant:** {', then '.join(parts)}" + (", and the SQL it ran" if "```" in text else ""))
+    return "\n".join(out)
 
 
 def check() -> None:
@@ -302,12 +344,10 @@ def check() -> None:
     checks.append(("the evaluations on W&B Inference: questions answered, $ at list prices", [10560, 87.54],
                    [len(evals), sum(r["cost_usd"] for r in evals)], 0.005))
     # the case for the fine-tuned 27B (its own section): exact-format accuracy on two more databases, speed, tokens,
-    # gpt-oss's empty replies, and the price per question on W&B Inference's list and on OpenRouter's
+    # gpt-oss's empty replies, and W&B Inference's price per token
     from ja_sql.models import load_prices, price_for
     listed = load_prices()
     wb = {m: price_for(i, listed) for m, i in ((S31, "Qwen/Qwen3.8-27B"), (BIG, "openai/gpt-oss-120b"))}
-    other = json.loads((ROOT / "prices_openrouter.json").read_text())
-    orp = {S31: other["Qwen/Qwen3.8-27B"], BIG: other["openai/gpt-oss-120b"]}
     fac = {m: [r for t in range(3) for r in rows(f"{m}_t{t}")] for m in (S31, BIG)}
     tok = {m: [sum(r[k] for r in fac[m]) / len(fac[m]) for k in ("input_tokens", "output_tokens")] for m in (S31, BIG)}
     med = {m: statistics.median(r["latency_s"] for r in fac[m]) for m in (S31, BIG)}
@@ -322,9 +362,34 @@ def check() -> None:
                ("case: % fewer tokens a question than gpt-oss, read and written", [14, 56],
                 [100 * (1 - tok[S31][i] / tok[BIG][i]) for i in (0, 1)], 0.5),
                ("case: W&B Inference's price per token, Qwen3.8-27B over gpt-oss, input and output", [13, 18],
-                [wb[S31][i] / wb[BIG][i] for i in (0, 1)], 0.5),
-               ("case: $ a question at OpenRouter's list prices: fine-tuned 27B, gpt-oss", [0.0017, 0.0022],
-                [(tok[m][0] * orp[m][0] + tok[m][1] * orp[m][1]) / 1e6 for m in (S31, BIG)], 0.00005)]
+                [wb[S31][i] / wb[BIG][i] for i in (0, 1)], 0.5)]
+    # the two models on their own GPUs (prices_gpu.json, its own section): a month of the cheapest CoreWeave GPU each
+    # fits on, the cheapest card on sale in Japan, the weights that decide the GPU, a month of W&B Inference to compare
+    g = json.loads((ROOT / "prices_gpu.json").read_text())
+    cw, jp, on, wt, hours = g["coreweave"], g["onprem_jpy"], g["runs_on"], g["weights_gb"], g["hours_per_month"]
+    us = g["onprem_usd_street"]
+    month = {k: cw[on[k]["coreweave"]] * hours for k in ("v31", "big")}
+    card = {k: jp[on[k]["onprem"]] for k in ("v31", "big")}
+    q = a["questions_per_month"]
+    checks += [("GPU: one CoreWeave GPU all month, $: fine-tuned 27B (L40), gpt-oss (A100)", [1935, 3095],
+                [month["v31"], month["big"]], 0.5),
+               ("GPU: the fine-tuned 27B cheaper by: CoreWeave, the card on-prem, the 72 GB card for gpt-oss",
+                [1.6, 1.8, 1.3], [month["big"] / month["v31"], card["big"] / card["v31"],
+                                  jp["RTX PRO 5000 Blackwell 72 GB"] / card["v31"]], 0.05),
+               ("GPU: cards on sale in Japan, ¥M: RTX PRO 5000 48 GB, RTX PRO 6000 Max-Q, DGX Spark, RTX PRO 5000 72 GB",
+                [1.39, 2.50, 1.55, 1.80], [jp[n] / 1e6 for n in ("RTX PRO 5000 Blackwell 48 GB",
+                                                                  "RTX PRO 6000 Blackwell Max-Q 96 GB", "DGX Spark 128 GB",
+                                                                  "RTX PRO 5000 Blackwell 72 GB")], 0.005),
+               ("GPU: US street prices, the card for gpt-oss over the 27B's, low and high", [1.8, 2.5],
+                [min(us[on["big"]["onprem"]]) / max(us[on["v31"]["onprem"]]),
+                 max(us[on["big"]["onprem"]]) / min(us[on["v31"]["onprem"]])], 0.05),
+               ("GPU: weights, GB: the 27B in 8 bits, in 16 bits; gpt-oss-120b", [31, 56, 65],
+                [wt["Qwen/Qwen3.8-27B-FP8"], wt["Qwen/Qwen3.8-27B"], wt["openai/gpt-oss-120b"]], 0.5),
+               ("GPU: W&B Inference a month at this volume, $: fine-tuned 27B, gpt-oss", [8.12, 0.82],
+                [cost[S31] * q, cost[BIG] * q], 0.005),
+               ("GPU: minutes between questions at this volume; the RTX PRO 6000 over its launch price, % more", [44, 87],
+                [hours * 60 / q, 100 * (g["rtx_pro_6000_list_usd"]["now"] / g["rtx_pro_6000_list_usd"]["launch"] - 1)],
+                0.5)]
     run_file = RESULTS / "training_run.json"  # written when publishing (report_figures.training_run)
     if run_file.exists():
         run = json.loads(run_file.read_text())
@@ -592,29 +657,30 @@ def ensure_preset(api) -> str:
         return f"{ENTITY}/{name}"  # the ID create_custom_chart returns
 
 
-def log_figures(figs: dict, rows: list[dict], schema: list[list], closed: list[list], compare: list[list],
-                signals: list[list], resume: str | None = None) -> str:
+def log_figures(figs: dict, schema: list[list], closed: list[list], compare: list[list], signals: list[list],
+                gpu: list[list], resume: str | None = None) -> str:
     """Log each figure as a table in the run's summary, where the report's charts read it (summaryTable): logging
-    a table to the history doesn't put it in the summary. The training rows (one turn a line), the factory schema
-    (factory_schema(), one database table a line), the closed-model comparison (closed_table(), one configuration
-    a line), the two ways to compare evaluations (compare_table(), one side a line), the signals on live traffic
-    (signals_table(), one signal a line) and the scoring rules (SCORING_RULES, one rule a line) go in as tables of
-    their own, which the report shows as W&B table panels. With resume, update that run instead of starting one."""
+    a table to the history doesn't put it in the summary. The factory schema (factory_schema(), one database table a
+    line), the closed-model comparison (closed_table(), one configuration a line), the two ways to compare evaluations
+    (compare_table(), one side a line), the signals on live traffic (signals_table(), one signal a line), the GPU
+    costs (gpu_table(), one way to run the models a line) and the scoring rules (SCORING_RULES, one rule a line) go in
+    as tables of their own, which the report shows as W&B table panels. With resume, update that run instead of
+    starting one."""
     import wandb
-    from report_figures import COLUMNS, ROW_COLUMNS
+    from report_figures import COLUMNS
     # A new run, or with resume that run again (resume="must": fail rather than start a new run if the ID doesn't
     # exist). entity None: the account's default entity. The config records the figures, the script that drew them
     # and the preset that draws them in the report.
     run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="report-figures", name="report-figures",
                      id=resume, resume="must" if resume else None,
                      config={"figures": sorted(figs), "drawn_by": "scripts/report_figures.py", "preset": preset_name()})
-    # each figure's shapes under its key (the panel's tableKey), then each training row's turns under ROW_TABLE
+    # each figure's shapes under its key (the panel's tableKey)
     run.summary.update({k: wandb.Table(columns=COLUMNS, data=f.table()) for k, f in figs.items()})
-    run.summary.update({ROW_TABLE.format(r["source"]): wandb.Table(columns=ROW_COLUMNS, data=r["turns"]) for r in rows})
     run.summary[SCHEMA_TABLE] = wandb.Table(columns=SCHEMA_COLUMNS, data=schema)
     run.summary[CLOSED_TABLE] = wandb.Table(columns=CLOSED_COLUMNS, data=closed)
     run.summary[COMPARE_TABLE] = wandb.Table(columns=COMPARE_COLUMNS, data=compare)
     run.summary[SIGNALS_TABLE] = wandb.Table(columns=SIGNALS_COLUMNS, data=signals)
+    run.summary[GPU_TABLE] = wandb.Table(columns=GPU_COLUMNS, data=gpu)
     run.summary[SCORING_TABLE] = wandb.Table(columns=SCORING_COLUMNS, data=SCORING_RULES)
     run.finish()  # uploads everything; the server's copy of the summary catches up later (wait_for_tables())
     return run.id
@@ -716,6 +782,35 @@ def signals_table() -> list[list]:
          f"above {s['p95_gate_s']:.0f} s", f"the factory test: {min(p95):.1f} to {max(p95):.1f} s over 3 runs",
          f"{s['p95_latency_s']:.1f} s"],
     ]
+
+
+def gpu_table() -> list[list]:
+    """The two models on their own GPUs (prices_gpu.json) as table lines: a month of the cheapest CoreWeave GPU each
+    fits on, at its single-GPU inference price; the cheapest card on sale in Japan that holds each; and, to compare, a
+    month of this customer's questions on W&B Inference (each record's cost_usd averaged over the 3 factory runs, as
+    check() computes it)."""
+    from ja_sql.business import load_assumptions
+    g = json.loads((ROOT / "prices_gpu.json").read_text())
+    cw, jp, on, h = g["coreweave"], g["onprem_jpy"], g["runs_on"], g["hours_per_month"]
+    q = load_assumptions(ROOT / "business_assumptions.json")["questions_per_month"]
+    cost = {k: sum(r["cost_usd"] for t in range(3) for r in read_jsonl(RESULTS / f"{m}_t{t}.jsonl"))
+            / (3 * len(read_jsonl(RESULTS / f"{m}_t0.jsonl"))) for k, m in (("v31", S31), ("big", BIG))}
+    gpu = {k: on[k]["coreweave"] for k in ("v31", "big")}  # the CoreWeave GPU each runs on
+    month = {k: cw[gpu[k]] * h for k in ("v31", "big")}
+    card = {k: jp[on[k]["onprem"]] for k in ("v31", "big")}
+
+    def usd(v: float) -> str:  # whole dollars, halves rounded up ($1,934.50 is $1,935)
+        return f"${int(v + 0.5):,}"
+
+    def name(k: str) -> str:  # the card's name without "Blackwell": RTX PRO 5000 48 GB
+        return on[k]["onprem"].replace(" Blackwell", "")
+    return [[f"CoreWeave: one GPU all month ({h} h)", f"{gpu['v31']}: {usd(month['v31'])} (${cw[gpu['v31']]:.2f}/h)",
+             f"{gpu['big']}: {usd(month['big'])} (${cw[gpu['big']]:.2f}/h)",
+             f"fine-tuned 27B, {month['big'] / month['v31']:.1f}×"],
+            ["On-prem: the card, on sale in Japan (tax included)", f"{name('v31')}: ¥{card['v31']:,}",
+             f"{name('big')}: ¥{card['big']:,}", f"fine-tuned 27B, {card['big'] / card['v31']:.1f}×"],
+            [f"W&B Inference, per token: {q:,} questions a month", f"${cost['v31'] * q:.2f}", f"${cost['big'] * q:.2f}",
+             f"gpt-oss-120b, {cost['v31'] / cost['big']:.0f}×"]]
 
 
 def factory_schema() -> list[list]:
@@ -834,8 +929,8 @@ def blocks(fig_run: str, preset: str) -> list:
                             panels=panels, hide_run_sets=True)
 
     def row_table(key: str, lines: int):
-        """A table of the figures run (a training row, one turn a line; or the factory schema, one database table a
-        line) as a W&B table panel, tall enough for its lines."""
+        """A table of the figures run (one log_figures() logs: the factory schema, the GPU costs, ...) as a W&B table
+        panel, tall enough for its lines."""
         # about 34 px a line plus 120 px for the panel's header, in grid rows: at least 8, at most 14 (one screen)
         h = min(14, max(8, math.ceil((34 * lines + 120) / ROW_PX)))
         # WeavePanelSummaryTable shows a table from the run's summary ("Weave" names W&B's panel system here, not the
@@ -845,23 +940,24 @@ def blocks(fig_run: str, preset: str) -> list:
                             panels=[wr.WeavePanelSummaryTable(table_name=key, layout=wr.Layout(x=0, y=0, w=24, h=h))],
                             hide_run_sets=True)
 
-    def training_row_tables() -> list:
-        """Three rows of the training data as the model saw them, straight from the dataset Artifact, each a W&B table
-        of its turns: the tool definitions, the system prompt, the question, every tool call and result, the answer."""
-        rows = F.training_rows()  # empty until the dataset Artifact is downloaded (main() does it when publishing)
-        if not rows:
-            return [md("*Three rows of the training data appear here when the dataset Artifact is downloaded "
+    def training_example() -> list:
+        """One row of the training data as the model saw it, straight from the dataset Artifact, as bullets
+        (conversation_md()), then what it teaches. The closing line's claims are checked against the row."""
+        ex = F.training_example()  # None until the dataset Artifact is downloaded (main() does it when publishing)
+        if ex is None:
+            return [md("*A row of the training data appears here when the dataset Artifact is downloaded "
                        "(publishing does).*")]
-        source = {"spider": "Spider (MultiSpider's Japanese)", "bird": "BIRD (our Japanese)",
-                  "calendar": "Fiscal-calendar example"}
-        out = [md(f"**Three rows of sft-mix-v3.1, as the model saw them** ([all 15,933 rows]({DATA_FILES})): every "
-                  "turn in order, from the tool definitions and the system prompt to the answer.")]
-        for r in rows:
-            # a caption (the database, the question and its English gloss: a row missing from GLOSS stops the build
-            # with a KeyError), then the row's table
-            out += [md(f"**{source[r['source']]}**, database `{r['db']}`: 「{r['question']}」 ({GLOSS[r['question']]})"),
-                    row_table(ROW_TABLE.format(r["source"]), len(r["turns"]))]
-        return out
+        calls = [tc["function"] for m in ex["messages"] if m["role"] == "assistant" for tc in m.get("tool_calls") or []]
+        final = json.loads([c for c in calls if c["name"] == "run_sql"][-1]["arguments"])["sql"]
+        if not ("2025-04-01" in final and "2026-03-31" in final
+                and any(m["role"] == "tool" and m["content"].startswith("ERROR") for m in ex["messages"])):
+            raise SystemExit("the training example no longer shows the fiscal-year dates and a fixed error")
+        return [md(f"**One row of sft-mix-v3.1, as the model saw it** ([all 15,933 rows]({DATA_FILES})): a "
+                   f"fiscal-calendar example on the `{ex['db']}` database, every turn in order."),
+                md(conversation_md(ex)),
+                md("**What it teaches:** 2025年度 means April 2025 to March 2026 (the query's BETWEEN '2025-04-01' AND "
+                   "'2026-03-31'), and a failed query is read, fixed and run again: the habits the agent needs on a "
+                   "database it has never seen.")]
 
     # The sections in the deck's order: "# N" is the slide's number in the deck, and part() opens each part. A section
     # is an H2 (the slide's title), then its text, figure panels (chart()), callouts and a footnote (note()).
@@ -871,9 +967,9 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""1. **Project overview:** the business problem and why this project
 2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), tracing in Weave, the training run on CoreWeave Serverless SFT
 3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, comparing evaluations in Weave, what the harness adds, signals on live traffic, and a closed model (Claude Haiku 5.5) on the same harness
-4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, where the money is
-5. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, what keeps a customer on CoreWeave, and what Forge took off my hands
-6. **Design decisions:** the bets this project made and what each bought, how the training data was built, which evaluation results decide, and the practices that kept the numbers honest
+4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, running either model on its own GPUs (CoreWeave or on-prem), where the money is
+5. **Design decisions:** the bets this project made and what each bought
+6. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, what keeps a customer on CoreWeave, and what Forge took off my hands
 7. **Final remarks:** next steps
 8. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, and the libraries behind this report"""),
 
@@ -980,16 +1076,16 @@ def blocks(fig_run: str, preset: str) -> list:
              "Weave's agent spans (src/ja_sql/agent.py). Counts: results/sft-qwen38-27b-glossary-n3_t0.jsonl, which "
              "match the trace's calls."),
         # 12
-        # links to the live lineage graphs, then the three training rows as W&B tables (training_row_tables())
+        # links to the live lineage graphs, then one training row as the model saw it (training_example())
         h2("What the training run records"),
         p(["Live in W&B: ", wr.Link("the LoRA's lineage", LORA_LINEAGE), " opens W&B's lineage graph end to end: the "
            "training data, the Serverless SFT run that used it, the LoRA it produced and the evaluation runs that "
            "loaded it. ", wr.Link("The training data's lineage", LINEAGE), " shows the datasets it was built from. "
            "Click a node to open that artifact or run."]),
-        *training_row_tables(),
-        note("Rows from the Artifact sft-mix-v3.1 (report_figures.training_rows: the first Spider and BIRD rows, and the "
-             "first 年度 calendar row, whose final query has at most 150 characters), every turn in full; a tool call "
-             "is written as name(arguments). English glosses are ours. Row count from results/mix_v3_stats.json and "
+        *training_example(),
+        note("The row: the first 年度 calendar row of the Artifact sft-mix-v3.1 whose final query has at most 150 "
+             "characters (report_figures.training_example). Tool calls are written name(argument), tool results cut at "
+             "120 characters; English glosses are ours. Row count from results/mix_v3_stats.json and "
              "data/sft_measure_v31.jsonl."),
         # 14
         h2("How the training data was built"),
@@ -1014,7 +1110,8 @@ def blocks(fig_run: str, preset: str) -> list:
              "CoreWeave logged one row per step; smoothed curves show the raw values faint. GPU utilization comes from the "
              "run's system metrics. Tiles: report_figures.training_run() over the 3,984 steps; loss = mean of the first "
              "10 and the last 100 steps. The job started its first step 1 h 30 min after it was submitted (the queue and "
-             "the start-up). No validation curve: the job was submitted with --no-validate (the config's val_set went "
+             "the start-up). Settings (the run's config): a rank-8 LoRA, peak learning rate 2e-4 with cosine decay, batch 4, "
+             "1 epoch. No validation curve: the job was submitted with --no-validate (the config's val_set went "
              "unused); the held-out evaluations in Part 2 are its validation."),
         p(["Live in W&B: ", wr.Link("the training run", TRAINING_URL), " and ",
            wr.Link("its workspace view (every logged metric, GPU system metrics)", VIEWS["training"]), "."]),
@@ -1161,16 +1258,29 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""- **More accurate on databases it never saw:** ahead on Spider dev by 6.8 points (76.0% vs 69.2%, p < 0.0001) and level on BIRD dev and manufacturing; fine-tuning adds 7 to 19 points to the same 27B
 - **Answers in the shape asked for:** it returns the columns the question asks for, where gpt-oss-120b adds columns a dashboard or report would have to strip. Strict accuracy (exact columns): 52.9% vs 30.4% on manufacturing, 75.5% vs 54.2% on Spider dev, 52.7% vs 36.6% on BIRD dev
 - **Twice as fast:** a factory question takes 4.1 s (median, 3 samples in parallel) against 7.9 s. It doesn't reason before each step (0.9k output tokens a question against 2.0k), and on W&B Inference gpt-oss-120b's tool calls come back unparsed 1.5 times a question, each costing another call
-- **Cheaper wherever the two are priced alike:** per question it reads 14% fewer tokens and writes 56% fewer, so the 10× gap is W&B Inference's price list, which charges 13 to 18 times more per token for Qwen3.8-27B. At OpenRouter's list prices for the two base models, its question costs $0.0017 against gpt-oss-120b's $0.0022
+- **Cheaper on its own GPU:** in 8 bits it needs a 48 GB GPU where gpt-oss-120b needs 80 GB: $1,935 against $3,095 a month on CoreWeave, ¥1.39M against ¥2.50M for the card on-prem (next slide). On W&B Inference it's the reverse, 10×, and that is the price list: it charges 13 to 18 times more per token for Qwen3.8-27B, while the 27B reads 14% fewer tokens a question and writes 56% fewer
 - **Yours to improve:** a LoRA Artifact with lineage, retrained on the customer's own questions as new mistakes show up: its 42 targeted examples cover the probe's 27 new phrasings (100% in all 3 runs), and its 58 split answers are the next round. gpt-oss-120b as used here is off the shelf: only its prompt can change"""),
         callout("gpt-oss-120b stays today's deployment: it automates more of the factory's questions (98.6% vs 88.0%) at "
                 "W&B Inference's lowest price. The fine-tuned 27B is the choice when questions move to new schemas, "
                 "answers feed other systems in an exact format, or speed matters, and it is the model that improves "
                 "with the customer's data. Its next step: close the automation gap with fewer split answers."),
         note("Strict accuracy: one run per database. Speed and tokens: the factory test, 3 runs, 3 samples a question. "
-             "Prices: W&B Inference (prices.json) and OpenRouter's list prices for the base models "
-             "(prices_openrouter.json, checked Dec 12, 2026); serving the LoRA elsewhere needs a host that serves LoRA "
-             "adapters at the base model's price, as W&B Inference does."),
+             "Prices: W&B Inference (prices.json); a GPU all month (730 h) at CoreWeave's single-GPU inference price "
+             "(prices_gpu.json, checked Dec 14, 2026). On a GPU of its own the LoRA is merged into the 27B's weights, "
+             "stored in 8 bits: a step this project didn't evaluate."),
+        # added: the two models on their own GPUs, CoreWeave or on-prem (prices_gpu.json; every number checked in
+        # check())
+        h2("Running it on your own GPUs: CoreWeave or on-prem"),
+        row_table(GPU_TABLE, 3),
+        md("""- **The fine-tuned 27B needs half the memory:** in 8 bits its weights are 31 GB, so a 48 GB GPU holds them with room for its context; gpt-oss-120b's are 65 GB and need an 80 GB GPU, or a 96 GB card on-prem. In 16 bits (56 GB) the 27B would need the same class of GPU: the saving rests on 8-bit weights, which this project didn't evaluate
+- **What a company can buy:** RTX PRO workstation cards sell in ordinary shops in Japan and the US; server cards such as the L40S and H100 are sold by quote. The memory shortage has raised prices (the RTX PRO 6000's list price is up 87% since launch) and pushed lead times past 26 weeks. A gaming RTX 5090 is no shortcut: its 32 GB is too small, and NVIDIA's GeForce license excludes datacenter use. A DGX Spark desktop (128 GB, ¥1.55M) holds either model, but its slower memory suits gpt-oss-120b, which reads 5.1B parameters a token, better than the dense 27B
+- **At this volume, pay per token:** 1,000 questions a month is one every 44 minutes, so either model's GPU would sit idle almost all the time, and W&B Inference costs less than any GPU, rented or bought. Own GPUs pay off when data can't leave the company or the GPU stays busy, and a busy GPU favors gpt-oss-120b, whose 5.1B active parameters serve more questions an hour"""),
+        note("CoreWeave: single-GPU inference prices from coreweave.com/pricing (offered to its inference platform's "
+             "customers), checked Dec 14, 2026; a month is 730 h. On-prem: the lowest prices on kakaku.com, tax "
+             "included, checked Dec 14, 2026: the card alone, without the server, power or upkeep. The 72 GB RTX PRO "
+             "5000 (¥1.80M, out of stock) would also hold gpt-oss-120b, more tightly (1.3×); US street prices give 1.8 "
+             "to 2.5×. Weights: Hugging Face file sizes (Qwen's own 8-bit release of Qwen3.8-27B; gpt-oss-120b as "
+             "released, in 4 bits). W&B Inference: the factory test's measured cost (prices_gpu.json)."),
         # 27
         h2("Cost analysis: all the money is analyst time"),
         callout("Monthly saving = today − (escalated work + wrong answers + AI cost). Today: 1,000 × 30 min × ¥6,000/h = "
@@ -1179,6 +1289,20 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""- **So:** a wrong answer costs 17× an escalation: when unsure, escalate, and invest in what raises safe automation (the glossary, the guardrail, fine-tuning)
 - **What these numbers cost:** the training job, 1 h 43 min on Serverless SFT, about $4.60 at list price; the open models' evaluations, 10,560 questions × 3 samples on W&B Inference, $87.54 at list prices; Claude Haiku 5.5's, 3,415 questions × 3 samples through Claude Code, $18.81 at Anthropic's list prices (run on a Claude plan, not billed per token)
 - **Assumptions:** all invented; measure the customer's volume and time first"""),
+
+        # added: design decisions: the bets this project made and what each bought (every number is one Parts 1 to 3
+        # state, checked in check())
+        *part("Design decisions", "The bets this project made, and what each one bought"),
+        h2("The bets: what we decided, and what each one bought"),
+        md("""- **Score by running the SQL, not by asking a model:** text-to-SQL has an answer key, so every evaluation re-runs the answer's SQL and the gold SQL and compares the rows. LLM judges only watch live traffic, where there is no key, and only after a check against the key
+- **Fix the cheapest thing first:** six lines of business-calendar rules in the prompt took gpt-oss-120b from 57% to 100% on 年度 questions, and from 82.1% to 99.1% overall: the project's biggest lever
+- **Escalate instead of guessing:** an answer goes out only when its 3 samples agree; otherwise an analyst gets the question. With the glossary and the guardrail, gpt-oss-120b goes from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351
+- **A rule where a rule will do:** the 年度 guardrail is code, not a model, so it costs nothing per call. It blocked the 2 wrong answers gpt-oss-120b's 2-of-3 majorities would have sent, which is what lets it answer on a majority: 91.7% → 98.6%
+- **Tools, not a schema in the prompt:** three read-only tools (list_tables, get_schema, run_sql), so the same harness serves any database and any model; Claude Haiku 5.5 got the same three over MCP
+- **Fine-tune a quarter-size model, keep gpt-oss-120b deployed:** the fine-tuned 27B ties it on the factory test (97.7% vs 98.6%, p = 0.58) and leads on Spider dev (76.0% vs 69.2%), but automates less (88.0% vs 98.6%), so it waits in the registry as `candidate`
+- **Decide in yen:** the threshold is the most automation that keeps wrong answers under the customer's 1% limit, because a wrong number in a report (assumed ¥50,000) costs far more than an analyst's 30 minutes (¥3,000): when unsure, escalate. ¥2.82M a month saved"""),
+        callout("The pattern: an answer key for everything that can have one, the cheapest fix first, and an analyst "
+                "wherever the numbers can't vouch for the answer."),
 
         # 28
         # Part 4: Forge's benefits here (30), what Forge took off my hands (31)
@@ -1223,43 +1347,6 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Agent Lens and ARIA:** Agent Lens scores live traffic and clusters failures (CoreWeave claims 20% better failure detection). ARIA, now GA, analyzes runs and proposes the next experiment. *Here:* failure analysis by script and over MCP; the Automations already send prompts to ARIA."""),
         note("Prices and features from coreweave.com (Forge product pages, Model Distillation page, Forge launch blog), "
              "checked Dec 9, 2026."),
-
-        # added: design decisions: the bets and what each bought, how the training data was built, which evaluation
-        # results decide, then the practices behind the numbers (every number is one Parts 1 to 3 state, checked in
-        # check(); the judge's calibration with the signals' checks, the training settings with the training run's)
-        *part("Design decisions", "The bets this project made, and the practices behind its numbers"),
-        h2("The bets: what we decided, and what each one bought"),
-        md("""- **Score by running the SQL, not by asking a model:** text-to-SQL has an answer key, so every evaluation re-runs the answer's SQL and the gold SQL and compares the rows. LLM judges only watch live traffic, where there is no key, and only after a check against the key
-- **Fix the cheapest thing first:** six lines of business-calendar rules in the prompt took gpt-oss-120b from 57% to 100% on 年度 questions, and from 82.1% to 99.1% overall: the project's biggest lever
-- **Escalate instead of guessing:** an answer goes out only when its 3 samples agree; otherwise an analyst gets the question. With the glossary and the guardrail, gpt-oss-120b goes from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351
-- **A rule where a rule will do:** the 年度 guardrail is code, not a model, so it costs nothing per call. It blocked the 2 wrong answers gpt-oss-120b's 2-of-3 majorities would have sent, which is what lets it answer on a majority: 91.7% → 98.6%
-- **Tools, not a schema in the prompt:** three read-only tools (list_tables, get_schema, run_sql), so the same harness serves any database and any model; Claude Haiku 5.5 got the same three over MCP
-- **Fine-tune a quarter-size model, keep gpt-oss-120b deployed:** the fine-tuned 27B ties it on the factory test (97.7% vs 98.6%, p = 0.58) and leads on Spider dev (76.0% vs 69.2%), but automates less (88.0% vs 98.6%), so it waits in the registry as `candidate`
-- **Decide in yen:** the threshold is the most automation that keeps wrong answers under the customer's 1% limit, because a wrong number in a report (assumed ¥50,000) costs far more than an analyst's 30 minutes (¥3,000): when unsure, escalate. ¥2.82M a month saved"""),
-        callout("The pattern: an answer key for everything that can have one, the cheapest fix first, and an analyst "
-                "wherever the numbers can't vouch for the answer."),
-        h2("Training data: what we built, and why"),
-        md("""- **Japanese written by people where it exists, our own translation where it doesn't:** Spider in MultiSpider's human Japanese (6,997 examples), BIRD in our translation (7,896). The translator was picked by a bake-off on Spider dev against human Japanese, where keeping database values as they are decides: a translated value breaks the gold SQL
-- **Every example is an episode of the real harness:** list_tables, get_schema, run_sql with the gold SQL, then the answer, written by our code with the real tool outputs, every gold query executed, under the system prompt and glossary of every request. The model learns the loop it's served in
-- **Teach the calendar on another database:** 166 fiscal-calendar examples on a synthetic logistics database shaped like the factory's, never the factory database itself, so the test measures what carries over
-- **Fix observed mistakes with targeted data:** the evaluations showed downtime summed when a question asked for defects, so 42 examples where the measure named decides the table; a probe of 27 new phrasings checks them: 100% in all 3 runs. Both small sets appear 5 times each (1,040 of the 15,933 examples)
-- **One run, no sweep:** Serverless SFT fixes the LoRA's rank at 8 for this model; the rest stayed untuned (peak learning rate 2e-4 with cosine decay, batch 4, 1 epoch: 1 h 43 min, about $4.60), so the effort went into the data. Thinking off: it didn't help the untrained 27B (81.2% in one run with it, 86.0% without)
-- **The bet on a dense 27B, and its price:** served as a LoRA at its base model's price with nothing to deploy, but it reads all 27B parameters for every token, so a question costs 10× gpt-oss-120b's; next time, a 3B-active base model"""),
-        h2("Evaluation: which results decide"),
-        md("""- **The deciding number is safe automation, not accuracy:** the share answered automatically and right, with wrong answers under the customer's 1% limit, because that is what saves analyst time. Accuracy can tie while automation doesn't: the fine-tuned 27B is 97.7% accurate and automates 88.0%, gpt-oss-120b 98.6% and 98.6%, Claude Haiku 5.5 80.1% and 24.5% (answer contained)
-- **Right means the same rows, by a rule stated per test:** the answer's SQL runs and its rows are compared with the gold SQL's, never the SQL text. Exact columns on the factory test, where the customer's format matters; "answer contained" on public benchmarks with other answer conventions: on manufacturing, gpt-oss-120b scores 30.4% with exact columns and 50.7% with the answer contained
-- **Three runs and a paired test before calling a winner:** the fine-tuned 27B's safe automation was 82.9%, 81.2% and 100.0% over its 3 runs, so the report shows means. McNemar on the same questions decides a gap: 97.7% vs 98.6% is p = 0.58, a tie; Spider dev's 6.8 points are p < 0.0001
-- **Tests the model never trained on, of three kinds:** the factory database, three real databases held out of training, and a probe for each fix. The one overlap found, BIRD dev's formula_1 (in Spider's training data), was taken out and the result held
-- **Categories show where to act:** off the shelf, gpt-oss-120b got 57% of 年度 and 75% of 四半期 questions right, which pointed at the glossary, the biggest lever
-- **What's optimistic, said so:** the threshold is chosen on the same questions it's scored on, so automation reads slightly high; next, choose on run 1 and report on runs 2 and 3"""),
-        h2("The practices: how the numbers were kept honest"),
-        md("""- **One serving stack:** every open-model number ran on W&B Inference and is priced at its list prices, so accuracy, speed and cost compare like for like
-- **Compare evaluations only on the same test:** Weave's comparison page puts any two evaluations side by side; on two different tests the gap is the tests', not the models' (Part 2)
-- **Check a judge against the truth before trusting it:** the likely-wrong judge first ran on 351 factory answers with the answer key: 0 false alarms on 329 right answers, 4 of 22 wrong ones caught. So a flag means "look", and the vote and the guardrail stay the gate
-- **Thresholds from measurements:** each alert sits about two standard errors from what the evaluations measured (setup_alerts.py, signals_check.py), not at a round number picked in advance
-- **Numbers recomputed before publishing:** check() recomputes the evaluation results this report states from the logged files and stops the build on any difference; W&B draws every chart from a logged table; `make report` repeats the check from a fresh clone, the results versioned as a W&B Artifact and a GitHub release"""),
-        note("The judge's calibration: results/monitor_calibration_DeepSeek-V4.1-Flash.json (setup_monitors.py "
-             "--calibrate), the first factory run of gpt-oss-120b, the fine-tuned 27B and the untrained 27B."),
 
         # 32
         # Final remarks: next steps (34), then the closing slide (35)
@@ -1364,23 +1451,22 @@ def main() -> None:
     api = wandb.Api(timeout=120)
     # the training run's numbers, which check() and the figures read
     (RESULTS / "training_run.json").write_text(json.dumps(F.training_run(api, ENTITY, PROJECT), indent=1))
-    data = ROOT / "artifacts" / f"{F.TRAINING_DATA}:v0"  # the training rows the report shows come from this copy
+    data = ROOT / "artifacts" / f"{F.TRAINING_DATA}:v0"  # the training row the report shows comes from this copy
     if not (data / "sft_mix_v31.jsonl").exists():  # downloaded once, then reused
         api.artifact(f"{ENTITY}/{PROJECT}/{F.TRAINING_DATA}:v0", type="dataset").download(root=str(data))
-    if len(F.training_rows()) != 3:
-        raise SystemExit(f"expected 3 training rows from {data}")
+    if F.training_example() is None:
+        raise SystemExit(f"no training example in {data}")
     check()  # again, now with this training run's numbers
     figs = F.draw_all(F.numbers())
     if args.dump:
         F.dump(figs, args.dump)
     preset = ensure_preset(api)
     print("preset:", preset)
-    rows = F.training_rows()
-    fig_run = log_figures(figs, rows, factory_schema(), closed_table(), compare_table(), signals_table(),
+    fig_run = log_figures(figs, factory_schema(), closed_table(), compare_table(), signals_table(), gpu_table(),
                           resume=args.figures_run)
     # every table the report shows must be on the server before the report points at it
-    wait_for_tables(fig_run, sorted(figs) + [ROW_TABLE.format(r["source"]) for r in rows]
-                    + [SCHEMA_TABLE, CLOSED_TABLE, COMPARE_TABLE, SIGNALS_TABLE, SCORING_TABLE])
+    wait_for_tables(fig_run, sorted(figs) + [SCHEMA_TABLE, CLOSED_TABLE, COMPARE_TABLE, SIGNALS_TABLE, GPU_TABLE,
+                                             SCORING_TABLE])
     print("report:", save(blocks(fig_run, preset)))
 
 

@@ -58,10 +58,10 @@ def test_deck_report_follows_the_deck():
     assert isinstance(blocks[0], wr.H2) and blocks[0].text == "Agenda"  # no cover block before the agenda
     parts = [b.text for b in blocks if isinstance(b, wr.H1)]
     assert parts == ["Project overview", "Part 1: The agent and the fine-tuned model", "Part 2: Evaluations and results",
-                     "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge", "Design decisions",
+                     "Part 3: Business and cost", "Design decisions", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!", "Appendix"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 38 and slides[-1] == "Libraries behind this report", slides
+    assert len(slides) == 36 and slides[-1] == "Libraries behind this report", slides
     # the appendix: the agent's three tools, where the data comes from, how an answer is scored, then the libraries
     assert slides[-4:] == ["The agent's three tools", "Where the training and test data come from",
                            "How an answer is scored against the gold SQL", "Libraries behind this report"], slides[-4:]
@@ -70,10 +70,13 @@ def test_deck_report_follows_the_deck():
     signals = "Signals on live traffic: what's scored, and when someone looks"
     assert slides.index("What the guardrail did") + 1 == slides.index(signals)
     assert slides.index(signals) + 1 == slides.index("Open vs closed: Claude Haiku 5.5 trails both open models on this harness")
-    # the design decisions follow the benefits of Forge, before the next steps
-    assert (slides[slides.index("What Forge took off my hands") + 1:slides.index("What we'd do next")]
-            == ["The bets: what we decided, and what each one bought", "Training data: what we built, and why",
-                "Evaluation: which results decide", "The practices: how the numbers were kept honest"])
+    # the design decisions, the bets alone, follow the cost analysis and come before the benefits of Forge
+    assert (slides[slides.index("Cost analysis: all the money is analyst time") + 1:
+                   slides.index("CoreWeave tools we used, and where")]
+            == ["The bets: what we decided, and what each one bought"])
+    # running the two models on their own GPUs follows the case for the fine-tuned 27B
+    assert (slides.index("Why choose the fine-tuned 27B over gpt-oss-120b") + 1
+            == slides.index("Running it on your own GPUs: CoreWeave or on-prem"))
     # the added sections open their parts (the database before its results, the tools before the benefits); why a
     # customer stays follows the benefits
     assert slides.index("The factory database behind the test") + 1 == slides.index("Benchmark: which configuration to deploy")
@@ -97,16 +100,19 @@ def test_deck_report_follows_the_deck():
     grids = [g for g in blocks if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
-    # three training rows, the factory schema, the two ways to compare evaluations, the signals on live traffic, the
-    # open-vs-closed comparison, then the scoring rules, as W&B tables (not markdown tables) over the figures run
+    # the factory schema, the two ways to compare evaluations, the signals on live traffic, the open-vs-closed
+    # comparison, the GPU costs, then the scoring rules, as W&B tables (not markdown tables) over the figures run
     tables = [g for g in grids if isinstance(g.panels[0], wr.WeavePanelSummaryTable)]
-    rows = F.training_rows()  # empty without the local copy of the dataset Artifact: then no row tables
     assert ([g.panels[0].table_name for g in tables]
-            == [D.ROW_TABLE.format(r["source"]) for r in rows]
-            + [D.SCHEMA_TABLE, D.COMPARE_TABLE, D.SIGNALS_TABLE, D.CLOSED_TABLE, D.SCORING_TABLE])
-    assert len(rows) in (0, 3) and all(len(g.panels) == 1 and g.hide_run_sets
-                                       and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in tables)
-    assert all(r["turns"][0][1] == "tools" and r["turns"][1][1] == "system" for r in rows)  # as the model saw them
+            == [D.SCHEMA_TABLE, D.COMPARE_TABLE, D.SIGNALS_TABLE, D.CLOSED_TABLE, D.GPU_TABLE, D.SCORING_TABLE])
+    assert all(len(g.panels) == 1 and g.hide_run_sets and g.runsets[0].filters == "Metric('ID') == 'abc123'"
+               for g in tables)
+    # the training row, when the dataset Artifact is downloaded: a conversation in bullets, not a table or raw JSON
+    if F.training_example() is not None:
+        convo = next(b.text for b in blocks if isinstance(b, wr.MarkdownBlock) and b.text.startswith("- **Tools:**"))
+        assert "2025年度の日用品の返品数は合計でいくつ？ (how many household goods" in convo
+        assert "ERROR: OperationalError" in convo and "the result is 2,448" in convo and '"parameters"' not in convo
+        assert "```" not in convo and all(len(t) <= D.CUT + 4 for t in re.findall(r"Tool result:\*\* `([^`]*)`", convo))
     # the one native chart grid: the training run's own curves, over the training run
     native = [g for g in grids if g not in charts and g not in tables]
     assert len(native) == 1 and all(isinstance(x, wr.LinePlot) for x in native[0].panels), native
@@ -156,6 +162,10 @@ def test_figures():
     texts = [layer for layer in s["layer"] if layer["mark"]["type"] == "text"]
     assert len(texts) == 6 and all(t["encoding"]["size"]["scale"]["range"] == [0, 1000 * F.TEXT_SCALE] for t in texts)
     assert s["config"]["font"] == F.FONT  # a font that isn't a string fails every label's measurement
+    # every family is quoted or a run of CSS identifiers: one bad name ("Source Sans 3" unquoted, 3 isn't an
+    # identifier) makes the browser reject the whole font, size and weight too, and draw all text at 10 px, never bold
+    ident = r"-?[A-Za-z_][A-Za-z0-9_-]*"
+    assert all(re.fullmatch(rf'"[^"]+"|{ident}( {ident})*', f.strip()) for f in F.FONT.split(",")), F.FONT
 
 
 def test_deck_numbers():
@@ -168,6 +178,10 @@ def test_deck_numbers():
     signals = D.signals_table()
     assert len(signals) == 5 and all(len(r) == len(D.SIGNALS_COLUMNS) for r in signals), signals
     assert not self_hosted_words(" ".join(map(str, sum(signals, []))))
+    # the GPU costs: one line a way to run the two models, a cell for every column, nothing self-hosted
+    gpu = D.gpu_table()
+    assert len(gpu) == 3 and all(len(r) == len(D.GPU_COLUMNS) for r in gpu), gpu
+    assert not self_hosted_words(" ".join(map(str, sum(gpu, []))))
     import report_figures as F
     figs = F.draw_all(F.numbers())
     assert sorted(figs) == sorted(F.SIZES)

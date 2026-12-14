@@ -43,7 +43,7 @@ Every file in the repository, one line each. The [README](README.md) says how to
 | [.env.example](.env.example) | Template for `.env`: your W&B key, entity and project, and the console's default model |
 | [.mcp.json](.mcp.json) | The W&B MCP server for Claude Code; the key comes from `WANDB_API_KEY` in the environment |
 | [prices.json](prices.json) | W&B Inference list prices (USD per 1M tokens) for the report's models and the Monitor's judge |
-| [prices_openrouter.json](prices_openrouter.json) | OpenRouter list prices for the two base models, used only for the report's price comparison |
+| [prices_gpu.json](prices_gpu.json) | GPU prices with their sources and dates (CoreWeave's single-GPU inference prices, cards on sale in Japan and the US) and the two models' weight sizes, for the report's own-GPU comparison |
 | [business_assumptions.json](business_assumptions.json) | The business case's defaults: questions a month, analyst time and pay, the cost of a wrong answer, the wrong-answer limit, yen per dollar |
 | [LICENSE](LICENSE) | MIT, for the code; the data keeps its own licenses (see `docs/DATA_SOURCES.md`) |
 | [.gitignore](.gitignore) | Keeps keys, data, results and W&B's local files out of git |

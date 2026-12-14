@@ -16,11 +16,11 @@ in our machine translation in BASE).
 
 Where it fits: build_deck_report.py imports this module. It draws every figure with draw_all(numbers()), saves spec()
 as the custom-chart preset, fetches the training run's numbers with training_run() (saved as results/training_run.json)
-and shows the training rows training_rows() picks. numbers() reads the evaluation records run_eval.py wrote to results/
+and shows the training row training_example() picks. numbers() reads the evaluation records run_eval.py wrote to results/
 (scripts/pipeline_coreweave.sh runs them; make results downloads them), their lenient re-scores in results/lenient/
 (rescore_lenient.py), the grounding re-scores in results/grounded/ (rescore_grounded.py),
-results/translate/bakeoff.json, business_assumptions.json and prices.json; data_sources(), for fig_data_sources, reads
-results/mix_v3_stats.json and the test sets in data/. tests/test_report.py checks the figures
+results/translate/bakeoff.json, business_assumptions.json, prices.json and prices_gpu.json; data_sources(), for
+fig_data_sources, reads results/mix_v3_stats.json and the test sets in data/. tests/test_report.py checks the figures
 offline: their sizes, colors and shapes, and that every label fits.
 
 Run directly, it only makes a local preview, in two environments (see preview()):
@@ -39,11 +39,12 @@ from _common import RESULTS, ROOT, read_jsonl
 # style it; text, size, align and weight are for text; shape is an arrowhead's direction; tip is the hover tooltip.
 COLUMNS = ["kind", "x", "y", "x2", "y2", "fill", "stroke", "sw", "text", "size", "align", "weight", "shape", "tip"]
 # One CSS font-family string (a list breaks Vega's label measurement): Latin sans fonts first, Hiragino Sans for the
-# Japanese characters, then the browser's default sans-serif.
-FONT = "Source Sans Pro, Source Sans 3, Helvetica Neue, Helvetica, Arial, Hiragino Sans, sans-serif"
+# Japanese characters, then the browser's default sans-serif. Names with spaces are quoted: unquoted, "Source Sans 3"
+# is not a valid family name (3 is not a CSS identifier), so the browser rejected the whole font, size and weight
+# included, and the report drew every label at the canvas default, 10 px and never bold (tests check the quoting).
+FONT = '"Source Sans Pro", "Source Sans 3", "Helvetica Neue", Helvetica, Arial, "Hiragino Sans", sans-serif'
 # The report's fixed-width panels draw a figure's 1,000 design units 900 px wide (measured), so text is drawn at 0.9
-# of its design size, through a plain scale. A size computed from the view's width and height comes out empty in the
-# report's renderer: the canvas then falls back to its default font, 10 px and never bold, whatever the design says.
+# of its design size, through a plain scale (no expression over the view's size).
 TEXT_SCALE = 0.9
 # Neutrals: text (INK), secondary text (INK2), faint notes (MUTED), lines and axes (RULE), a light gray for gridlines
 # (GRID), white
@@ -580,7 +581,7 @@ def fig_cost(d: dict) -> Fig:
 def fig_case(d: dict) -> Fig:
     """The case for the fine-tuned 27B against gpt-oss-120b, as small multiples (each panel on its own scale, never a
     shared axis): exact-format accuracy on the three new databases, seconds and output tokens a factory question, and
-    the price of a question on two price lists, W&B Inference's and OpenRouter's for the same base models."""
+    a month of the cheapest CoreWeave GPU each model fits on (prices_gpu.json)."""
     c = d["case"]
     f = Fig(1000, 250)
     legend(f, 0, 10, [(N31, V31), (NBIG, BIG)])  # one legend for the four panels
@@ -588,9 +589,9 @@ def fig_case(d: dict) -> Fig:
               ("Seconds a question", ["median, factory test"], {"": c["latency"]}, lambda v: f"{v:.1f} s", None),
               ("Output tokens a question", ["3 samples, factory test"], {"": c["out_tokens"]},
                lambda v: f"{v / 1e3:.1f}k", None),
-              ("$ a question", ["W&B Inference", "OpenRouter list"], {"W&B Inference": c["usd_wandb"],
-                                                                    "OpenRouter list": c["usd_openrouter"]},
-               lambda v: f"${v:.4f}", None)]
+              # whole dollars, halves rounded up as the report's table does ($2.65 × 730 h = $1,934.50 is $1,935)
+              ("GPU to run it, a month", ["one CoreWeave GPU"], {"": c["gpu_month"]}, lambda v: f"${int(v + 0.5):,}",
+               None)]
     w, gap = 232, 24  # four 232-wide panels, 24 apart
     for i, (title, cats, vals, fmt, vmax) in enumerate(panels):
         # (category, model name) -> value; a one-category panel keeps its values under the key ""
@@ -770,10 +771,9 @@ def numbers(results: Path = RESULTS) -> dict:
     prices = load_prices()  # USD per 1M tokens, [input, output], by model ID (prices.json)
     d["prices"] = {"big": price_for("openai/gpt-oss-120b", prices), "27b": price_for("Qwen/Qwen3.8-27B", prices)}
     # fig_case: the fine-tuned 27B against gpt-oss-120b. Exact-format (strict) accuracy, averaged over the three new
-    # databases; median seconds and mean output tokens a factory question; and the measured tokens priced on two lists:
-    # W&B Inference's (the measured cost) and OpenRouter's list prices for the same base models
-    other = json.loads((ROOT / "prices_openrouter.json").read_text())
-    per_q = {"v31": other["Qwen/Qwen3.8-27B"], "big": other["openai/gpt-oss-120b"]}
+    # databases; median seconds and mean output tokens a factory question; and a month (730 h) of the cheapest
+    # CoreWeave GPU each model fits on, at its single-GPU inference price (prices_gpu.json)
+    gpu = json.loads((ROOT / "prices_gpu.json").read_text())
     d["case"] = {"strict": {key: mean([acc(read_jsonl(results / f"{k}-{s}_t0.jsonl"))
                                        for s in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja")])
                             for key, k in (("v31", s31), ("big", big))},
@@ -781,8 +781,8 @@ def numbers(results: Path = RESULTS) -> dict:
                              for key, k in (("v31", s31), ("big", big))},
                  "out_tokens": {key: d["cost"][key]["out"] for key in ("v31", "big")},
                  "usd_wandb": {key: d["cost"][key]["usd"] for key in ("v31", "big")},
-                 "usd_openrouter": {key: (d["cost"][key]["in"] * per_q[key][0] + d["cost"][key]["out"] * per_q[key][1])
-                                    / 1e6 for key in ("v31", "big")}}
+                 "gpu_month": {key: gpu["coreweave"][gpu["runs_on"][key]["coreweave"]] * gpu["hours_per_month"]
+                               for key in ("v31", "big")}}
     # fig_cards, in yen from the business assumptions: 1% of a month's questions is q / 100 questions
     q, minutes, wrong_yen = a["questions_per_month"], a["analyst_minutes_per_question"], a["cost_per_wrong_answer_yen"]
     per_pct = q / 100
@@ -855,47 +855,27 @@ def training_run(api, entity: str, project: str) -> dict:
             "config": {k: r.config.get(k) for k in ("peak_lr", "batch_size", "epochs", "schedule")}}
 
 
-ROW_COLUMNS = ["turn", "role", "content"]  # a training row as a table, one line per turn
-
-
-def conversation(row: dict) -> list[list]:
-    """A training row as the model saw it, in order: its tool definitions, then every message in full, a tool call
-    written as name(arguments)."""
-    # turn 0: the tool definitions as JSON (ensure_ascii=False keeps the Japanese readable)
-    out = [[0, "tools", json.dumps(row["tools"], ensure_ascii=False)]]
-    for m in row["messages"]:
-        calls = [f'{c["function"]["name"]}({c["function"]["arguments"]})' for c in m.get("tool_calls") or []]
-        # the message's text, then one line per tool call; empty parts are dropped
-        out.append([len(out), m["role"], "\n".join(x for x in (m.get("content") or "", *calls) if x)])
-    return out
-
-
-def training_rows(path: Path | None = None) -> list[dict]:
-    """Three rows of the training data as the model saw them, one each from Spider, BIRD and the calendar examples:
-    the first of each source whose final query is short enough to read (at most 150 characters), and for the calendar
-    examples one about 年度, what they teach. Each has its source, database, question and turns (conversation()).
-    Empty without the local copy of the Artifact (artifacts/sft-mix-v3.1:v0, downloaded when publishing)."""
+def training_example(path: Path | None = None) -> dict | None:
+    """The training row the report shows, as the model saw it: the first fiscal-calendar row about 年度 (what those
+    examples teach) whose final query is short enough to read (at most 150 characters). Its database, question, tool
+    definitions and messages; None without the local copy of the Artifact (artifacts/sft-mix-v3.1:v0, downloaded when
+    publishing)."""
     path = path or ROOT / "artifacts" / f"{TRAINING_DATA}:v0" / "sft_mix_v31.jsonl"
     if not path.exists():
-        return []
-    picked: dict[str, dict] = {}  # source → its row
+        return None
     with path.open(encoding="utf-8") as fh:
-        for line in fh:  # in file order, so the same rows are picked every time
+        for line in fh:  # in file order, so the same row is picked every time
             row = json.loads(line)
-            if row["source"] not in ("spider", "bird", "calendar") or row["source"] in picked:
+            if row["source"] != "calendar":
                 continue
             msgs = row["messages"]
             # every tool call the assistant made; its run_sql queries, the last one being the final query
             calls = [tc["function"] for m in msgs if m["role"] == "assistant" for tc in m.get("tool_calls") or []]
             sql = [json.loads(c["arguments"])["sql"] for c in calls if c["name"] == "run_sql"]
             question = next(m["content"] for m in msgs if m["role"] == "user")  # the first user message
-            if not sql or len(sql[-1]) > 150 or (row["source"] == "calendar" and "年度" not in question):
-                continue
-            picked[row["source"]] = {"source": row["source"], "db": row["db_id"], "question": question,
-                                     "turns": conversation(row)}
-            if len(picked) == 3:  # one per source: stop reading
-                break
-    return [picked[k] for k in ("spider", "bird", "calendar")]
+            if sql and len(sql[-1]) <= 150 and "年度" in question:
+                return {"db": row["db_id"], "question": question, "tools": row["tools"], "messages": msgs}
+    return None
 
 
 # ---------- registry, spec, preview ----------
