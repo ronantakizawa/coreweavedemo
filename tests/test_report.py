@@ -57,9 +57,11 @@ def test_deck_report_follows_the_deck():
     import wandb_workspaces.reports.v2 as wr
     import report_figures as F
     blocks = D.blocks("abc123", "ent/report-figure-x")  # built offline: a made-up figures run ID and chart preset
-    # the blocks with those of the collapsed sections (the last two, kept collapsed as laid out in W&B's editor)
+    # the blocks with those of the collapsed sections (the last five, kept collapsed as laid out in W&B's editor)
     flat = [x for b in blocks for x in [b, *(getattr(b, "collapsed_blocks", None) or [])]]
-    assert isinstance(blocks[0], wr.H2) and blocks[0].text == "Agenda"  # no cover block before the agenda
+    # the code's link first, then the agenda (the user's layout in W&B's editor); no cover block
+    assert isinstance(blocks[0], wr.P) and "github.com/ronantakizawa/coreweavedemo" in str(blocks[0].text)
+    assert isinstance(blocks[1], wr.H2) and blocks[1].text == "Agenda"
     parts = [b.text for b in blocks if isinstance(b, wr.H1)]
     assert parts == ["Project overview", "Part 1: The agent and the fine-tuned model", "Part 2: Evaluations and results",
                      "Part 3: Business and cost", "Design decisions", "Part 4: Benefits of CoreWeave Forge",
@@ -67,36 +69,36 @@ def test_deck_report_follows_the_deck():
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
     assert len(slides) == 34, slides
     # the appendix: the agent's three tools, where the data comes from, how an answer is scored, the libraries, then
-    # the cost analysis and what the training run records, collapsed (the only collapsed sections)
-    assert slides[-6:] == ["The agent's three tools", "Where the training and test data come from",
+    # five collapsed (the only collapsed sections): the cost analysis, what the training run records, one question's
+    # trace in Weave, how fine-tuning learns on one example and how the loss changes the model
+    assert slides[-9:] == ["The agent's three tools", "Where the training and test data come from",
                            "How an answer is scored against the gold SQL", "Libraries behind this report",
-                           "Cost analysis: all the money is analyst time", "What the training run records"], slides[-6:]
+                           "Cost analysis: all the money is analyst time", "What the training run records",
+                           "Tracing in Weave: one question, end to end",
+                           "How fine-tuning learns: one example, token by token", "How the loss changes the model"], slides[-9:]
     collapsed = [b.text for b in blocks if isinstance(b, wr.H2) and b.collapsed_blocks]
-    assert collapsed == slides[-2:], collapsed
+    assert collapsed == slides[-5:], collapsed
     # sections cut in W&B's editor stay cut
     assert not {"How the training data was built", "Open vs closed: Claude Haiku 5.5 trails both open models on this "
                 "harness", "What keeps a customer on CoreWeave: what accumulates over time",
                 "What Forge took off my hands"} & set(slides)
-    # the overview is the summary for the customer and what it showed; the next section defines the two numbers
+    # the overview is the project in detail, one bold label over its bullets (the user's text from W&B's editor, after
+    # an empty paragraph of theirs); the next section defines the three numbers
     at = [i for i, b in enumerate(blocks) if isinstance(b, wr.H2) and b.text == "A Japanese analytics assistant, built with W&B"]
-    overview = blocks[at[0] + 1]
-    # three bold labels, each over a bullet list: for the customer, what it showed, the project in detail (the first
-    # overview's bullets, less the closed model's comparison, whose section was cut)
-    labels = ["**For the customer:**", "**What I showed:**", "**The project in detail:**"]
+    assert isinstance(blocks[at[0] + 1], wr.P) and not blocks[at[0] + 1].text
+    overview = blocks[at[0] + 2]
     groups = overview.text.split("\n\n")
-    assert [g for g in groups if not g.startswith("- ")] == labels and groups[0] == labels[0], groups
-    assert all(groups[groups.index(x) + 1].startswith("- ") for x in labels), groups
-    assert [line.split(":**")[0] for line in groups[groups.index(labels[2]) + 1].splitlines()] == [
-        f"- **{x}" for x in ("Build", "Evaluate", "Guard", "Train", "Result", "Harness", "Real data")]
-    assert "Haiku" not in overview.text
+    assert groups[0] == "**The project in detail:**" and len(groups) == 2, groups
+    assert [line.split(":**")[0] for line in groups[1].splitlines()] == [
+        f"- **{x}" for x in ("Build", "Train", "Evaluate", "Guard", "Result", "Harness")]
+    # Claude Haiku 5.5 is named wherever gpt-oss-120b's results are: among the models evaluated, and in the result
+    assert all("Claude Haiku 5.5" in line for line in groups[1].splitlines()
+               if line.startswith(("- **Evaluate", "- **Result")))
     assert slides.index("A Japanese analytics assistant, built with W&B") + 1 == slides.index("Why this project, and how it's measured")
     # the signals on live traffic follow the harness sections and end Part 2
     signals = "Signals on live traffic: what's scored, and when someone looks"
     assert slides.index("What the guardrail did") + 1 == slides.index(signals)
-    assert slides.index(signals) + 1 == slides.index("AI cost: per token on W&B Inference")
-    # how fine-tuning learns, on one example, then how the loss changes the model: after tracing, before the training run
-    assert (slides[slides.index("Tracing in Weave: one question, end to end") + 1:slides.index("In W&B: the training run")]
-            == ["How fine-tuning learns: one example, token by token", "How the loss changes the model"])
+    assert slides.index(signals) + 1 == slides.index("AI cost: per token, at list prices")
     # the design decisions, the bets alone, follow the GPU slide and come before the benefits of Forge
     assert (slides[slides.index("Running it on your own GPUs: CoreWeave or on-prem") + 1:
                    slides.index("CoreWeave tools we used, and where")]
@@ -107,7 +109,8 @@ def test_deck_report_follows_the_deck():
     # the added sections open their parts (the database before its results, the tools before the benefits)
     assert slides.index("The factory database behind the test") + 1 == slides.index("Benchmark: every configuration on the factory test")
     # comparing evaluations in Weave follows the unseen databases, the last of the two models' results
-    unseen = "Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on Spider dev, level on the other two"
+    unseen = ("Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on Spider dev, level on the other two; "
+              "Claude Haiku 5.5 trails both")
     assert slides.index(unseen) + 1 == slides.index("Comparing evaluations in Weave: only on the same test")
     assert (slides.index("CoreWeave tools we used, and where") + 1
             == slides.index("How this project captured the benefits of CoreWeave Forge"))
@@ -116,8 +119,8 @@ def test_deck_report_follows_the_deck():
     assert "What changed from the plan, and why" not in slides and "Product feedback" not in slides
     glossary, guardrail = "The glossary: what 年度 means, in six lines", "年度 guardrail: agreeing on the wrong period escalates"
     assert slides.index(glossary) < slides.index(guardrail)  # the terms are explained before the guardrail uses them
-    # tracing follows the harness: one question's trace, with its model calls, tool calls and an error
-    assert slides.index(guardrail) + 1 == slides.index("Tracing in Weave: one question, end to end")
+    # the training run follows the harness (one question's trace moved to the appendix)
+    assert slides.index(guardrail) + 1 == slides.index("In W&B: the training run")
     # the artifact block opens on Overview whatever tab it's given: the lineages are links to the lineage pages
     assert not any(isinstance(b, wr.WeaveBlockArtifact) for b in blocks)
     assert D.LINEAGE.endswith("/lineage") and D.LORA_LINEAGE.endswith("/lineage")
@@ -150,11 +153,40 @@ def test_deck_report_follows_the_deck():
     assert not [w for w in METHOD_NAMES if w in text.lower()]  # p values, without naming the method
     # the message: the fine-tuned 27B has potential for customers with limited compute, not "deploy gpt-oss-120b"
     assert not [s for s in ("Deploy now", "deployed", "today's deployment", "deploy decision's") if s in text]
-    assert "limited compute" in overview.text and "NVIDIA L40" in overview.text
-    assert "The fine-tuned 27B has potential for customers with limited compute" in text
+    assert "The fine-tuned 27B has potential for customers with limited compute" in text and "L40" in text
+    # the three numbers each result is given in: accuracy, safe automation and groundedness, each in plain words
+    three = next(b.text for b in flat if isinstance(b, wr.MarkdownBlock)
+                 and b.text.startswith("**Three numbers, measured on every question:**"))
+    assert [line.split(":**")[0] for line in three.split("\n\n")[1].splitlines()] == [
+        f"- **{x}" for x in ("Accuracy", "Safe automation", "Grounded", "Example")]
+    # Claude Haiku 5.5 is shown wherever gpt-oss-120b is compared: every Part 2 and Part 3 section naming gpt-oss-120b
+    # names Claude Haiku 5.5 too, but the glossary's (Haiku has no run without it) and the signals on live traffic
+    assert not [t for t, body in sections(blocks, "Part 2: Evaluations and results", "Design decisions")
+                if "gpt-oss-120b" in body and "Claude Haiku 5.5" not in body
+                and t not in ("The glossary is the biggest lever", signals)]
     md = "\n".join(b.text for b in flat if isinstance(b, wr.MarkdownBlock))
     assert "\\$0.00082" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
 
+
+
+def sections(blocks: list, first: str, end: str) -> list[tuple[str, str]]:
+    """Each section (H2) from the part titled `first` up to the part titled `end`: its title, and its text with its
+    figures' keys and its tables' names (a chart is named by the figure it shows)."""
+    import wandb_workspaces.reports.v2 as wr
+    out, on = [], False
+    for b in blocks:
+        if isinstance(b, wr.H1):
+            on = (on or b.text == first) and b.text != end
+        elif on and isinstance(b, wr.H2):
+            out.append((b.text, ""))
+        elif on and out:
+            if isinstance(b, wr.PanelGrid):
+                q = getattr(b.panels[0], "query", None) or {}
+                part = q.get("summaryTable", {}).get("tableKey", "") or getattr(b.panels[0], "table_name", "")
+            else:
+                part = str(getattr(b, "text", ""))
+            out[-1] = (out[-1][0], out[-1][1] + "\n" + part)
+    return out
 
 
 def test_publish_stops_on_live_edits():

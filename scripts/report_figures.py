@@ -49,6 +49,9 @@ TEXT_SCALE = 0.9
 # (GRID), white
 INK, INK2, MUTED, RULE, GRID, WHITE = "#0b0b0b", "#52514e", "#8a8985", "#c9c8c3", "#e9e8e4", "#ffffff"
 V31, BIG, BASE = "#2a78d6", "#eb6834", "#1baf7a"  # fine-tuned 27B (trained on v3.1), gpt-oss-120b, 27B not fine-tuned
+# Claude Haiku 5.5: magenta. Under simulated color blindness its closest of the three above is ΔE 10 apart (OKLab × 100),
+# wider than their own closest pair (9.2)
+HAIKU = "#c2449a"
 OFF, ON = "#86b6ef", "#1c5cab"  # one model with a setting off / on (ordinal pair)
 WRONG, ESCALATED = "#e34948", "#d6d5d0"  # red: a wrong answer (or a sample that disagrees); gray: escalated
 # Diagram colors: light panels (columns, shaded rows), card outlines, the highlighted card (V31's blue), dark tiles and
@@ -57,11 +60,12 @@ PANEL, EDGE, HILITE, NAVY, PALE = "#f1f5fc", "#b7d3f6", "#2a78d6", "#1d2733", "#
 SKY, ODD = "#7fd3f7", "#fdecec"  # numbers on dark tiles; a sample that disagrees
 # Every color a figure may use. The spec maps colors through this list one to one (no "scale": null, which the
 # report renderer doesn't honor), so a color outside it would be remapped: tests check that none is.
-PALETTE = sorted({INK, INK2, MUTED, RULE, GRID, WHITE, V31, BIG, BASE, OFF, ON, WRONG, ESCALATED, PANEL, EDGE, HILITE,
+PALETTE = sorted({INK, INK2, MUTED, RULE, GRID, WHITE, V31, BIG, BASE, HAIKU, OFF, ON, WRONG, ESCALATED, PANEL, EDGE, HILITE,
                   NAVY, PALE, SKY, ODD, "transparent"})
 # Every point shape a figure may use (dots and arrowheads), mapped one to one like PALETTE
 SHAPES = ["circle", "triangle-down", "triangle-left", "triangle-right", "triangle-up"]
 N31, NBIG, NBASE = "fine-tuned 27B", "gpt-oss-120b", "27B, not fine-tuned"  # the models' names in legends and labels
+NHAIKU = "Claude Haiku 5.5"
 TRAINING_DATA = "sft-mix-v3.1"  # the fine-tuned model's training data (W&B Artifact)
 # The fine-tuned model's training run (CoreWeave Serverless SFT, Dec 10, 2026): the report's one training run. Its run
 # ID is its name; it logs one row per step under sft/* (x axis sft/gradient_step) and its LoRA as this Artifact.
@@ -72,6 +76,12 @@ TRAINING_LORA = "ja-sql-qwen38-27b:v1"  # alias step1: the end of the epoch
 # gpt-oss-120b with and without the glossary, and the untrained 27B with thinking on (one run)
 FT_RUNS, BIG_RUNS, BASE_RUNS = "sft-qwen38-27b-glossary-n3", "gpt-oss-120b-glossary-n3", "qwen3.8-27b-glossary-n3"
 BIG0_RUNS, THINK_RUNS = "gpt-oss-120b-n3", "qwen3.8-27b-think-glossary-n3"
+# Claude Haiku 5.5, each sample a headless Claude Code session with the same prompt, glossary, tools and scorers
+# (scripts/pipeline_claude_code.sh, Dec 12, 2026). It adds columns to most answers, so on the factory test it is scored
+# with the answer contained (results/lenient/, rescore_lenient.py); gpt-oss-120b + glossary and the fine-tuned 27B score
+# the same under both rules, run by run (build_deck_report.check() verifies it)
+HAIKU_RUNS = "claude-haiku-5-5-glossary-n3"
+HAIKU_NOTE = "Claude Haiku 5.5: answer contained (it adds columns)"  # the charts that score it so say it
 
 
 def tw(s: str, size: float) -> float:
@@ -402,8 +412,9 @@ def fig_training_run(r: dict | None) -> Fig:
 
 def fig_benchmark(d: dict) -> Fig:
     """The benchmark: one stacked bar per configuration that splits all questions into safe automation, wrong and
-    escalated (they add up to 100%), means of runs with the guardrail on."""
-    f = Fig(1000, 268)
+    escalated (they add up to 100%), means of runs with the guardrail on. A row's note (Claude Haiku 5.5's scoring rule)
+    follows its wrong share under the bar."""
+    f = Fig(1000, 322)
     segs = [("safe automation", V31), ("wrong", WRONG), ("escalated to an analyst", ESCALATED)]
     legend(f, 236, 10, segs)
     label_w, top, rh = 236, 36, 54  # the label column's width, the first row's top, the row height
@@ -421,76 +432,78 @@ def fig_benchmark(d: dict) -> Fig:
                            color=WHITE if color == V31 else INK)
             x += sw
         # the wrong share under every bar: its segment is usually too thin to read
-        f.text(label_w + 2, y + rh - 8, f"wrong {pct(m['wrong'])}", size=11, color=MUTED)
+        note = f" · {m['note']}" if m.get("note") else ""
+        f.text(label_w + 2, y + rh - 8, f"wrong {pct(m['wrong'])}{note}", size=11, color=MUTED)
     return f
 
 
 def fig_factory_runs(d: dict) -> Fig:
-    """Execution accuracy per factory run, and the mean, for the fine-tuned 27B and gpt-oss-120b."""
+    """Execution accuracy per factory run, and the mean, for the fine-tuned 27B, gpt-oss-120b and Claude Haiku 5.5."""
     f = Fig(1000, 300)
     cats = ["run 1", "run 2", "run 3", "mean"]
-    series = [(N31, V31), (NBIG, BIG)]
+    series = [(N31, V31), (NBIG, BIG), (NHAIKU, HAIKU)]
     val = {}
-    for name, key in ((N31, "v31"), (NBIG, "big")):
+    for name, key in ((N31, "v31"), (NBIG, "big"), (NHAIKU, "haiku")):
         runs = d["acc_runs"][key]
         for c, v in zip(cats, runs + [sum(runs) / 3]):  # runs 1-3, then their mean
             val[(c, name)] = v
     vbars(f, 0, 0, 1000, 300, cats, series, val, pct, vmax=100,
           title="Factory test: execution accuracy (117 questions per run)")
+    f.text(1000, 36, HAIKU_NOTE, size=12, color=MUTED, align="right")  # on the legend's row, right-aligned
     return f
 
 
 def fig_unseen(d: dict) -> Fig:
-    """Lenient accuracy of the three models on the three databases never seen in training (one run each)."""
+    """Lenient accuracy of the four models on the three databases never seen in training (one run each)."""
     f = Fig(1000, 320)
     cats = ["Manufacturing (560)", "Spider dev (981)", "BIRD dev (1,480)"]  # with each test set's question count
     keys = ["manufacturing_ja", "spider_dev_ja", "bird_dev_ja"]
-    series = [(NBASE, BASE), (N31, V31), (NBIG, BIG)]
-    # (category, model name) → accuracy; the names pair with numbers()'s keys base, v31, big in series order
+    series = [(NBASE, BASE), (N31, V31), (NBIG, BIG), (NHAIKU, HAIKU)]
+    # (category, model name) → accuracy; the names pair with numbers()'s keys base, v31, big, haiku in series order
     val = {(c, name): d["unseen"][k][m] for c, k in zip(cats, keys) for name, m in zip(
-        [s[0] for s in series], ("base", "v31", "big"))}
+        [s[0] for s in series], ("base", "v31", "big", "haiku"))}
     vbars(f, 0, 0, 1000, 320, cats, series, val, pct, vmax=100,
           title="Lenient execution accuracy on databases never seen in training (all with the glossary)")
     return f
 
 
 def fig_compare(d: dict) -> Fig:
-    """The fine-tuned 27B and gpt-oss-120b as Weave's evaluation comparison page shows them, run 1 on the factory test
-    and Spider dev: four small charts (accuracy, answers grounded, tokens and seconds a question) under one legend.
-    Spider dev's accuracy also with the answer contained, the score the rest of the report uses."""
-    f = Fig(1000, 450)
-    series = [(N31, V31), (NBIG, BIG)]
-    c, names = d["compare"], ((N31, "v31"), (NBIG, "big"))
+    """The fine-tuned 27B, gpt-oss-120b and Claude Haiku 5.5 as Weave's evaluation comparison page shows them, run 1 on
+    the factory test and Spider dev, under one legend: execution accuracy across the top, with exact columns (Weave's
+    score) and with the answer contained, then three small charts (answers grounded, tokens and seconds a question)."""
+    f = Fig(1000, 480)
+    series = [(N31, V31), (NBIG, BIG), (NHAIKU, HAIKU)]
+    c, names = d["compare"], ((N31, "v31"), (NBIG, "big"), (NHAIKU, "haiku"))
     legend(f, 0, 10, series)
     f.text(1000, 10, "Run 1 of each model, glossary on", size=12, color=MUTED, align="right")
-    tests = (("Factory test\n117 questions", "factory"), ("Spider dev\n981 questions", "spider"))
-
-    def val(measure: str) -> dict:  # (category, model name) → the measure, on both tests
-        return {(cat, name): c[test][key][measure] for cat, test in tests for name, key in names}
-
-    accuracy = {("Factory test\nexact columns", name): c["factory"][key]["acc"] for name, key in names}
-    accuracy |= {("Spider dev\nexact columns", name): c["spider"][key]["acc"] for name, key in names}
-    accuracy |= {("Spider dev\nanswer contained", name): d["unseen"]["spider_dev_ja"][key] for name, key in names}
-    vbars(f, 0, 34, 470, 200, list(dict.fromkeys(cat for cat, _ in accuracy)), series, accuracy, pct, vmax=100,
+    # (category, test, measure): accuracy under both rules on both tests
+    acc = (("Factory test\nexact columns", "factory", "acc"), ("Factory test\nanswer contained", "factory", "acc_contained"),
+           ("Spider dev\nexact columns", "spider", "acc"), ("Spider dev\nanswer contained", "spider", "acc_contained"))
+    accuracy = {(cat, name): c[test][key][m] for cat, test, m in acc for name, key in names}
+    vbars(f, 0, 34, 1000, 210, [cat for cat, _, _ in acc], series, accuracy, pct, vmax=100,
           title="Execution accuracy", show_legend=False)
+    tests = (("Factory test\n117 questions", "factory"), ("Spider dev\n981 questions", "spider"))
     cats = [cat for cat, _ in tests]
-    vbars(f, 530, 34, 470, 200, cats, series, val("grounded"), pct, vmax=100,
-          title="Answers grounded: every number stated is in the result", show_legend=False)
-    vbars(f, 0, 250, 470, 200, cats, series, val("tokens"), lambda v: f"{v / 1000:.1f}k",
-          title="Tokens a question (3 samples)", show_legend=False)
-    vbars(f, 530, 250, 470, 200, cats, series, val("seconds"), lambda v: f"{v:.1f} s",
-          title="Seconds a question", show_legend=False)
+    small = (("grounded", "Answers grounded", pct, 100), ("tokens", "Tokens a question (3 samples)",
+                                                          lambda v: f"{v / 1000:.1f}k", None),
+             ("seconds", "Seconds a question", lambda v: f"{v:.1f} s", None))
+    # the grounded chart is the widest: its labels (100.0%) are the longest; then two 280 wide, 20 apart
+    for (measure, title, fmt, vmax), (x, w) in zip(small, ((0, 400), (420, 280), (720, 280))):
+        val = {(cat, name): c[test][key][measure] for cat, test in tests for name, key in names}
+        vbars(f, x, 270, w, 210, cats, series, val, fmt, title=title, vmax=vmax, show_legend=False)
     return f
 
 
 def fig_safe_runs(d: dict) -> Fig:
-    """Safe automation per factory run (answered automatically and correctly at the 1% wrong limit), both models."""
+    """Safe automation per factory run (answered automatically and correctly at the 1% wrong limit), the three models."""
     f = Fig(1000, 290)
     cats = ["run 1", "run 2", "run 3"]
-    series = [(N31, V31), (NBIG, BIG)]
-    val = {(c, name): d["safe_runs"][key][i] for i, c in enumerate(cats) for name, key in ((N31, "v31"), (NBIG, "big"))}
+    series = [(N31, V31), (NBIG, BIG), (NHAIKU, HAIKU)]
+    val = {(c, name): d["safe_runs"][key][i] for i, c in enumerate(cats)
+           for name, key in ((N31, "v31"), (NBIG, "big"), (NHAIKU, "haiku"))}
     vbars(f, 0, 0, 1000, 290, cats, series, val, pct, vmax=100,
           title="Answered automatically and correctly, at most 1% wrong (factory test, 117 questions)")
+    f.text(1000, 36, HAIKU_NOTE, size=12, color=MUTED, align="right")
     return f
 
 
@@ -519,12 +532,13 @@ def fig_glossary(d: dict) -> Fig:
 
 def fig_guard_effect(d: dict) -> Fig:
     """What the guardrail adds. Left: safe automation at the 1% limit with confidence only and with the guardrail,
-    for three configurations. Right, over the runs that meet the limit: the answers confidence alone would send out
+    for four configurations (Claude Haiku 5.5 with the answer contained). Right, over the runs that meet the limit: the answers confidence alone would send out
     that the guardrail blocked, wrong (prevented) or right (false alarms), and the wrong ones it let through (missed:
     an error other than the period)."""
     f = Fig(1000, 300)
-    cats = ["gpt-oss-120b\nno glossary", "gpt-oss-120b\n+ glossary", "fine-tuned 27B\n+ glossary"]
-    keys = ["big0", "big", "v31"]
+    cats = ["gpt-oss-120b\nno glossary", "gpt-oss-120b\n+ glossary", "fine-tuned 27B\n+ glossary",
+            "Claude Haiku 5.5\n+ glossary"]
+    keys = ["big0", "big", "v31", "haiku"]
     series = [("confidence only", OFF), ("+ the guardrail", ON)]
     val = {(c, s): d["guard"]["auto"][k][i] for c, k in zip(cats, keys) for i, (s, _) in enumerate(series)}
     vbars(f, 0, 0, 600, 300, cats, series, val, pct, vmax=100, title="Safe automation at the 1% wrong limit")
@@ -538,33 +552,37 @@ def fig_guard_effect(d: dict) -> Fig:
 
 
 def fig_cost(d: dict) -> Fig:
-    """AI cost per question at W&B Inference list prices: each model's measured tokens on the factory test × its price
-    (a trained LoRA is billed as its base model)."""
-    f = Fig(1000, 210)
+    """AI cost per question at list prices: each model's measured tokens on the factory test × its price (W&B Inference
+    for the open models, a trained LoRA billed as its base model; Anthropic's API for Claude Haiku 5.5)."""
+    f = Fig(1000, 250)
     c, p = d["cost"], d["prices"]
-    keys = [("big", NBIG, BIG), ("v31", N31, V31), ("base", NBASE, BASE)]  # (numbers() key, label, the model's color)
+    # (numbers() key, label, the model's color)
+    keys = [("big", NBIG, BIG), ("v31", N31, V31), ("base", NBASE, BASE), ("haiku", NHAIKU, HAIKU)]
     # dollars to 5 decimals: a question costs a fraction of a cent
     hbars(f, 0, 0, 640, [n for _, n, _ in keys], [c[k]["usd"] for k, _, _ in keys], [col for _, _, col in keys],
-          lambda v: f"${v:.5f}", title="AI cost per question, 3 samples (W&B Inference list prices)", label_w=190,
-          row_h=54)
+          lambda v: f"${v:.5f}", title="AI cost per question, 3 samples, at list prices", label_w=190, row_h=54)
     # right of the bars: the list prices, then the measured tokens behind each cost
     f.text(680, 9, "Price per 1M tokens, input / output", size=13.5, weight="bold")
     f.text(680, 40, f"{NBIG}: ${p['big'][0]:.2f} / ${p['big'][1]:.2f}", size=13, color=INK2)
     f.text(680, 64, f"Qwen3.8-27B (and its LoRA): ${p['27b'][0]:.2f} / ${p['27b'][1]:.2f}", size=13, color=INK2)
-    f.text(680, 104, "Tokens per question (3 samples)", size=13.5, weight="bold")
+    f.text(680, 88, f"{NHAIKU} (Anthropic): ${p['haiku'][0]:.2f} / ${p['haiku'][1]:.2f}", size=13, color=INK2)
+    f.text(680, 128, "Tokens per question (3 samples)", size=13.5, weight="bold")
     for i, (k, n, _) in enumerate(keys):
-        f.text(680, 135 + i * 24, f"{n}: {c[k]['in'] / 1e3:.1f}k in, {c[k]['out'] / 1e3:.1f}k out", size=13,
+        f.text(680, 159 + i * 24, f"{n}: {c[k]['in'] / 1e3:.1f}k in, {c[k]['out'] / 1e3:.1f}k out", size=13,
                color=INK2)
     return f
 
 
 def fig_case(d: dict) -> Fig:
-    """The case for the fine-tuned 27B against gpt-oss-120b, as small multiples (each panel on its own scale, never a
+    """The case for the fine-tuned 27B against gpt-oss-120b and Claude Haiku 5.5, as small multiples (each panel on its own scale, never a
     shared axis): strict accuracy (exact columns) on the three new databases, seconds to answer and output tokens a factory question, and
-    a month of the cheapest CoreWeave GPU each model fits on (prices_gpu.json)."""
+    a month of the cheapest CoreWeave GPU each open model fits on (prices_gpu.json); Claude Haiku 5.5's weights aren't
+    released, so its slot there says "API only"."""
     c = d["case"]
     f = Fig(1000, 250)
-    legend(f, 0, 10, [(N31, V31), (NBIG, BIG)])  # one legend for the four panels
+    series = [(N31, V31), (NBIG, BIG), (NHAIKU, HAIKU)]
+    names = ((N31, "v31"), (NBIG, "big"), (NHAIKU, "haiku"))
+    legend(f, 0, 10, series)  # one legend for the four panels
     panels = [("Strict accuracy", ["exact columns, 3 new databases"], {"": c["strict"]}, lambda v: f"{v:.1f}%", 100),
               ("Seconds to answer", ["median, factory test"], {"": c["latency"]}, lambda v: f"{v:.1f} s", None),
               ("Output tokens a question", ["3 samples, factory test"], {"": c["out_tokens"]},
@@ -575,22 +593,27 @@ def fig_case(d: dict) -> Fig:
     w, gap = 232, 24  # four 232-wide panels, 24 apart
     for i, (title, cats, vals, fmt, vmax) in enumerate(panels):
         # (category, model name) -> value; a one-category panel keeps its values under the key ""
-        val = {(cat, name): vals[cat if cat in vals else ""][key] for cat in cats for name, key in ((N31, "v31"),
-                                                                                                   (NBIG, "big"))}
-        vbars(f, i * (w + gap), 30, w, 220, cats, [(N31, V31), (NBIG, BIG)], val, fmt, title=title, vmax=vmax,
-              show_legend=False)
+        val = {(cat, name): vals[cat if cat in vals else ""][key] for cat in cats for name, key in names}
+        vbars(f, i * (w + gap), 30, w, 220, cats, series, val, fmt, title=title, vmax=vmax, show_legend=False)
+    # where Haiku's GPU bar would stand (vbars' geometry: one category, three bars centered in the panel)
+    n, x = len(series), 3 * (w + gap)
+    bw = min(58.0, (w * 0.74 - 2 * (n - 1)) / n)
+    bx = x + w / 2 - (n * bw + 2 * (n - 1)) / 2 + 2 * (bw + 2)
+    f.text(bx + bw / 2, 30 + 220 - 22 - 12, "API only", size=11, color=MUTED, align="center")
     return f
 
 
 def fig_cards(d: dict) -> Fig:
     """Three cards for the cost analysis, a month at the assumed volume: the analyst cost of escalating 1% of the
-    questions, the cost of 1% being wrong, and the AI cost of every question with gpt-oss-120b."""
+    questions, the cost of 1% being wrong, and the AI cost of every question with gpt-oss-120b (Claude Haiku 5.5's
+    under it)."""
     f = Fig(1000, 200)
     c = d["cards"]
     cards = [(f"¥{c['escalated_1pct']:,.0f}", "per 1% escalated, a month",
               f"{c['q_per_pct']:.0f} questions × {c['minutes']:.0f} min"),
              (f"¥{c['wrong_1pct']:,.0f}", "per 1% wrong, a month", f"{c['q_per_pct']:.0f} × ¥{c['wrong_yen']:,.0f}"),
-             (f"${c['ai_usd']:.2f}", f"AI cost of {c['questions']:,} questions", "gpt-oss-120b, 3 samples included")]
+             (f"${c['ai_usd']:.2f}", f"AI cost of {c['questions']:,} questions",
+              f"gpt-oss-120b · {NHAIKU}: ${c['ai_usd_haiku']:.2f}")]
     for i, (big, cap, sub) in enumerate(cards):
         x = i * 340  # three 320-wide cards, 20 apart
         f.box(x, 0, x + 320, 190, NAVY)
@@ -665,10 +688,13 @@ def numbers(results: Path = RESULTS) -> dict:
     a = load_assumptions(ROOT / "business_assumptions.json")  # volume, analyst time and pay, the 1% wrong limit
     from ja_sql.models import load_prices, price_for
 
-    s31, big, base, big0 = FT_RUNS, BIG_RUNS, BASE_RUNS, BIG0_RUNS
-    # each configuration's records per run (results/<name>_t0..t2.jsonl); gpt-oss without the glossary ran once
+    s31, big, base, big0, hk = FT_RUNS, BIG_RUNS, BASE_RUNS, BIG0_RUNS, HAIKU_RUNS
+    # each configuration's records per run (results/<name>_t0..t2.jsonl); gpt-oss without the glossary ran once;
+    # Claude Haiku 5.5's scored with the answer contained (results/lenient/: the same records, tokens and timings, with
+    # correct re-scored)
     runs = {k: [read_jsonl(results / f"{k}_t{t}.jsonl") for t in range(3)] for k in (s31, big, base)}
     runs[big0] = [read_jsonl(results / f"{big0}_t0.jsonl")]
+    runs[hk] = [read_jsonl(results / "lenient" / f"{hk}_t{t}.jsonl") for t in range(3)]
 
     def acc(recs):  # execution accuracy, %
         return 100 * sum(r["correct"] for r in recs) / len(recs)
@@ -684,28 +710,34 @@ def numbers(results: Path = RESULTS) -> dict:
     # fig_benchmark: per configuration, the mean over its runs of the three shares of all questions
     d = {"benchmark": []}
     for name, k in (("gpt-oss-120b + glossary", big), ("gpt-oss-120b, no glossary", big0),
-                    ("fine-tuned 27B + glossary", s31), ("27B, not fine-tuned, + glossary", base)):
+                    ("fine-tuned 27B + glossary", s31), ("27B, not fine-tuned, + glossary", base),
+                    (f"{NHAIKU} + glossary", hk)):
         cs = [chosen(r) for r in runs[k]]
         d["benchmark"].append((name, {"auto": mean([100 * c["automation_rate"] for c in cs]),
                                       "wrong": mean([100 * c["wrong_rate"] for c in cs]),
-                                      "esc": mean([100 * c["escalation_rate"] for c in cs])}))
+                                      "esc": mean([100 * c["escalation_rate"] for c in cs]),
+                                      "note": "scored with the answer contained: it adds columns" if k == hk else ""}))
     # fig_factory_runs and fig_safe_runs: accuracy and safe automation per run
-    d["acc_runs"] = {"v31": [acc(r) for r in runs[s31]], "big": [acc(r) for r in runs[big]]}
-    d["safe_runs"] = {k: [100 * chosen(r)["automation_rate"] for r in runs[m]] for k, m in (("v31", s31), ("big", big))}
+    d["acc_runs"] = {"v31": [acc(r) for r in runs[s31]], "big": [acc(r) for r in runs[big]],
+                     "haiku": [acc(r) for r in runs[hk]]}
+    d["safe_runs"] = {k: [100 * chosen(r)["automation_rate"] for r in runs[m]]
+                      for k, m in (("v31", s31), ("big", big), ("haiku", hk))}
     # fig_unseen: lenient accuracy (results/lenient/, rescore_lenient.py) on each unseen database, one run (t0)
     d["unseen"] = {split: {key: acc(read_jsonl(results / "lenient" / f"{m}-{split}_t0.jsonl"))
-                           for key, m in (("base", base), ("v31", s31), ("big", big))}
+                           for key, m in (("base", base), ("v31", s31), ("big", big), ("haiku", hk))}
                    for split in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja")}
     # fig_compare: the measures of Weave's evaluation comparison page, run 1 of each model on the factory test and
-    # Spider dev: execution accuracy (exact columns, Weave's score), the share of answers grounded (re-scored with the
-    # date fix: results/grounded/, rescore_grounded.py), tokens a question (input and output, 3 samples) and seconds
+    # Spider dev: execution accuracy with exact columns (Weave's score) and with the answer contained (results/lenient/),
+    # the share of answers grounded (re-scored with the date fix: results/grounded/, rescore_grounded.py), tokens a
+    # question (input and output, 3 samples) and seconds
     d["compare"] = {}
     for test, suffix in (("factory", ""), ("spider", "-spider_dev_ja")):
-        for key, m in (("v31", s31), ("big", big)):
+        for key, m in (("v31", s31), ("big", big), ("haiku", hk)):
             recs = read_jsonl(results / f"{m}{suffix}_t0.jsonl")
             regrounded = read_jsonl(results / "grounded" / f"{m}{suffix}_t0.jsonl")
             d["compare"].setdefault(test, {})[key] = {
-                "acc": acc(recs), "grounded": 100 * mean([r["grounded"] for r in regrounded]),
+                "acc": acc(recs), "acc_contained": acc(read_jsonl(results / "lenient" / f"{m}{suffix}_t0.jsonl")),
+                "grounded": 100 * mean([r["grounded"] for r in regrounded]),
                 "tokens": mean([r["input_tokens"] + r["output_tokens"] for r in recs]),
                 "seconds": mean([r["latency_s"] for r in recs])}
     # fig_glossary: gpt-oss-120b's first run without (g0) and with (g1) the glossary; accuracy per question category
@@ -728,7 +760,7 @@ def numbers(results: Path = RESULTS) -> dict:
     # threshold (records keep the guardrail's verdict even with it off, so both are scored from the same run)
     effect = {"prevented": 0, "false_alarms": 0, "missed": 0}
     auto = {}
-    for key, k in (("big0", big0), ("big", big), ("v31", s31)):
+    for key, k in (("big0", big0), ("big", big), ("v31", s31), ("haiku", hk)):
         off = mean([100 * chosen(r, "off")["automation_rate"] for r in runs[k]])
         on = mean([100 * chosen(r)["automation_rate"] for r in runs[k]])
         auto[key] = (off, on)
@@ -744,28 +776,30 @@ def numbers(results: Path = RESULTS) -> dict:
     d["cost"] = {key: {"usd": mean([x["cost_usd"] for r in runs[k] for x in r]),
                        "in": mean([x["input_tokens"] for r in runs[k] for x in r]),
                        "out": mean([x["output_tokens"] for r in runs[k] for x in r])}
-                 for key, k in (("big", big), ("v31", s31), ("base", base))}
+                 for key, k in (("big", big), ("v31", s31), ("base", base), ("haiku", hk))}
     prices = load_prices()  # USD per 1M tokens, [input, output], by model ID (prices.json)
-    d["prices"] = {"big": price_for("openai/gpt-oss-120b", prices), "27b": price_for("Qwen/Qwen3.8-27B", prices)}
-    # fig_case: the fine-tuned 27B against gpt-oss-120b. Exact-format (strict) accuracy, averaged over the three new
-    # databases; median seconds and mean output tokens a factory question; and a month (730 h) of the cheapest
-    # CoreWeave GPU each model fits on, at its single-GPU inference price (prices_gpu.json)
+    d["prices"] = {"big": price_for("openai/gpt-oss-120b", prices), "27b": price_for("Qwen/Qwen3.8-27B", prices),
+                   "haiku": price_for("claude-haiku-5-5", prices)}  # Anthropic's API list price
+    # fig_case: the fine-tuned 27B against gpt-oss-120b and Claude Haiku 5.5. Exact-format (strict) accuracy, averaged
+    # over the three new databases; median seconds and mean output tokens a factory question; and a month (730 h) of the
+    # cheapest CoreWeave GPU each open model fits on, at its single-GPU inference price (prices_gpu.json); Haiku: None
     gpu = json.loads((ROOT / "prices_gpu.json").read_text())
     d["case"] = {"strict": {key: mean([acc(read_jsonl(results / f"{k}-{s}_t0.jsonl"))
                                        for s in ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja")])
-                            for key, k in (("v31", s31), ("big", big))},
+                            for key, k in (("v31", s31), ("big", big), ("haiku", hk))},
                  "latency": {key: statistics.median(x["latency_s"] for r in runs[k] for x in r)
-                             for key, k in (("v31", s31), ("big", big))},
-                 "out_tokens": {key: d["cost"][key]["out"] for key in ("v31", "big")},
+                             for key, k in (("v31", s31), ("big", big), ("haiku", hk))},
+                 "out_tokens": {key: d["cost"][key]["out"] for key in ("v31", "big", "haiku")},
                  "usd_wandb": {key: d["cost"][key]["usd"] for key in ("v31", "big")},
                  "gpu_month": {key: gpu["coreweave"][gpu["runs_on"][key]["coreweave"]] * gpu["hours_per_month"]
-                               for key in ("v31", "big")}}
+                               for key in ("v31", "big")} | {"haiku": None}}
     # fig_cards, in yen from the business assumptions: 1% of a month's questions is q / 100 questions
     q, minutes, wrong_yen = a["questions_per_month"], a["analyst_minutes_per_question"], a["cost_per_wrong_answer_yen"]
     per_pct = q / 100
     d["cards"] = {"questions": q, "minutes": minutes, "q_per_pct": per_pct, "wrong_yen": wrong_yen,
                   "escalated_1pct": per_pct * minutes / 60 * a["analyst_yen_per_hour"],
-                  "wrong_1pct": per_pct * wrong_yen, "ai_usd": d["cost"]["big"]["usd"] * q}
+                  "wrong_1pct": per_pct * wrong_yen, "ai_usd": d["cost"]["big"]["usd"] * q,
+                  "ai_usd_haiku": d["cost"]["haiku"]["usd"] * q}
     # fig_data_sources: the training data by source and the public test sets by size, with their origins
     d["data"] = data_sources(results)
     tr = results / "training_run.json"  # build_deck_report.py writes it from training_run() when publishing
@@ -876,10 +910,10 @@ FIGURES = {"fig_training": (fig_training, False),
 # (draw_all() checks every figure against its entry)
 SIZES = {"fig_training": (1000, 590), "fig_agreement": (1000, 150),
          "fig_guardrail": (1000, 372),
-         "fig_training_run": (1000, 180), "fig_benchmark": (1000, 268), "fig_factory_runs": (1000, 300),
-         "fig_unseen": (1000, 320), "fig_compare": (1000, 450), "fig_safe_runs": (1000, 290),
+         "fig_training_run": (1000, 180), "fig_benchmark": (1000, 322), "fig_factory_runs": (1000, 300),
+         "fig_unseen": (1000, 320), "fig_compare": (1000, 480), "fig_safe_runs": (1000, 290),
          "fig_glossary": (1000, 320),
-         "fig_guard_effect": (1000, 300), "fig_cost": (1000, 210), "fig_case": (1000, 250), "fig_cards": (1000, 200),
+         "fig_guard_effect": (1000, 300), "fig_cost": (1000, 250), "fig_case": (1000, 250), "fig_cards": (1000, 200),
          "fig_data_sources": (1000, 352)}
 
 

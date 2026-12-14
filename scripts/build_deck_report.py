@@ -88,12 +88,14 @@ SCORING_RULES = [
     ["result_contains",
      "also extra columns, as long as some of the answer's columns reproduce the gold result exactly",
      'rescore_lenient.py\'s "answer contained" score ("lenient" in this report): Spider dev, BIRD dev with its '
-     "flagged questions, and manufacturing"],
+     "flagged questions, manufacturing, and Claude Haiku 5.5 on the factory test"],
 ]
-# The evaluations fig_compare shows, as Weave's comparison page links them: gpt-oss-120b (the baseline) and the
-# fine-tuned 27B, glossary on, run 1 (rescore_grounded.py prints the same IDs)
-COMPARE_EVALS = {"factory": ("01a2664d-c198-74fb-803e-e0baec30fd23", "01a265be-5865-7c21-8a69-acc66fa1fcf7"),
-                 "spider": ("01a26664-7b22-7ee3-8db6-667714799abd", "01a265f8-ebd4-717a-8edc-c53bd7b9113b")}
+# The evaluations fig_compare shows, as Weave's comparison page links them: gpt-oss-120b (the baseline), the fine-tuned
+# 27B and Claude Haiku 5.5, glossary on, run 1 (rescore_grounded.py prints the same IDs)
+COMPARE_EVALS = {"factory": ("01a2664d-c198-74fb-803e-e0baec30fd23", "01a265be-5865-7c21-8a69-acc66fa1fcf7",
+                             "01a26a30-68e4-718d-bf1a-16c55cbf2d63"),
+                 "spider": ("01a26664-7b22-7ee3-8db6-667714799abd", "01a265f8-ebd4-717a-8edc-c53bd7b9113b",
+                            "01a26a4f-3027-7c86-be6c-d7ad2c0c9a9e")}
 # The signals on live traffic (setup_monitors.py) as a table in the figures run: each signal, and the two measures that
 # need no judge, with how it's scored, when someone looks and why, and what the traffic of Dec 14 showed
 # (signals_table(), from results/signals_check.json, which signals_check.py writes)
@@ -571,6 +573,105 @@ def check() -> None:
                ("tracing, the linked question: tool errors; all 3 samples agreed; right", [1, 1, 1],
                 [linked["tool_errors"], linked["confidence"] >= 1 - 1e-3, linked["correct"]], 0),
                ("the probe: new phrasings", [27], [len(rows(f"{S31}-factory_probe_t0"))], 0)]
+    # Claude Haiku 5.5 beside gpt-oss-120b (headless Claude Code; the same prompt, tools, vote and scorers). It adds
+    # columns to most answers, so its factory results are scored with the answer contained (results/lenient/), which
+    # gives gpt-oss-120b and the fine-tuned 27B the same numbers as exact columns, run by run (the third group)
+    H, UN = F.HAIKU_RUNS, ("manufacturing_ja", "spider_dev_ja", "bird_dev_ja")
+
+    def lenient(name: str) -> list[dict]:  # results/lenient/: the answer contained (rescore_lenient.py)
+        return read_jsonl(RESULTS / "lenient" / f"{name}.jsonl")
+
+    def safe_of(recs: list[dict], guard: str = "mismatch") -> float:
+        return 100 * summarize(recs, a, guard=guard)["chosen"]["automation_rate"]
+
+    hk = [lenient(f"{H}_t{t}") for t in range(3)]  # its 3 factory runs, answer contained
+    hk_all = [r for recs in hk for r in recs]
+    hk_agreed = [r for r in hk_all if agreed(r)]
+    hk_unseen = [r for s in UN for r in lenient(f"{H}-{s}_t0")]
+
+    def pooled_p(m: str) -> float:  # McNemar, answer contained, the 3 runs paired by run and question: m vs Haiku
+        x, y = [], []
+        for t in range(3):
+            ra, rb = {r["id"]: r["correct"] for r in lenient(f"{m}_t{t}")}, {r["id"]: r["correct"] for r in hk[t]}
+            x += [ra[i] for i in sorted(ra)]
+            y += [rb[i] for i in sorted(ra)]
+        return mcnemar_exact(x, y)["p_value"]
+
+    def unseen_pair(m: str, s: str) -> dict:  # McNemar on one unseen database (lenient): m is A, Haiku B
+        o, h = {r["id"]: r["correct"] for r in lenient(f"{m}-{s}_t0")}, {r["id"]: r["correct"] for r in lenient(f"{H}-{s}_t0")}
+        return mcnemar_exact([o[i] for i in sorted(o)], [h[i] for i in sorted(o)])
+
+    stated = [r for t in range(3) for r in read_jsonl(RESULTS / "stated" / f"{H}_t{t}.jsonl")]  # 351 × 3 samples
+    h_cost = statistics.mean(r["cost_usd"] for r in hk_all)  # tokens × Anthropic's list price (prices.json)
+    h_ground = read_jsonl(RESULTS / "grounded" / f"{H}_t0.jsonl")
+    h_cat = {r["id"]: r["category"] for r in rows(f"{H}_t0")}
+    h_ungrounded = [r for r in h_ground if not r["grounded"]]
+    h_effect = {"prevented": 0, "missed": 0}  # what the guardrail did to the answers confidence alone would send
+    for recs in hk:
+        chosen = summarize(recs, a, guard="mismatch")["chosen"]
+        if chosen["meets_target"]:
+            e = guard_effect(recs, threshold=chosen["threshold"], guard="mismatch")
+            h_effect = {k: h_effect[k] + e[k] for k in h_effect}
+    checks += [("haiku, factory accuracy, answer contained: runs, mean; exact columns, mean",
+                [84.6, 80.3, 75.2, 80.1, 2.8], [acc(r) for r in hk] + [statistics.mean(acc(r) for r in hk),
+                                                  statistics.mean(acc(rows(f"{H}_t{t}")) for t in range(3))], pct),
+               ("haiku, safe automation, answer contained: runs, mean; confidence only; exact columns",
+                [28.2, 25.6, 19.7, 24.5, 24.5, 0.0],
+                [safe_of(r) for r in hk] + [statistics.mean(safe_of(r) for r in hk),
+                                            statistics.mean(safe_of(r, "off") for r in hk),
+                                            statistics.mean(safe_of(rows(f"{H}_t{t}")) for t in range(3))], pct),
+               ("haiku: gpt-oss and the fine-tuned 27B score the same with exact columns and the answer contained, "
+                "accuracy and safe automation, every factory run", [1, 1],
+                [all(acc(rows(f"{m}_t{t}")) == acc(lenient(f"{m}_t{t}"))
+                     and safe(f"{m}_t{t}") == safe_of(lenient(f"{m}_t{t}")) for t in range(3)) for m in (BIG, S31)], 0),
+               ("haiku, paired p (answer contained, runs pooled) vs gpt-oss and vs the fine-tuned 27B: below 0.0001",
+                [0, 0], [pooled_p(BIG), pooled_p(S31)], 0.0001),
+               ("haiku, the vote: answers all 3 samples agree on, of; wrong among them", [87, 351, 1],
+                [len(hk_agreed), len(hk_all), sum(not r["correct"] for r in hk_agreed)], 0),
+               ("haiku, the vote: wrong when the samples agree / split, %", [1.1, 26.1],
+                [100 - acc_where(hk_all, agreed), 100 - acc_where(hk_all, lambda r: not agreed(r))], pct),
+               # "a quarter of the questions" agree; "the other three quarters" go to an analyst (escalated, mean)
+               ("haiku, the vote: share agreed; share escalated", [0.25, 0.75],
+                [len(hk_agreed) / len(hk_all),
+                 statistics.mean(summarize(r, a, guard="mismatch")["chosen"]["escalation_rate"] for r in hk)], 0.01),
+               ("haiku, 2-of-3 majorities over its 3 runs (answer contained): wrong, all", [21, 160],
+                [sum(not r["correct"] for run in hk for r in majority(run)), sum(len(majority(run)) for run in hk)], 0),
+               ("haiku, the threshold the 1% limit picks in each run: all 3 agree", [1.0, 1.0, 1.0],
+                [summarize(r, a, guard="mismatch")["chosen"]["threshold"] for r in hk], 0),
+               ("haiku, the guardrail over its runs: wrong answers blocked; wrong agreed answers let through", [0, 1],
+                [h_effect["prevented"], h_effect["missed"]], 0),
+               ("haiku samples, %: right then a check scored; the SQL its answer states right", [18.2, 95.1],
+                [100 * statistics.mean(r[k] for r in stated) for k in ("earlier_ok", "stated_ok")], pct),
+               ("haiku, unseen, lenient: manufacturing, Spider dev, BIRD dev; BIRD dev's flagged", [39.6, 49.3, 41.1, 32.6],
+                [acc(lenient(f"{H}-{s}_t0")) for s in (*UN, "bird_dev_ja_flagged")], pct),
+               ("haiku, unseen, strict: manufacturing, Spider dev, BIRD dev", [7.9, 17.3, 10.0],
+                [acc(rows(f"{H}-{s}_t0")) for s in UN], pct),
+               ("haiku, unseen, paired p below 0.0001: vs gpt-oss and the fine-tuned 27B on each database; vs the "
+                "untrained 27B on Spider dev and BIRD dev", [0] * 8,
+                [unseen_pair(m, s)["p_value"] for m in (BIG, S31) for s in UN]
+                + [unseen_pair(BASE, s)["p_value"] for s in UN[1:]], 0.0001),
+               ("haiku, unseen: the untrained 27B ahead of it on Spider dev and BIRD dev", [1, 1],
+                [unseen_pair(BASE, s)["only_a"] > unseen_pair(BASE, s)["only_b"] for s in UN[1:]], 0),
+               ("haiku, unseen: right when all 3 samples agree", [62.8], [acc_where(hk_unseen, agreed)], pct),
+               ("haiku, cost: $ a question at Anthropic's list price", [0.0041], [h_cost], 0.00005),
+               ("haiku, cost: $ a month at this volume", [4.08], [h_cost * a["questions_per_month"]], 0.005),
+               ("haiku, cost: a multiple of gpt-oss's (whole)", [5], [h_cost / cost[BIG]], 0.5),
+               ("haiku, cost: a share of the fine-tuned 27B's", [0.5], [h_cost / cost[S31]], 0.05),
+               ("haiku, a factory question: median seconds; tokens read, written (thousands)", [8.5, 28.0, 2.6],
+                [statistics.median(r["latency_s"] for r in hk_all),
+                 statistics.mean(r["input_tokens"] for r in hk_all) / 1000,
+                 statistics.mean(r["output_tokens"] for r in hk_all) / 1000], pct),
+               ("haiku reads more tokens a question than either open model", [1],
+                [statistics.mean(r["input_tokens"] for r in hk_all) > max(tok[m][0] for m in (S31, BIG))], 0),
+               ("haiku, compare run 1: factory exact, contained; Spider dev exact, contained", [2.6, 84.6, 17.3, 49.3],
+                [acc(rows(f"{H}_t0")), acc(hk[0]), acc(rows(f"{H}{sp}_t0")), acc(lenient(f"{H}{sp}_t0"))], pct),
+               ("haiku, compare run 1, grounded re-scored: factory, Spider dev; factory as logged", [69.2, 64.3, 26.5],
+                [share(h_ground, "grounded"), share(read_jsonl(RESULTS / "grounded" / f"{H}{sp}_t0.jsonl"), "grounded"),
+                 share(rows(f"{H}_t0"), "grounded")], pct),
+               ("haiku, compare run 1: ungrounded factory answers; of them, quarter questions", [36, 32],
+                [len(h_ungrounded), sum(h_cat[r["id"]] == "quarter" for r in h_ungrounded)], 0),
+               ("haiku, compare run 1, factory: tokens a question (thousands); seconds a question", [30.2, 8.8],
+                [per_q(H, "", tokens) / 1000, per_q(H, "", lambda r: r["latency_s"])], pct)]
     # A group fails when any number is off by more than its tolerance (the 1e-9 absorbs float error), or when it
     # recomputes a different count of numbers than the text states (zip alone would compare the shorter list only)
     bad =[(label, want, [round(g, 4) for g in got]) for label, want, got, tol in checks
@@ -628,10 +729,11 @@ def log_figures(figs: dict, signals: list[list], resume: str | None = None) -> s
     return run.id
 
 
-def compare_page(evals: tuple[str, str]) -> str:
-    """Weave's comparison page of two evaluation calls (the first is the baseline), on its summary tab."""
-    return (f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/weave/compare-evaluations"
-            f"?evaluationCallIds=%5B%22{evals[0]}%22%2C%22{evals[1]}%22%5D&tab=summary")
+def compare_page(evals: tuple[str, ...]) -> str:
+    """Weave's comparison page of evaluation calls (the first is the baseline), on its summary tab. The IDs go in as a
+    URL-encoded JSON list: ["a","b",...]."""
+    ids = "%2C".join(f"%22{e}%22" for e in evals)
+    return f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/weave/compare-evaluations?evaluationCallIds=%5B{ids}%5D&tab=summary"
 
 
 def judge_calibration() -> dict:
@@ -801,59 +903,44 @@ def blocks(fig_run: str, preset: str) -> list:
     # The sections in the deck's order: "# N" is the slide's number in the deck, and part() opens each part. A section
     # is an H2 (the slide's title), then its text, figure panels (chart()), callouts and a footnote (note()).
     return [
+        # the code, first; the empty paragraphs (p("")) are the user's spacing from W&B's editor
+        p(["The code: ", wr.Link("github.com/ronantakizawa/coreweavedemo", REPO)]),
         # 2
         h2("Agenda"),
+        p(""),
         md("""1. **Project overview:** the assistant and what it showed, why this project, and how it's measured
-2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), tracing in Weave, how fine-tuning learns, the training run on CoreWeave Serverless SFT
-3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, comparing evaluations in Weave, what the harness adds, signals on live traffic
-4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why the fine-tuned 27B has potential for customers with limited compute, running either model on its own GPUs (CoreWeave or on-prem)
+2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
+3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b and Claude Haiku 5.5, unseen databases, comparing evaluations in Weave, what the harness adds, signals on live traffic
+4. **Part 3: Business and cost:** the AI cost per question at list prices, why the fine-tuned 27B has potential for customers with limited compute, running either model on its own GPUs (CoreWeave or on-prem)
 5. **Design decisions:** the bets this project made and what each bought
 6. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, and how this project captured Forge's benefits
 7. **Final remarks:** next steps
-8. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, the libraries behind this report, then the cost analysis and what the training run records"""),
+8. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, the libraries behind this report, then the cost analysis, what the training run records, tracing in Weave, how fine-tuning learns and how the loss changes the model"""),
 
-        # Project overview: for the customer, what it showed and the project in detail (the first overview's bullets)
-        # (3); why this project, and the two numbers every result is given in (4); the four parts (6). Every number
-        # checked in check()
+        # Project overview: the project in detail (3); why this project, and the three numbers every result is given in
+        # (4); the four parts (6). Every number checked in check()
         *part("Project overview"),
         # 3
         h2("A Japanese analytics assistant, built with W&B"),
-        md("""**For the customer:**
+        p(""),
+        md("""**The project in detail:**
 
-- Your plant managers ask a question in plain Japanese, like "How many defects did the Sendai plant have in the first half of fiscal 2025?", and the assistant looks up the answer in your own production data in seconds
-- When it isn't sure, it doesn't guess: it passes the question to your analyst
-- In our test it answered 98 of every 100 questions on its own, with 1 wrong answer in 351
-- With 1,000 questions a month at 30 minutes of analyst time each, it saves about ¥2.8M of analyst time a month, net of its mistakes, while the AI itself costs under ¥200 a month
-- From CoreWeave you need two things: Forge's W&B tools, to test it on your own questions before anyone relies on it and to watch it once it's live, and per-use AI on CoreWeave's serverless platform
-- There are no servers to buy, and we can later train a model on your own data if you want one
-
-**What I showed:**
-
-- One person on Forge can take a Japanese business task from a raw model to a measured deploy decision in days, for under $100
-- Off the shelf the model can't be trusted (0% safe automation)
-- With the harness it answers 98.6% of questions on its own, with 1 wrong in 351
-- A model fine-tuned on Serverless SFT matches its accuracy and is ready to improve on the customer's data
-- The fine-tuned 27B has potential for customers with limited compute: a quarter of gpt-oss-120b's size, in 8 bits it runs on one 48 GB GPU (an NVIDIA L40, or an RTX PRO 5000 on-prem), where gpt-oss-120b needs an 80 GB one (an A100)
-
-**The project in detail:**
-
-- **Build:** a tool-calling agent that answers Japanese questions by running SQL on SQLite; a synthetic factory database (evaluation only) and a logistics database (training only)
-- **Evaluate:** Weave evaluations of 117 held-out questions, 3 runs each, scored by executing the SQL, the open models served by W&B Inference; measured as safe automation and monthly saving
-- **Guard:** escalate (hand the question to an analyst instead of answering) when the 3 samples disagree, or when they agree on the wrong 年度 period (the 年度 guardrail)
+- **Build:** A data analytics agent for a manufacturing agent that supports answering Japanese questions.
 - **Train:** a LoRA on Qwen3.8-27B with CoreWeave Serverless SFT, nothing to provision; the run's loss, throughput and GPU metrics in W&B Models, the data and the LoRA as Artifacts
-- **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions (97.7% vs 98.6%, p = 0.58); fine-tuning takes the same 27B from 86.0% and no safe automation to 88.0% answered automatically and correctly. gpt-oss-120b still automates more (98.6%), at 1/10 of the cost per question
-- **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%)
-- **Real data:** on databases never seen in training, the fine-tuned 27B is ahead of gpt-oss-120b on Spider dev (76.0% vs 69.2%) and level on BIRD dev (53.2% vs 51.6%) and manufacturing (53.8% vs 50.7%)"""),
+- **Evaluate:** Weave evaluations of 117 held-out questions, 3 runs each, scored by executing the SQL, the open models served by W&B Inference and Claude Haiku 5.5 through Claude Code; measured as safe automation and monthly saving
+- **Guard:** escalate (hand the question to an analyst instead of answering) when the 3 samples disagree, or when they agree on the wrong 年度 period (the 年度 guardrail)
+- **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions (97.7% vs 98.6%, p = 0.58) and beats Claude Haiku 5.5 on this harness (80.1%); fine-tuning takes the same 27B from 86.0% and no safe automation to 88.0% answered automatically and correctly.
+- **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%)"""),
         # 4
         h2("Why this project, and how it's measured"),
         md("""- **The aim:** demo a problem a likely CoreWeave customer has, and show how I can solve it with CoreWeave's tools, and what those tools bring
-- **Why generic models fail:** Japanese business questions use their own calendar. 年度 (nendo) is the fiscal year, April to March, so 「2025年度」 means April 2025 to March 2026, not calendar 2025; add its halves (上期/下期), its quarters (四半期), era years (令和) and Japanese table names"""),
-        callout("Off the shelf, gpt-oss-120b gets 57% of 年度 and 75% of 四半期 questions right."),
-        md("""**Two numbers, measured on every question:**
+- **Why generic models fail:** Japanese business questions use their own calendar. 年度 (nendo) is the fiscal year, April to March, so 「2025年度」 means April 2025 to March 2026, not calendar 2025; add its halves (上期/下期), its quarters (四半期), era years (令和) and Japanese table names. Customers may also request to keep models on-prem, where they can only fit a small finetuned model instead of a large generalist model."""),
+        md("""**Three numbers, measured on every question:**
 
 - **Accuracy:** of all questions, how often the model's final SQL was right. It ignores whether the answer was sent
 - **Safe automation:** of all questions, how often the answer was sent automatically and was right. An answer is sent only if the samples agree enough and the guardrail passes
-- **Example:** the fine-tuned 27B is 97.7% accurate but only 88.0% safely automated: many of its right answers came from split votes, so they went to an analyst. gpt-oss-120b is 98.6% on both"""),
+- **Grounded:** of all questions, how often every number in the reply appears in what the query returned. The query can be right and the reply still wrong: say the query returns 1,284 and the reply says 1,248, or quotes a total the query never computed. Years, dates and the numbers 1 to 12 aren't checked: they usually restate the question's period (2024年度, the 3rd quarter, March), not the data
+- **Example:** the fine-tuned 27B is 97.7% accurate but only 88.0% safely automated: many of its right answers came from split votes, so they went to an analyst. gpt-oss-120b is 98.6% on both. Claude Haiku 5.5 is 80.1% and 24.5%, scored with the answer contained (the right columns among its columns), as it adds columns to most answers. Grounded, on each model's first factory run: the fine-tuned 27B 100%, gpt-oss-120b 98.3%, Claude Haiku 5.5 69.2%"""),
         # 6
         h2("The four parts"),
         md("""1. **Part 1:** The agent and the fine-tuned model
@@ -863,8 +950,7 @@ def blocks(fig_run: str, preset: str) -> list:
 
         # 7
         # Part 1: the training architecture (9), the harness (the glossary, the 3-sample vote (10), the 年度 guardrail
-        # (11)), tracing in Weave, how fine-tuning learns (one example, then how the loss changes the model), the
-        # training run in W&B (15)
+        # (11)), the training run in W&B (15)
         *part("Part 1: The agent and the fine-tuned model", "Weave traces the agent; W&B Models tracks the fine-tune"),
         # 9
         h2("Training architecture: a LoRA fine-tune on CoreWeave Serverless SFT"),
@@ -893,14 +979,15 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("Confidence = agreement of 3 samples"),
         p("Each question is answered 3 times, independently (temperature 0.7). The answer goes out when the samples "
           "agree: all 3 return the same rows, or 2 of 3 where that still keeps wrong answers under 1% (the threshold, "
-          "below); otherwise the question is escalated to an analyst."),
+          "below); otherwise the question is escalated to an analyst. Including this 3 sample agreement developed an agent that "
+          "answers questions more accurately than without it."),
         chart("fig_agreement"),
         md("""**Why agreement:** the model can't say when it's wrong, so answering or escalating needs a signal measured on every answer:
 
-- **It separates right from wrong:** on the factory test (3 runs), the fine-tuned 27B's answers were wrong 0.3% of the time when all 3 samples agreed and 12.1% when they split; gpt-oss-120b's, 0% and 8.3%
+- **It separates right from wrong:** on the factory test (3 runs), the fine-tuned 27B's answers were wrong 0.3% of the time when all 3 samples agreed and 12.1% when they split; gpt-oss-120b's, 0% and 8.3%; Claude Haiku 5.5's (answer contained), 1.1% and 26.1%, and its samples agreed on only 87 of 351
 - **It works for any model:** it compares the rows the queries return, not the SQL text or the model's internals, so two different queries that return the same rows agree
-- **It's cheap:** the 3 samples run in parallel; with gpt-oss-120b a question costs $0.00082, all 3 samples included
-- **Its blind spot:** all 3 samples can agree on the same mistake (a misread 年度, or the wrong column), hence the guardrail (next section). On databases never seen in training, agreed answers are right only 79.7% of the time for the fine-tuned 27B (gpt-oss-120b: 77.7%), so a new database starts with an analyst checking the answers
+- **It's cheap:** the 3 samples run in parallel; with gpt-oss-120b a question costs $0.00082, all 3 samples included (Claude Haiku 5.5: $0.0041)
+- **Its blind spot:** all 3 samples can agree on the same mistake (a misread 年度, or the wrong column), hence the guardrail (next section). On databases never seen in training, agreed answers are right only 79.7% of the time for the fine-tuned 27B (gpt-oss-120b: 77.7%, Claude Haiku 5.5: 62.8%), so a new database starts with an analyst checking the answers
 
 **Escalate = hand to an analyst:** the assistant doesn't answer. It replies 「担当者に確認します」 ("I'll check with the person in charge") with the reason (the samples disagree, or the period check failed), and the question goes to an analyst, who answers it the way it's done today: about 30 minutes, ¥3,000 of their time.
 
@@ -912,7 +999,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Cost per question:** the AI cost of the 3 samples
 - **Monthly saving:** today − (escalated + wrong + AI)
 
-**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge), the open models served by W&B Inference. Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with a paired test on the same questions. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the harness asks again (up to twice)."""),
+**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge), the open models served by W&B Inference and Claude Haiku 5.5 through Claude Code, each sample a session limited to the same 3 tools. Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with a paired test on the same questions. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the harness asks again (up to twice)."""),
         # 11
         h2("年度 guardrail: agreeing on the wrong period escalates"),
         p("The failure confidence can't stop: when all 3 samples read 「2025年度」 (fiscal 2025: April 2025 to March "
@@ -922,58 +1009,11 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""- **Three verdicts:** *ok* (the dates match: no change), *mismatch* (clearly different: escalate), *unverifiable* (no readable dates: counted)
 - **A Weave guardrail:** the draft runs as an op and call.apply_scorer scores it, so the verdict is on every trace; it's a rule, so it costs nothing per call
 - **Checked on the gold SQL:** 0 false alarms on all 390 gold queries; calendar misreads, strftime('%Y') and wrong quarters all come out as mismatches"""),
-        # added: tracing in Weave, one question end to end (every number checked in check())
-        h2("Tracing in Weave: one question, end to end"),
-        p("Weave traces every question the agent answers, in evaluations and in production: the agent's call, each "
-          "model call (the messages in, the tool calls or the answer out, the tokens), each tool call (the SQL in, the "
-          "rows or the error out), then the scorers. In production each question is also a turn of agent "
-          "ja-sql-analyst in Weave's Agents view, which the Signals score (Part 2)."),
-        md("""- **All of one evaluation traced:** the fine-tuned 27B's first run of the factory test: 117 questions, 1,777 model calls and 1,426 tool calls, each with its inputs and outputs, and every answer's scores
-- **An error and its fix in one trace:** for 「2023年度の金属部品の不良数は合計でいくつ？」, one of the 3 samples put the product category on the wrong table (no such column: u.製品区分). The error came back as the tool's output, the sample's next query fixed the column, and all 3 samples agreed on the right answer. 16 of the 1,426 tool calls returned an error; no answer was lost to an API error
-- **Errors are counted, too:** every evaluation records each answer's tool and API errors (run_eval.py), and the Signals count failed turns"""),
-        p(["Live in Weave: ", wr.Link("this question's trace", TRACE_URL), ", ", wr.Link("the whole evaluation", EVAL_URL),
-           " and ", wr.Link("the Agents view", AGENTS_URL), "."]),
-        note("The evaluation's trace holds the agent's calls, its OpenAI-compatible chat calls to W&B Inference "
-             "(openai.chat.completions.create), the read-only tools (execute_tool) and the scorers; production turns add "
-             "Weave's agent spans (src/ja_sql/agent.py). Counts: results/sft-qwen38-27b-glossary-n3_t0.jsonl, which "
-             "match the trace's calls."),
-        # added: how fine-tuning learns, on the training row the appendix shows (training_example() checks the quoted
-        # parts against the row), then how the loss changes the model (every number checked in check())
-        h2("How fine-tuning learns: one example, token by token"),
-        p("Training shows the model a correct conversation and asks, token by token (a word or a piece of one), what "
-          "comes next. Each wrong guess nudges the LoRA's weights, so the right token is more likely next time."),
-        md(f"""**The example** (the training row in the appendix): the question 「{EXAMPLE_Q}」 ("{GLOSS[EXAMPLE_Q]}") and the final query the model learns to write, shortened: `{EXAMPLE_SQL}`
-
-**Three positions in it, illustrated:**
-
-- After `…SELECT` the next token is `SUM`. The model gives SUM 90%: a small error, −log 0.9 ≈ 0.1
-- After `…BETWEEN '` it's `2025-04`. Reading 年度 as the calendar year, the model bets on 2025-01 and gives 2025-04 only 5%: a big error, −log 0.05 ≈ 3.0
-- After `…BETWEEN '2025-04-01' AND '` it's `2026-03`. The model gives it 60%: right, but unsure, −log 0.6 ≈ 0.5
-
-**How the guesses are scored:**
-
-- **Teacher forcing:** after a wrong guess, training goes on from the correct text, not from the guess, so every position is a small test of its own
-- **Only the assistant's tokens count:** its tool calls and its answer; the system prompt, the question and the tool results are context. In this run that's about 1 token in 5: 4.5M of the 23.6M
-- **The loss:** at each position the model gives every token in its vocabulary a probability, and the error is −log of the one it gave the right token (cross-entropy). Each step averages the errors over its batch of 4 conversations into one number, the loss: 0.244 at the start of this run, 0.014 at the end
-- **Exact text, not a similarity score:** no BLEU, and the SQL isn't run: another table alias, or >= instead of BETWEEN, counts as an error even when the query would return the same rows"""),
-        note("Illustrative: the probabilities are made up, and real tokens are smaller pieces (2025-04 is several). The "
-             "question's gloss is ours. Tokens and loss: the training run's per-step history (report_figures."
-             "training_run(), results/training_run.json); the loss is the mean of the first 10 and the last 100 steps."),
-        h2("How the loss changes the model"),
-        md("""1. **Gradients:** backpropagation works out, for every trainable weight, which way and how far to move it to lower the loss
-2. **Only the LoRA moves:** every LoRA weight changes at every step, each by an amount set by its gradient; the 27B's own weights never change
-3. **The learning rate sets the step size:** it rises from near 0 over the first 10% of steps (398) to its peak, 2e-4, then falls along a cosine curve to 0 at the last step
-4. **Repeat:** 3,984 steps of 4 conversations, once through the 15,933 examples (1 epoch)
-
-**Like a student copying out worked solutions, with a teacher checking every line:** it picks up the habits the solutions show, here 年度 as April to March, and a failed query read, fixed and run again."""),
-        callout("Training only rewards matching the reference text; it never runs the SQL. Whether the answers are right "
-                "on questions it hasn't seen is what the evaluations in Part 2 measure."),
-        note("Learning rate: the run's per-step history (sft/loss/learning_rate) and its config (warmup_ratio 0.1, a "
-             "cosine schedule)."),
         # 15
         # the run's headline tiles (fig_training_run), then its own curves, drawn live from the run (training_charts())
         h2("In W&B: the training run"),
         chart("fig_training_run"),
+        p(""),
         training_charts(),
         note(f"The charts are the run's own logged data ({F.TRAINING_RUN}), drawn live by W&B: the training job on "
              "CoreWeave logged one row per step; smoothed curves show the raw values faint. GPU utilization comes from the "
@@ -986,10 +1026,11 @@ def blocks(fig_run: str, preset: str) -> list:
            wr.Link("its workspace view (every logged metric, GPU system metrics)", VIEWS["training"]), "."]),
 
         # 16
-        # Part 2: the benchmark (17), the fine-tuned 27B against gpt-oss-120b on the factory test (18) and on
+        # Part 2: the benchmark (17), the fine-tuned 27B against gpt-oss-120b and Claude Haiku 5.5 on the factory test (18) and on
         # unseen databases (19), safe automation per run (20), what the glossary (21) and the guardrail (22) add, the
         # signals on live traffic
-        *part("Part 2: Evaluations and results", "The fine-tuned 27B against gpt-oss-120b, on the same questions"),
+        *part("Part 2: Evaluations and results",
+              "The fine-tuned 27B against gpt-oss-120b and Claude Haiku 5.5, on the same questions"),
         # added: what the test questions ask about
         h2("The factory database behind the test"),
         md("""- **What the questions ask about:** a synthetic SQLite database of a manufacturer, generated for this project with fixed seeds: plants, products, machines, daily production and machine downtime. The 117 test questions and the 27 probe phrasings ask about it
@@ -1003,58 +1044,71 @@ def blocks(fig_run: str, preset: str) -> list:
         callout("gpt-oss-120b + glossary + guardrail answered 98.6% automatically and correctly (98.3%–99.1% over 3 "
                 "runs), 1 wrong answer in 351 (0.3%), 1.1% to an analyst. The untrained 27B can't automate "
                 "anything at the 1% limit. The fine-tuned 27B is as accurate as gpt-oss-120b (97.7% vs 98.6%) but "
-                "automates less, 88.0%: it needs all 3 samples to agree more often."),
+                "automates less, 88.0%: it needs all 3 samples to agree more often. Claude Haiku 5.5 automates "
+                "24.5%: only answers all 3 of its samples agree on stay under the 1% limit, and they agree on a "
+                "quarter of the questions."),
         p(["Live in W&B: ", wr.Link("the benchmark's workspace view", VIEWS["deploy"]), ": the factory "
            "evaluation runs side by side, grouped by configuration (business outcome, the guardrail, latency and "
            "errors)."]),
+        note("Claude Haiku 5.5 is scored with the answer contained (the right columns among its columns): it adds "
+             "columns to most answers, and with exact columns it automates 0.0%. gpt-oss-120b and the fine-tuned 27B "
+             "score the same under both rules, run by run."),
         # 18
-        h2("A fine-tuned 27B matches gpt-oss-120b at a quarter of the size"),
+        h2("A fine-tuned 27B matches gpt-oss-120b at a quarter of the size; Claude Haiku 5.5 trails both"),
         chart("fig_factory_runs"),
         md("""- **A tie:** 97.7% vs 98.6%. Over the 3 runs, the fine-tuned 27B was right on 5 answers gpt-oss got wrong, and gpt-oss on 8 the 27B got wrong: p = 0.58
+- **Claude Haiku 5.5 trails both:** 80.1% (84.6%, 80.3% and 75.2% by run), p < 0.0001 against each. With exact columns it scores 2.8%: it adds columns to most answers (row counts, first and last dates, IDs). Part of the gap is how the harness reads it: the harness scores a sample's last query, and Haiku checks its work after answering, so in 18.2% of its samples a right answer was followed by a check, and the check was scored. The SQL its answers state is right in 95.1% of samples
 - **On databases it never saw:** the fine-tuned 27B is ahead on Spider dev (+6.8 points, p < 0.0001) and level on manufacturing and BIRD dev (+3.0 and +1.6, p = 0.20 and 0.29)
 - **A quarter of the size, not of the cost:** 27B vs 117B parameters, but a dense 27B computes with all 27B for every token, where gpt-oss-120b uses 5.1B: 10× the price per question at W&B Inference rates (Part 3)
 - **What fine-tuning added:** the same 27B untrained scores 86.0% and can't automate at the 1% limit; fine-tuned, 97.7% and 88.0%. Thinking on doesn't help the untrained 27B: 81.2% in one run, so the LoRA is trained and served without it"""),
         note("p: a paired test on the same questions, runs pooled (src/ja_sql/stats.py). Unseen databases: lenient "
-             "scoring, one run each."),
+             "scoring, one run each. Claude Haiku 5.5: the answer contained (scripts/rescore_lenient.py); the SQL its "
+             "answers state, re-scored from the Weave traces (scripts/rescore_stated.py)."),
         # 19
-        h2("Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on Spider dev, level on the other two"),
+        h2("Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on Spider dev, level on the other two; "
+           "Claude Haiku 5.5 trails both"),
         chart("fig_unseen"),
         md("""- **The fine-tuned 27B vs gpt-oss-120b (paired, lenient):** manufacturing +3.0 points (p = 0.20): a tie · Spider dev +6.8 points (p < 0.0001): the 27B ahead · BIRD dev +1.6 points (p = 0.29): a tie
 - **What fine-tuning added:** against the same 27B untrained, +12.7, +19.2 and +7.0 points (p < 0.0001 on each)
-- **BIRD dev's 43 flagged translations,** scored on their own (the questions the translation checks flag, left out of BIRD dev above): every model scores lower than on the clean questions. Fine-tuned 27B 27.9%, gpt-oss-120b 32.6%, untrained 27B 44.2%; fine-tuned vs gpt-oss p = 0.77, too few questions to tell them apart
+- **Claude Haiku 5.5 (lenient):** 39.6% on manufacturing, 49.3% on Spider dev, 41.1% on BIRD dev: behind gpt-oss-120b and the fine-tuned 27B on each (paired, p < 0.0001), and behind even the untrained 27B on Spider dev and BIRD dev (p < 0.0001). The same habits as on the factory test: more than asked (the top 5 for "the most", a breakdown for a total), and checks after answering
+- **BIRD dev's 43 flagged translations,** scored on their own (the questions the translation checks flag, left out of BIRD dev above): every model scores lower than on the clean questions. Fine-tuned 27B 27.9%, gpt-oss-120b 32.6%, Claude Haiku 5.5 32.6%, untrained 27B 44.2%; fine-tuned vs gpt-oss p = 0.77, too few questions to tell them apart
 - **One overlap with the training data:** BIRD dev's formula_1 database (170 of its 1,480 questions) is also in Spider's training data (64 examples). Without it BIRD dev gives the same answer: +1.5 points against gpt-oss-120b (p = 0.34), +7.6 against the untrained 27B (p < 0.0001)
-- **Why lenient scoring:** strict scoring counts extra columns as wrong. The fine-tuned 27B learned the benchmarks' answer format; gpt-oss and the untrained 27B didn't. Strict, on manufacturing, gpt-oss scores 30.4% and the fine-tuned 27B 52.9%; lenient (the gold rows appear in the answer), 50.7% and 53.8%. Lenient is the fair comparison, so the results above use it"""),
+- **Why lenient scoring:** strict scoring counts extra columns as wrong. The fine-tuned 27B learned the benchmarks' answer format; gpt-oss, Claude Haiku 5.5 and the untrained 27B didn't. Strict, on manufacturing, gpt-oss scores 30.4%, Claude Haiku 5.5 7.9% and the fine-tuned 27B 52.9%; lenient (the gold rows appear in the answer), 50.7%, 39.6% and 53.8%. Lenient is the fair comparison, so the results above use it"""),
         callout("Fine-tuned on Spider and BIRD in Japanese, the 27B gains 7 to 19 points on every database it never saw, "
-                "and beats gpt-oss-120b, 4× its size, on Spider dev; on the other two they're level."),
+                "and beats gpt-oss-120b, 4× its size, on Spider dev; on the other two they're level. Claude Haiku 5.5 "
+                "trails both on all three."),
         note("One run per model per database (t0). p: a paired test on the same questions (src/ja_sql/stats.py). "
              "Lenient = the answer's columns, in some order, reproduce the gold rows exactly (scripts/rescore_lenient.py). "
              "BIRD is machine-translated."),
         # added: comparing evaluations in Weave, only on the same test, and the comparison page's measures for the two
         # models (fig_compare), drawn from the same results
         h2("Comparing evaluations in Weave: only on the same test"),
-        md("Weave's comparison page puts any two evaluations side by side, so it compares models only when both ran the "
+        md("Weave's comparison page puts evaluations side by side, so it compares models only when they ran the "
            "same test with the same settings. On two different tests, the gap is the tests', not the models'."),
+        p(""),
         chart("fig_compare"),
         p(["Live in Weave: ", wr.Link("the factory test", compare_page(COMPARE_EVALS["factory"])), " and ",
            wr.Link("Spider dev", compare_page(COMPARE_EVALS["spider"])),
-           ", gpt-oss-120b against the fine-tuned 27B with Weave's own charts."]),
-        md("""- **Accuracy:** on the factory test, gpt-oss-120b 99.1% and the fine-tuned 27B 95.7% in this run (98.6% vs 97.7% over 3 runs: a tie). On Spider dev, Weave's score (exact columns) puts the fine-tuned 27B 21.3 points ahead; with the answer contained, 6.8 points. Most of that gap is the benchmark's answer format, which the 27B was trained on
-- **Grounded** (every number an answer states is in its query result): on the factory test, gpt-oss-120b 98.3% and the fine-tuned 27B 100%; on Spider dev, 84.3% and 87.3%. Weave's page shows 42.7% for gpt-oss-120b on the factory test: the first version of the check read the dates in its answers (2024-04-01 から 2025-03-31) as numbers. The check is fixed, and the answers logged in Weave are re-scored
-- **Tokens and time:** gpt-oss-120b uses 24% more tokens a question on the factory test (17.8k vs 14.4k) and takes 9.9 s against 4.5 s. Fewer tokens don't make the fine-tuned 27B cheaper: a dense 27B costs more a token (Part 3)"""),
+           ", gpt-oss-120b against the fine-tuned 27B and Claude Haiku 5.5 with Weave's own charts."]),
+        md("""- **Accuracy:** on the factory test, gpt-oss-120b 99.1% and the fine-tuned 27B 95.7% in this run (98.6% vs 97.7% over 3 runs: a tie). On Spider dev, Weave's score (exact columns) puts the fine-tuned 27B 21.3 points ahead; with the answer contained, 6.8 points. Most of that gap is the benchmark's answer format, which the 27B was trained on. Claude Haiku 5.5: 2.6% with exact columns and 84.6% with the answer contained on the factory test; 17.3% and 49.3% on Spider dev
+- **Grounded** (every number an answer states is in its query result): on the factory test, gpt-oss-120b 98.3%, the fine-tuned 27B 100% and Claude Haiku 5.5 69.2%; on Spider dev, 84.3%, 87.3% and 64.3%. Most of Haiku's misses are quarter questions (32 of its 36 ungrounded factory answers). Weave's page shows 42.7% for gpt-oss-120b and 26.5% for Claude Haiku 5.5 on the factory test: the first version of the check read the dates in their answers (2024-04-01 から 2025-03-31) as numbers. The check is fixed, and the answers logged in Weave are re-scored
+- **Tokens and time:** gpt-oss-120b uses 24% more tokens a question on the factory test (17.8k vs 14.4k) and takes 9.9 s against 4.5 s; Claude Haiku 5.5, 30.2k tokens and 8.8 s. Fewer tokens don't make the fine-tuned 27B cheaper: a dense 27B costs more a token (Part 3)"""),
         note("Run 1 (t0) of each, glossary on, 3 samples a question. Answer contained: scripts/rescore_lenient.py. "
              "Grounded: every number an answer states is in its query result, years and 1 to 12 aside (answer_grounded "
              "in src/ja_sql/scorers.py), re-scored by scripts/rescore_grounded.py; the 2 gpt-oss answers still flagged "
              "state figures the final query didn't return (a rate's two counts, a ratio worked out in the answer). "
-             "Tokens: input and output, all 3 samples. Weave's Cost column prices tokens from its own table, not W&B "
+             "Tokens: input and output, all 3 samples; Claude Haiku 5.5's include the lines Claude Code adds to the "
+             "system prompt. Weave's Cost column prices tokens from its own table, not W&B "
              "Inference's list prices, so its dollars differ from Part 3's."),
         # 20
-        h2("Safe automation: gpt-oss-120b automates more in two of three runs"),
+        h2("Safe automation: gpt-oss-120b automates more in two of three runs; Claude Haiku 5.5, a quarter"),
         chart("fig_safe_runs"),
         md("""- **Why the fine-tuned 27B automates less:** the 1% limit decides how much agreement an answer needs. gpt-oss-120b's 2-of-3 majorities were wrong 3 times in 57, and the guardrail blocked 2 of those (misread quarters), so it can answer on a majority. The fine-tuned 27B's were wrong 7 times in 39 in runs 1 and 2, so there it answers only when all 3 samples agree and sends every split to an analyst. In run 3 none were wrong, and it automated 100%
+- **Why Claude Haiku 5.5 automates 24.5%:** its 2-of-3 majorities were wrong 21 times in 160, far over the 1% limit, so it answers only when all 3 samples agree: 87 of 351 answers, 1 of them wrong. The other three quarters go to an analyst
 - **The targeted examples work:** 42 training examples where the measure named decides the table (不良数 defects, not 停止分 downtime). On 27 new phrasings the fine-tuned 27B scores 100% in all 3 runs
 - **Next:** read the 58 split answers in Weave, the questions the 27B finds ambiguous, and add training examples for them"""),
         note("117 factory questions × 3 runs; the threshold is chosen per run on the same questions. Probe: "
-             "data/factory_probe.jsonl."),
+             "data/factory_probe.jsonl. Claude Haiku 5.5: the answer contained."),
         # 21
         h2("The glossary is the biggest lever"),
         chart("fig_glossary"),
@@ -1065,7 +1119,9 @@ def blocks(fig_run: str, preset: str) -> list:
         note("Totals over these configurations' factory runs that meet the 1% limit. Without the glossary gpt-oss misreads "
              "periods, and the guardrail is what makes it safe (0.0% → 47.9%). With the glossary it still blocked 2 "
              "wrong gpt-oss answers (misread quarters), which lets gpt-oss answer on a 2-of-3 majority: 91.7% → 98.6%. "
-             "For the fine-tuned 27B it had nothing to block (88.0% either way): it stays on as the safety net."),
+             "For the fine-tuned 27B it had nothing to block (88.0% either way): it stays on as the safety net. Nor for "
+             "Claude Haiku 5.5 (24.5% either way, answer contained): its one wrong answer that all 3 samples agreed on "
+             "wasn't a period error."),
         # added: the signals on live traffic, what each scores and when someone looks (signals_table()), and what the
         # traffic of Dec 14 showed against the truth (every number checked in check())
         h2("Signals on live traffic: what's scored, and when someone looks"),
@@ -1088,39 +1144,44 @@ def blocks(fig_run: str, preset: str) -> list:
         # their own
         *part("Part 3: Business and cost"),
         # 26
-        h2("AI cost: per token on W&B Inference"),
+        h2("AI cost: per token, at list prices"),
         chart("fig_cost"),
         md("""- **gpt-oss-120b + harness:** $0.00082 a question, $0.82 a month for this customer's 1,000 questions: **the cheapest**
 - **The fine-tuned 27B:** $0.0081 a question, 10× gpt-oss-120b: a LoRA is billed at its base model's price, and a dense 27B reads all 27B parameters for every token, where gpt-oss-120b reads 5.1B
-- **Either way the AI is a rounding error:** under $10 a month, against ¥3,000,000 of analyst time (the cost analysis, in the appendix)"""),
+- **Claude Haiku 5.5:** $0.0041 a question at Anthropic's list price, 5× gpt-oss-120b and half the fine-tuned 27B: it reads 28.0k tokens a question, more than either open model
+- **Whichever model, the AI is a rounding error:** under $10 a month, against ¥3,000,000 of analyst time (the cost analysis, in the appendix)"""),
         note("W&B Inference list prices (prices.json, from the Forge pricing page): gpt-oss-120b $0.03 / $0.17 per 1M "
              "input / output tokens, Qwen3.8-27B $0.40 / $3.00. Tokens measured on the factory test: 3 samples a "
-             "question, mean of 3 runs."),
+             "question, mean of 3 runs. Claude Haiku 5.5: Anthropic's API list price, $0.10 / $0.50 (prompts up to "
+             "100K tokens), every token at that price; it ran on a Claude Code login, so nothing was billed per token."),
         # added: the case for the fine-tuned 27B, against gpt-oss-120b (every number checked in check())
         h2("Why the fine-tuned 27B has potential for customers with limited compute"),
         chart("fig_case"),
-        md("""- **More accurate on databases it never saw:** ahead on Spider dev by 6.8 points (76.0% vs 69.2%, p < 0.0001) and level on BIRD dev and manufacturing; fine-tuning adds 7 to 19 points to the same 27B
-- **Answers in the shape asked for:** it returns the columns the question asks for, where gpt-oss-120b adds columns a dashboard or report would have to strip. Strict accuracy (exact columns): 52.9% vs 30.4% on manufacturing, 75.5% vs 54.2% on Spider dev, 52.7% vs 36.6% on BIRD dev
-- **Twice as fast:** a factory question takes 4.1 s (median, 3 samples in parallel) against 7.9 s. It doesn't reason before each step (0.9k output tokens a question against 2.0k), and on W&B Inference gpt-oss-120b's tool calls come back unparsed 1.5 times a question, each costing another call
+        md("""- **More accurate on databases it never saw:** ahead on Spider dev by 6.8 points (76.0% vs 69.2%, p < 0.0001) and level on BIRD dev and manufacturing; fine-tuning adds 7 to 19 points to the same 27B. Ahead of Claude Haiku 5.5 on all three (p < 0.0001)
+- **Answers in the shape asked for:** it returns the columns the question asks for, where gpt-oss-120b and Claude Haiku 5.5 add columns a dashboard or report would have to strip. Strict accuracy (exact columns): 52.9% vs 30.4% on manufacturing, 75.5% vs 54.2% on Spider dev, 52.7% vs 36.6% on BIRD dev; Claude Haiku 5.5, 7.9%, 17.3% and 10.0%
+- **Twice as fast:** a factory question takes 4.1 s (median, 3 samples in parallel) against 7.9 s, and 8.5 s for Claude Haiku 5.5. It doesn't reason before each step (0.9k output tokens a question against 2.0k and 2.6k), and on W&B Inference gpt-oss-120b's tool calls come back unparsed 1.5 times a question, each costing another call
 - **Runs on one NVIDIA L40:** in 8 bits its weights are 31 GB, so one L40 (48 GB) holds them: $2.65 an hour on CoreWeave, $1,935 a month. gpt-oss-120b's 65 GB need an A100 80 GB: $4.24 an hour, $3,095 a month. On-prem, the cards to buy are an RTX PRO 5000 48 GB (¥1.39M in Japan) against an RTX PRO 6000 Max-Q 96 GB (¥2.50M) (next slide). Billed per token on W&B Inference it's the other way round: gpt-oss-120b costs a tenth as much per question (the AI cost section)
-- **Yours to improve:** a LoRA Artifact with lineage, retrained on the customer's own questions as new mistakes show up: its 42 targeted examples cover the probe's 27 new phrasings (100% in all 3 runs), and its 58 split answers are the next round. gpt-oss-120b as used here is off the shelf: only its prompt can change"""),
+- **Yours to improve:** a LoRA Artifact with lineage, retrained on the customer's own questions as new mistakes show up: its 42 targeted examples cover the probe's 27 new phrasings (100% in all 3 runs), and its 58 split answers are the next round. gpt-oss-120b and Claude Haiku 5.5 as used here are off the shelf: only their prompts can change"""),
         callout("The fine-tuned 27B has potential for customers with limited compute: one L40 runs it where "
-                "gpt-oss-120b needs an A100 80 GB; it answers as accurately (97.7% vs 98.6%) and twice as fast; "
-                "and it improves with the customer's data. What it still needs: to automate as much as "
+                "gpt-oss-120b needs an A100 80 GB, and Claude Haiku 5.5 can't run on your own GPUs at all; it answers "
+                "as accurately as gpt-oss-120b (97.7% vs 98.6%), ahead of Claude Haiku 5.5 (80.1%), and twice as "
+                "fast; and it improves with the customer's data. What it still needs: to automate as much as "
                 "gpt-oss-120b (88.0% vs 98.6%), by training on its split answers, and an evaluation of its 8-bit "
                 "weights."),
         note("Strict accuracy: one run per database. Speed and tokens: the factory test, 3 runs, 3 samples a question. "
              "Prices: W&B Inference (prices.json); a GPU all month (730 h) at CoreWeave's single-GPU inference price "
              "(prices_gpu.json, checked Dec 14, 2026). On a GPU of its own the LoRA is merged into the 27B's weights, "
-             "stored in 8 bits: a step this project didn't evaluate."),
+             "stored in 8 bits: a step this project didn't evaluate. Claude Haiku 5.5 has no GPU price: its weights "
+             "aren't released."),
         # added: the two models on their own GPUs, CoreWeave or on-prem (prices_gpu.json; every number checked in
         # check())
         h2("Running it on your own GPUs: CoreWeave or on-prem"),
         md("""- **On CoreWeave, the fine-tuned 27B is 1.6× cheaper:** a GPU all month (730 h) costs $1,935 (an L40 48 GB, $2.65 an hour) against $3,095 for gpt-oss-120b (an A100 80 GB, $4.24 an hour)
 - **On-prem, 1.8× cheaper:** the card that holds it costs ¥1,388,000 in Japan (an RTX PRO 5000 48 GB) against ¥2,498,000 for gpt-oss-120b's (an RTX PRO 6000 Max-Q 96 GB), tax included
+- **Claude Haiku 5.5 has no own-GPU option:** its weights aren't released, so it runs only as a service (Anthropic's API and its cloud partners); where the data must stay on-prem, it isn't an option
 - **Why: half the memory:** in 8 bits the 27B's weights are 31 GB, so a 48 GB GPU holds them with room for its context; gpt-oss-120b's are 65 GB. In 16 bits (56 GB) the 27B would need the same class of GPU: the saving rests on 8-bit weights, which this project didn't evaluate
 - **What a company can buy:** RTX PRO workstation cards sell in ordinary shops in Japan and the US; server cards such as the L40S and H100 are sold by quote. The memory shortage has raised prices (the RTX PRO 6000's list price is up 87% since launch) and pushed lead times past 26 weeks. A gaming RTX 5090 is no shortcut: its 32 GB is too small, and NVIDIA's GeForce license excludes datacenter use. A DGX Spark desktop (128 GB, ¥1.55M) holds either model, but its slower memory suits gpt-oss-120b, which reads 5.1B parameters a token, better than the dense 27B
-- **At this volume, pay per token:** 1,000 questions a month is one every 44 minutes, so either model's GPU would sit idle almost all the time; on W&B Inference the month costs $0.82 with gpt-oss-120b and $8.12 with the fine-tuned 27B, less than any GPU, rented or bought. Own GPUs pay off when data can't leave the company or the GPU stays busy. With one 48 GB GPU only the 27B fits; with an 80 GB GPU and steady traffic, gpt-oss-120b's 5.1B active parameters serve more questions an hour"""),
+- **At this volume, pay per token:** 1,000 questions a month is one every 44 minutes, so either model's GPU would sit idle almost all the time; on W&B Inference the month costs $0.82 with gpt-oss-120b and $8.12 with the fine-tuned 27B ($4.08 with Claude Haiku 5.5 on Anthropic's API), less than any GPU, rented or bought. Own GPUs pay off when data can't leave the company or the GPU stays busy. With one 48 GB GPU only the 27B fits; with an 80 GB GPU and steady traffic, gpt-oss-120b's 5.1B active parameters serve more questions an hour"""),
         note("CoreWeave: single-GPU inference prices from coreweave.com/pricing (offered to its inference platform's "
              "customers), checked Dec 14, 2026; a month is 730 h. On-prem: the lowest prices on kakaku.com, tax "
              "included, checked Dec 14, 2026: the card alone, without the server, power or upkeep. The 72 GB RTX PRO "
@@ -1135,10 +1196,11 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("The bets: what we decided, and what each one bought"),
         md("""- **Score by running the SQL, not by asking a model:** text-to-SQL has an answer key, so every evaluation re-runs the answer's SQL and the gold SQL and compares the rows. LLM judges only watch live traffic, where there is no key, and only after a check against the key
 - **Fix the cheapest thing first:** six lines of business-calendar rules in the prompt took gpt-oss-120b from 57% to 100% on 年度 questions, and from 82.1% to 99.1% overall: the project's biggest lever
-- **Escalate instead of guessing:** an answer goes out only when its 3 samples agree; otherwise an analyst gets the question. With the glossary and the guardrail, gpt-oss-120b goes from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351
+- **Escalate instead of guessing:** an answer goes out only when its 3 samples agree; otherwise an analyst gets the question. With the glossary and the guardrail, gpt-oss-120b goes from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351. It keeps a weaker model safe too: Claude Haiku 5.5, right on 80.1% of the questions, also sends 1 wrong answer in 351, as it escalates three quarters of them
 - **A rule where a rule will do:** the 年度 guardrail is code, not a model, so it costs nothing per call. It blocked the 2 wrong answers gpt-oss-120b's 2-of-3 majorities would have sent, which is what lets it answer on a majority: 91.7% → 98.6%
 - **Tools, not a schema in the prompt:** three read-only tools (list_tables, get_schema, run_sql), so the same harness serves any database and any model; Claude Haiku 5.5 got the same three over MCP
-- **Fine-tune a quarter-size model for customers with limited compute:** the fine-tuned 27B ties gpt-oss-120b on the factory test (97.7% vs 98.6%, p = 0.58) and leads on Spider dev (76.0% vs 69.2%), on one 48 GB GPU instead of an 80 GB one. It automates less (88.0% vs 98.6%), so it is in the registry as `candidate` until it closes that gap
+- **Hold a closed model to the same harness:** Claude Haiku 5.5 ran with the same prompt, tools, vote and scorers, so the comparison is like for like. It trails both open models here (80.1% on the factory test, answer contained), mostly from habits the harness wasn't built for: extra columns, and checks after answering. A closed model needs a prompt of its own, and it can't run on-prem
+- **Fine-tune a quarter-size model for customers with limited compute:** the fine-tuned 27B ties gpt-oss-120b on the factory test (97.7% vs 98.6%, p = 0.58) and leads on Spider dev (76.0% vs 69.2%), on one 48 GB GPU instead of an 80 GB one; Claude Haiku 5.5 trails it on both (80.1% and 49.3%). It automates less (88.0% vs 98.6%), so it is in the registry as `candidate` until it closes that gap
 - **Decide in yen:** the threshold is the most automation that keeps wrong answers under the customer's 1% limit, because a wrong number in a report (assumed ¥50,000) costs far more than an analyst's 30 minutes (¥3,000): when unsure, escalate. ¥2.82M a month saved"""),
         callout("The pattern: an answer key for everything that can have one, the cheapest fix first, and an analyst "
                 "wherever the numbers can't vouch for the answer."),
@@ -1157,17 +1219,13 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Saved workspace views:** the benchmark and the training run. *Where:* `setup_workspaces.py`; the training run's view is linked in Part 1
 - **Automations that prompt ARIA:** 7 regression gates on the evaluation runs (accuracy, escalations, guardrail blocks, latency, API errors, judge precision, failed runs). *Where:* `setup_alerts.py`
 - **W&B MCP server:** Claude Code reads the runs and traces through the hosted server. *Where:* `.mcp.json`; `mcp_loop.py` replays the questions, with the answers in `docs/mcp_loop_output.txt`
-- **Weave:** traces of every agent step (the Agents view) and the agent as a weave.Model (`agent.py`); evaluations with custom scorers (`run_eval.py`, `scorers.py`); the 年度 guardrail as a scorer (`calendar_guard.py`); three Signals and a Monitor, LLM judges on live traffic (`setup_monitors.py`, `simulate_traffic.py`, `signals_check.py`); the test questions as a Weave Dataset (`log_data.py`); analysts' feedback on answers (`app/console.py`)
-- **Not used here:** Sweeps, Agent Lens, Model Distillation"""),
-        p(["The code: ", wr.Link("github.com/ronantakizawa/coreweavedemo", REPO), " (scripts/ unless a path says otherwise)."]),
+- **Weave:** traces of every agent step (the Agents view) and the agent as a weave.Model (`agent.py`); evaluations with custom scorers (`run_eval.py`, `scorers.py`), Claude Haiku 5.5's included (`claude_code_agent.py`); the 年度 guardrail as a scorer (`calendar_guard.py`); three Signals and a Monitor, LLM judges on live traffic (`setup_monitors.py`, `simulate_traffic.py`, `signals_check.py`); the test questions as a Weave Dataset (`log_data.py`); analysts' feedback on answers (`app/console.py`)"""),
         # 30
         h2("How this project captured the benefits of CoreWeave Forge"),
-        md("""- **One system of record:** every dataset, run, evaluation and trace connected, so you can see what changed and whether it helped. *Here:* sft-mix-v3.1 → the Serverless SFT run → its LoRA → the evaluation runs that loaded it → the Report; make report rebuilds every number from the logged results, byte for byte.
-- **Confidence on your own workload:** evaluate before shipping and keep checking while it runs. *Here:* the factory test, a probe of new phrasings and 3 unseen databases; paired tests decide; 7 Automations watch for regressions and prompt ARIA.
+        md("""- **Confidence on your own workload:** evaluate before shipping and keep checking while it runs. *Here:* the factory test, a probe of new phrasings and 3 unseen databases; paired tests decide; 7 Automations watch for regressions and prompt ARIA.
 - **Production behavior feeds the next version:** flagged traces become training data and release-gate evaluations. *Here:* a repeated mistake seen in the evaluation rows (summing downtime for defects) became 42 targeted training examples and a probe of 27 new phrasings that checks it.
 - **Open to any model, framework and cloud:** connect workloads wherever they run, keep assets portable. *Here:* open-weight models (Qwen3.8-27B, gpt-oss-120b), trained on Serverless SFT and served on W&B Inference, all tracked in Forge; the LoRA is a plain PEFT file in a W&B Artifact, so it isn't tied to one server. A closed model, Claude Haiku 5.5, ran through Claude Code on the same harness, traced in the same Weave project.
-- **Guardrails and agents on the same data:** scorers that block outputs; agents that read your runs. *Here:* the 年度 check runs as a Weave scorer on each draft (0 false alarms on 390 gold queries); Claude Code answered questions over the W&B MCP server.
-- **No infrastructure or GPU knowledge needed:** managed fine-tuning and inference leave no GPUs to choose, no drivers and no training or serving stack to run, so any AI engineer, or a developer moving into AI, can train and serve a model with Python and an API key. *Here:* one script (train_sft_serverless.py) submitted the training data and got back a W&B run and a LoRA Artifact; the LoRA was then called by its name through the same API as every other model, with no deployment step."""),
+- **GPU management isn't required:** managed fine-tuning and inference leave no GPUs to choose, no drivers and no training or serving stack to run, so any AI engineer, or a developer moving into AI, can train and serve a model with Python and an API key. *Here:* one script (train_sft_serverless.py) submitted the training data and got back a W&B run and a LoRA Artifact; the LoRA was then called by its name through the same API as every other model, with no deployment step."""),
         note("Benefits paraphrased from coreweave.com/products/coreweave-forge, the launch blog and press release (Sept 30, "
              "2026); the last one is this project's experience. My first W&B project, built and benchmarked for this demo "
              "(not run in production)."),
@@ -1182,6 +1240,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Start on the customer's questions:** draft-for-analyst mode on a new database until an evaluation on their own questions meets the limit
 - **A cheaper fine-tuned model:** the same data on a 3B-active model (Qwen3.6-35B-A3B, also on Serverless SFT), to bring the cost per question near gpt-oss-120b's
 - **Fewer split answers:** training examples for the questions where the 27B's samples disagree (Weave shows them)
+- **A fair closed-model baseline:** Claude Haiku 5.5 with a prompt of its own (only the columns asked for, the answer last), scored on the SQL its answer states (right in 95.1% of its samples here)
 - **Production:** for a customer with limited compute, the fine-tuned 27B on one L40 (an RTX PRO 5000 on-prem), once its 8-bit weights pass the same evaluation; billed per token, gpt-oss-120b on Serverless Inference. Either way, the harness on every answer, Agent Lens scoring live traffic, corrected escalations back into training data
 - **Scale:** Serverless SFT for the next models; on a customer's own GPUs, the same training multi-node on SUNK"""),
         # 35
@@ -1224,9 +1283,9 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Statistics:** the paired tests are this project's own code (src/ja_sql/stats.py, on Python's math module)
 - **Tooling:** Python 3.12, uv 0.9.7 (environments), ruff (lint), python-dotenv 1.2.4 (settings from .env), GitHub Actions (the offline tests)"""),
         note("Every package with its exact version, dependencies included: requirements.lock in the repository."),
-        # Two sections kept collapsed at the end, as laid out in W&B's editor: their blocks sit inside the heading. The
-        # cost analysis, then what the training run records (links to the live lineage graphs, then one training row
-        # as the model saw it, training_example())
+        # Five sections kept collapsed at the end, as laid out in W&B's editor: their blocks sit inside the heading. The
+        # cost analysis, what the training run records (links to the live lineage graphs, then one training row as the
+        # model saw it, training_example()), tracing in Weave, how fine-tuning learns and how the loss changes the model
         h2("Cost analysis: all the money is analyst time", collapsed_blocks=[
             callout("Monthly saving = today − (escalated work + wrong answers + AI cost). Today: 1,000 × 30 min × "
                     "¥6,000/h = ¥3,000,000 a month."),
@@ -1241,6 +1300,54 @@ def blocks(fig_run: str, preset: str) -> list:
                  "characters (report_figures.training_example). Tool calls are written name(argument), tool results cut at "
                  "120 characters; English glosses are ours. Row count from results/mix_v3_stats.json and "
                  "data/sft_measure_v31.jsonl.")]),
+        # added: tracing in Weave, one question end to end (every number checked in check())
+        h2("Tracing in Weave: one question, end to end", collapsed_blocks=[
+            p("Weave traces every question the agent answers, in evaluations and in production: the agent's call, each "
+              "model call (the messages in, the tool calls or the answer out, the tokens), each tool call (the SQL in, the "
+              "rows or the error out), then the scorers. In production each question is also a turn of agent "
+              "ja-sql-analyst in Weave's Agents view, which the Signals score (Part 2)."),
+            md("""- **All of one evaluation traced:** the fine-tuned 27B's first run of the factory test: 117 questions, 1,777 model calls and 1,426 tool calls, each with its inputs and outputs, and every answer's scores
+- **An error and its fix in one trace:** for 「2023年度の金属部品の不良数は合計でいくつ？」, one of the 3 samples put the product category on the wrong table (no such column: u.製品区分). The error came back as the tool's output, the sample's next query fixed the column, and all 3 samples agreed on the right answer. 16 of the 1,426 tool calls returned an error; no answer was lost to an API error
+- **Errors are counted, too:** every evaluation records each answer's tool and API errors (run_eval.py), and the Signals count failed turns"""),
+            p(["Live in Weave: ", wr.Link("this question's trace", TRACE_URL), ", ", wr.Link("the whole evaluation", EVAL_URL),
+               " and ", wr.Link("the Agents view", AGENTS_URL), "."]),
+            note("The evaluation's trace holds the agent's calls, its OpenAI-compatible chat calls to W&B Inference "
+                 "(openai.chat.completions.create), the read-only tools (execute_tool) and the scorers; production turns add "
+                 "Weave's agent spans (src/ja_sql/agent.py). Counts: results/sft-qwen38-27b-glossary-n3_t0.jsonl, which "
+                 "match the trace's calls.")]),
+        # added: how fine-tuning learns, on the training row the appendix shows (training_example() checks the quoted
+        # parts against the row), then how the loss changes the model (every number checked in check())
+        h2("How fine-tuning learns: one example, token by token", collapsed_blocks=[
+            p("Training shows the model a correct conversation and asks, token by token (a word or a piece of one), what "
+              "comes next. Each wrong guess nudges the LoRA's weights, so the right token is more likely next time."),
+            md(f"""**The example** (the training row in the appendix): the question 「{EXAMPLE_Q}」 ("{GLOSS[EXAMPLE_Q]}") and the final query the model learns to write, shortened: `{EXAMPLE_SQL}`
+
+**Three positions in it, illustrated:**
+
+- After `…SELECT` the next token is `SUM`. The model gives SUM 90%: a small error, −log 0.9 ≈ 0.1
+- After `…BETWEEN '` it's `2025-04`. Reading 年度 as the calendar year, the model bets on 2025-01 and gives 2025-04 only 5%: a big error, −log 0.05 ≈ 3.0
+- After `…BETWEEN '2025-04-01' AND '` it's `2026-03`. The model gives it 60%: right, but unsure, −log 0.6 ≈ 0.5
+
+**How the guesses are scored:**
+
+- **Teacher forcing:** after a wrong guess, training goes on from the correct text, not from the guess, so every position is a small test of its own
+- **Only the assistant's tokens count:** its tool calls and its answer; the system prompt, the question and the tool results are context. In this run that's about 1 token in 5: 4.5M of the 23.6M
+- **The loss:** at each position the model gives every token in its vocabulary a probability, and the error is −log of the one it gave the right token (cross-entropy). Each step averages the errors over its batch of 4 conversations into one number, the loss: 0.244 at the start of this run, 0.014 at the end
+- **Exact text, not a similarity score:** no BLEU, and the SQL isn't run: another table alias, or >= instead of BETWEEN, counts as an error even when the query would return the same rows"""),
+            note("Illustrative: the probabilities are made up, and real tokens are smaller pieces (2025-04 is several). The "
+                 "question's gloss is ours. Tokens and loss: the training run's per-step history (report_figures."
+                 "training_run(), results/training_run.json); the loss is the mean of the first 10 and the last 100 steps.")]),
+        h2("How the loss changes the model", collapsed_blocks=[
+            md("""1. **Gradients:** backpropagation works out, for every trainable weight, which way and how far to move it to lower the loss
+2. **Only the LoRA moves:** every LoRA weight changes at every step, each by an amount set by its gradient; the 27B's own weights never change
+3. **The learning rate sets the step size:** it rises from near 0 over the first 10% of steps (398) to its peak, 2e-4, then falls along a cosine curve to 0 at the last step
+4. **Repeat:** 3,984 steps of 4 conversations, once through the 15,933 examples (1 epoch)
+
+**Like a student copying out worked solutions, with a teacher checking every line:** it picks up the habits the solutions show, here 年度 as April to March, and a failed query read, fixed and run again."""),
+            callout("Training only rewards matching the reference text; it never runs the SQL. Whether the answers are right "
+                    "on questions it hasn't seen is what the evaluations in Part 2 measure."),
+            note("Learning rate: the run's per-step history (sft/loss/learning_rate) and its config (warmup_ratio 0.1, a "
+                 "cosine schedule).")]),
     ]
 
 
