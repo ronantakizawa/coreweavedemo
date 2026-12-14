@@ -401,16 +401,15 @@ def fig_training_run(r: dict | None) -> Fig:
 
 
 def fig_benchmark(d: dict) -> Fig:
-    """The deploy decision: one stacked bar per configuration that splits all questions into safe automation, wrong
-    and escalated (they add up to 100%), means of runs with the guardrail on. The first row, the configuration to
-    deploy, is in bold."""
+    """The benchmark: one stacked bar per configuration that splits all questions into safe automation, wrong and
+    escalated (they add up to 100%), means of runs with the guardrail on."""
     f = Fig(1000, 268)
     segs = [("safe automation", V31), ("wrong", WRONG), ("escalated to an analyst", ESCALATED)]
     legend(f, 236, 10, segs)
     label_w, top, rh = 236, 36, 54  # the label column's width, the first row's top, the row height
     for i, (name, m) in enumerate(d["benchmark"]):
         y = top + i * rh
-        f.text(label_w - 14, y + rh / 2 - 6, name, size=13, align="right", weight="bold" if i == 0 else "normal")
+        f.text(label_w - 14, y + rh / 2 - 6, name, size=13, align="right")
         x = label_w
         for (seg, color), v in zip(segs, (m["auto"], m["wrong"], m["esc"])):
             sw = (1000 - label_w) * v / 100  # the segment's width: its share of the 764-unit track
@@ -561,13 +560,13 @@ def fig_cost(d: dict) -> Fig:
 
 def fig_case(d: dict) -> Fig:
     """The case for the fine-tuned 27B against gpt-oss-120b, as small multiples (each panel on its own scale, never a
-    shared axis): exact-format accuracy on the three new databases, seconds and output tokens a factory question, and
+    shared axis): strict accuracy (exact columns) on the three new databases, seconds to answer and output tokens a factory question, and
     a month of the cheapest CoreWeave GPU each model fits on (prices_gpu.json)."""
     c = d["case"]
     f = Fig(1000, 250)
     legend(f, 0, 10, [(N31, V31), (NBIG, BIG)])  # one legend for the four panels
-    panels = [("Exact answer format", ["strict, 3 new databases"], {"": c["strict"]}, lambda v: f"{v:.1f}%", 100),
-              ("Seconds a question", ["median, factory test"], {"": c["latency"]}, lambda v: f"{v:.1f} s", None),
+    panels = [("Strict accuracy", ["exact columns, 3 new databases"], {"": c["strict"]}, lambda v: f"{v:.1f}%", 100),
+              ("Seconds to answer", ["median, factory test"], {"": c["latency"]}, lambda v: f"{v:.1f} s", None),
               ("Output tokens a question", ["3 samples, factory test"], {"": c["out_tokens"]},
                lambda v: f"{v / 1e3:.1f}k", None),
               # whole dollars, halves rounded up as the report's table does ($2.65 × 730 h = $1,934.50 is $1,935)

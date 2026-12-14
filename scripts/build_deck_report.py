@@ -806,20 +806,44 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""1. **Project overview:** the assistant and what it showed, why this project, and how it's measured
 2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), tracing in Weave, how fine-tuning learns, the training run on CoreWeave Serverless SFT
 3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, comparing evaluations in Weave, what the harness adds, signals on live traffic
-4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, running either model on its own GPUs (CoreWeave or on-prem)
+4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why the fine-tuned 27B has potential for customers with limited compute, running either model on its own GPUs (CoreWeave or on-prem)
 5. **Design decisions:** the bets this project made and what each bought
 6. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, and how this project captured Forge's benefits
 7. **Final remarks:** next steps
 8. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, the libraries behind this report, then the cost analysis and what the training run records"""),
 
-        # Project overview: the project in brief, for the customer and what it showed (3); why this project, and the two
-        # numbers every result is given in (4); the four parts (6). Every number checked in check()
+        # Project overview: for the customer, what it showed and the project in detail (the first overview's bullets)
+        # (3); why this project, and the two numbers every result is given in (4); the four parts (6). Every number
+        # checked in check()
         *part("Project overview"),
         # 3
         h2("A Japanese analytics assistant, built with W&B"),
-        md("""**For the customer:** your plant managers ask a question in plain Japanese, like "How many defects did the Sendai plant have in the first half of fiscal 2025?", and the assistant looks up the answer in your own production data in seconds. When it isn't sure, it doesn't guess: it passes the question to your analyst. In our test it answered 98 of every 100 questions on its own, with 1 wrong answer in 351. With 1,000 questions a month at 30 minutes of analyst time each, that saves about ¥2.8M of analyst time a month, net of its mistakes, while the AI itself costs under ¥200 a month. From CoreWeave you need two things: Forge's W&B tools, to test it on your own questions before anyone relies on it and to watch it once it's live, and per-use AI on CoreWeave's serverless platform. There are no servers to buy, and we can later train a model on your own data if you want one.
+        md("""**For the customer:**
 
-**What I showed:** one person on Forge can take a Japanese business task from a raw model to a measured deploy decision in days, for under $100. Off the shelf the model can't be trusted (0% safe automation); with the harness it answers 98.6% of questions on its own, with 1 wrong in 351; and a model fine-tuned on Serverless SFT matches its accuracy and is ready to improve on the customer's data."""),
+- Your plant managers ask a question in plain Japanese, like "How many defects did the Sendai plant have in the first half of fiscal 2025?", and the assistant looks up the answer in your own production data in seconds
+- When it isn't sure, it doesn't guess: it passes the question to your analyst
+- In our test it answered 98 of every 100 questions on its own, with 1 wrong answer in 351
+- With 1,000 questions a month at 30 minutes of analyst time each, it saves about ¥2.8M of analyst time a month, net of its mistakes, while the AI itself costs under ¥200 a month
+- From CoreWeave you need two things: Forge's W&B tools, to test it on your own questions before anyone relies on it and to watch it once it's live, and per-use AI on CoreWeave's serverless platform
+- There are no servers to buy, and we can later train a model on your own data if you want one
+
+**What I showed:**
+
+- One person on Forge can take a Japanese business task from a raw model to a measured deploy decision in days, for under $100
+- Off the shelf the model can't be trusted (0% safe automation)
+- With the harness it answers 98.6% of questions on its own, with 1 wrong in 351
+- A model fine-tuned on Serverless SFT matches its accuracy and is ready to improve on the customer's data
+- The fine-tuned 27B has potential for customers with limited compute: a quarter of gpt-oss-120b's size, in 8 bits it runs on one 48 GB GPU (an NVIDIA L40, or an RTX PRO 5000 on-prem), where gpt-oss-120b needs an 80 GB one (an A100)
+
+**The project in detail:**
+
+- **Build:** a tool-calling agent that answers Japanese questions by running SQL on SQLite; a synthetic factory database (evaluation only) and a logistics database (training only)
+- **Evaluate:** Weave evaluations of 117 held-out questions, 3 runs each, scored by executing the SQL, the open models served by W&B Inference; measured as safe automation and monthly saving
+- **Guard:** escalate (hand the question to an analyst instead of answering) when the 3 samples disagree, or when they agree on the wrong 年度 period (the 年度 guardrail)
+- **Train:** a LoRA on Qwen3.8-27B with CoreWeave Serverless SFT, nothing to provision; the run's loss, throughput and GPU metrics in W&B Models, the data and the LoRA as Artifacts
+- **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions (97.7% vs 98.6%, p = 0.58); fine-tuning takes the same 27B from 86.0% and no safe automation to 88.0% answered automatically and correctly. gpt-oss-120b still automates more (98.6%), at 1/10 of the cost per question
+- **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%)
+- **Real data:** on databases never seen in training, the fine-tuned 27B is ahead of gpt-oss-120b on Spider dev (76.0% vs 69.2%) and level on BIRD dev (53.2% vs 51.6%) and manufacturing (53.8% vs 50.7%)"""),
         # 4
         h2("Why this project, and how it's measured"),
         md("""- **The aim:** demo a problem a likely CoreWeave customer has, and show how I can solve it with CoreWeave's tools, and what those tools bring
@@ -962,7 +986,7 @@ def blocks(fig_run: str, preset: str) -> list:
            wr.Link("its workspace view (every logged metric, GPU system metrics)", VIEWS["training"]), "."]),
 
         # 16
-        # Part 2: the deploy decision (17), the fine-tuned 27B against gpt-oss-120b on the factory test (18) and on
+        # Part 2: the benchmark (17), the fine-tuned 27B against gpt-oss-120b on the factory test (18) and on
         # unseen databases (19), safe automation per run (20), what the glossary (21) and the guardrail (22) add, the
         # signals on live traffic
         *part("Part 2: Evaluations and results", "The fine-tuned 27B against gpt-oss-120b, on the same questions"),
@@ -974,16 +998,13 @@ def blocks(fig_run: str, preset: str) -> list:
         note("The database: data/factory.db, built by scripts/make_data.py (make data). The fiscal year (年度) runs "
              "April to March."),
         # 17
-        h2("Benchmark: which configuration to deploy"),
+        h2("Benchmark: every configuration on the factory test"),
         chart("fig_benchmark"),
-        callout("Deploy now: gpt-oss-120b + glossary + guardrail: 98.6% answered automatically and correctly (98.3%–99.1% "
-                "over 3 runs), 1 wrong answer in 351 (0.3%), 1.1% to an analyst; $0.00082 a question, ¥2.82M a month "
-                "saved (at W&B Inference prices). The untrained 27B can't automate anything at the 1% limit. The "
-                "fine-tuned 27B is as accurate as gpt-oss-120b (97.7% vs 98.6%) but automates less, 88.0%: it needs all 3 "
-                "samples to agree more often (the Safe automation section explains why)."),
-        note("Share of all questions, mean of runs, guardrail on. 117 questions × 3 runs (gpt-oss without glossary: 1 run). "
-             "Thresholds are chosen on the same questions, so automation is slightly optimistic."),
-        p(["Live in W&B: ", wr.Link("the deploy decision's workspace view", VIEWS["deploy"]), ": the factory "
+        callout("gpt-oss-120b + glossary + guardrail answered 98.6% automatically and correctly (98.3%–99.1% over 3 "
+                "runs), 1 wrong answer in 351 (0.3%), 1.1% to an analyst. The untrained 27B can't automate "
+                "anything at the 1% limit. The fine-tuned 27B is as accurate as gpt-oss-120b (97.7% vs 98.6%) but "
+                "automates less, 88.0%: it needs all 3 samples to agree more often."),
+        p(["Live in W&B: ", wr.Link("the benchmark's workspace view", VIEWS["deploy"]), ": the factory "
            "evaluation runs side by side, grouped by configuration (business outcome, the guardrail, latency and "
            "errors)."]),
         # 18
@@ -1055,7 +1076,7 @@ def blocks(fig_run: str, preset: str) -> list:
         p(["Live in Weave: ", wr.Link("the Signals tab", SIGNALS_URL), " (Agents → Signals; pick a time range that "
            "includes Dec 14, 2026)."]),
         md("""- **Every turn scored:** 32 questions, the 30 traffic questions and 2 planted ones whose answer isn't in the data, each its own turn; all 3 signals scored all 32. The signals are made in code (setup_monitors.py), and signals_check.py checks every verdict against the truth: the answer key and the agent's own escalation flag
-- **A hand-off rate needs its policy:** the traffic answered only when all 3 samples agreed, so 9 of the 30 traffic questions went to an analyst, under that policy's gate (30.8%, from the factory test's 17.1%). Replayed at the 2-of-3 majority the deployed configuration answers on, the same answers hand off 1 of 30, and all 8 extra hand-offs had the right answer
+- **A hand-off rate needs its policy:** the traffic answered only when all 3 samples agreed, so 9 of the 30 traffic questions went to an analyst, under that policy's gate (30.8%, from the factory test's 17.1%). Replayed at the 2-of-3 majority gpt-oss-120b answers on in the benchmark, the same answers hand off 1 of 30, and all 8 extra hand-offs had the right answer
 - **What no judge caught:** in the 4-question smoke run before the batch, a planted question about a period before the data starts (2021年度) came back as zeros for every plant, all 3 samples agreeing. No judge flagged it, not even the Traces monitor that sees the rows, and response-quality rated it 1.0. In the batch its samples split and it went to an analyst. Next: the guardrail also checks that the period is inside the data"""),
         note("Traffic: scripts/simulate_traffic.py, gpt-oss-120b + glossary + guardrail on W&B Inference, Dec 14, 2026; "
              "the truth: scripts/signals_check.py (results/signals_check.json). Gates: 2 standard errors above the "
@@ -1076,17 +1097,18 @@ def blocks(fig_run: str, preset: str) -> list:
              "input / output tokens, Qwen3.8-27B $0.40 / $3.00. Tokens measured on the factory test: 3 samples a "
              "question, mean of 3 runs."),
         # added: the case for the fine-tuned 27B, against gpt-oss-120b (every number checked in check())
-        h2("Why choose the fine-tuned 27B over gpt-oss-120b"),
+        h2("Why the fine-tuned 27B has potential for customers with limited compute"),
         chart("fig_case"),
         md("""- **More accurate on databases it never saw:** ahead on Spider dev by 6.8 points (76.0% vs 69.2%, p < 0.0001) and level on BIRD dev and manufacturing; fine-tuning adds 7 to 19 points to the same 27B
 - **Answers in the shape asked for:** it returns the columns the question asks for, where gpt-oss-120b adds columns a dashboard or report would have to strip. Strict accuracy (exact columns): 52.9% vs 30.4% on manufacturing, 75.5% vs 54.2% on Spider dev, 52.7% vs 36.6% on BIRD dev
 - **Twice as fast:** a factory question takes 4.1 s (median, 3 samples in parallel) against 7.9 s. It doesn't reason before each step (0.9k output tokens a question against 2.0k), and on W&B Inference gpt-oss-120b's tool calls come back unparsed 1.5 times a question, each costing another call
-- **Cheaper on its own GPU:** in 8 bits it needs a 48 GB GPU where gpt-oss-120b needs 80 GB: $1,935 against $3,095 a month on CoreWeave, ¥1.39M against ¥2.50M for the card on-prem (next slide). On W&B Inference it's the reverse, 10×, and that is the price list: it charges 13 to 18 times more per token for Qwen3.8-27B, while the 27B reads 14% fewer tokens a question and writes 56% fewer
+- **Runs on one NVIDIA L40:** in 8 bits its weights are 31 GB, so one L40 (48 GB) holds them: $2.65 an hour on CoreWeave, $1,935 a month. gpt-oss-120b's 65 GB need an A100 80 GB: $4.24 an hour, $3,095 a month. On-prem, the cards to buy are an RTX PRO 5000 48 GB (¥1.39M in Japan) against an RTX PRO 6000 Max-Q 96 GB (¥2.50M) (next slide). Billed per token on W&B Inference it's the other way round: gpt-oss-120b costs a tenth as much per question (the AI cost section)
 - **Yours to improve:** a LoRA Artifact with lineage, retrained on the customer's own questions as new mistakes show up: its 42 targeted examples cover the probe's 27 new phrasings (100% in all 3 runs), and its 58 split answers are the next round. gpt-oss-120b as used here is off the shelf: only its prompt can change"""),
-        callout("gpt-oss-120b stays today's deployment: it automates more of the factory's questions (98.6% vs 88.0%) at "
-                "W&B Inference's lowest price. The fine-tuned 27B is the choice when questions move to new schemas, "
-                "answers feed other systems in an exact format, or speed matters, and it is the model that improves "
-                "with the customer's data. Its next step: close the automation gap with fewer split answers."),
+        callout("The fine-tuned 27B has potential for customers with limited compute: one L40 runs it where "
+                "gpt-oss-120b needs an A100 80 GB; it answers as accurately (97.7% vs 98.6%) and twice as fast; "
+                "and it improves with the customer's data. What it still needs: to automate as much as "
+                "gpt-oss-120b (88.0% vs 98.6%), by training on its split answers, and an evaluation of its 8-bit "
+                "weights."),
         note("Strict accuracy: one run per database. Speed and tokens: the factory test, 3 runs, 3 samples a question. "
              "Prices: W&B Inference (prices.json); a GPU all month (730 h) at CoreWeave's single-GPU inference price "
              "(prices_gpu.json, checked Dec 14, 2026). On a GPU of its own the LoRA is merged into the 27B's weights, "
@@ -1098,7 +1120,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **On-prem, 1.8× cheaper:** the card that holds it costs ¥1,388,000 in Japan (an RTX PRO 5000 48 GB) against ¥2,498,000 for gpt-oss-120b's (an RTX PRO 6000 Max-Q 96 GB), tax included
 - **Why: half the memory:** in 8 bits the 27B's weights are 31 GB, so a 48 GB GPU holds them with room for its context; gpt-oss-120b's are 65 GB. In 16 bits (56 GB) the 27B would need the same class of GPU: the saving rests on 8-bit weights, which this project didn't evaluate
 - **What a company can buy:** RTX PRO workstation cards sell in ordinary shops in Japan and the US; server cards such as the L40S and H100 are sold by quote. The memory shortage has raised prices (the RTX PRO 6000's list price is up 87% since launch) and pushed lead times past 26 weeks. A gaming RTX 5090 is no shortcut: its 32 GB is too small, and NVIDIA's GeForce license excludes datacenter use. A DGX Spark desktop (128 GB, ¥1.55M) holds either model, but its slower memory suits gpt-oss-120b, which reads 5.1B parameters a token, better than the dense 27B
-- **At this volume, pay per token:** 1,000 questions a month is one every 44 minutes, so either model's GPU would sit idle almost all the time; on W&B Inference the month costs $0.82 with gpt-oss-120b and $8.12 with the fine-tuned 27B, less than any GPU, rented or bought. Own GPUs pay off when data can't leave the company or the GPU stays busy, and a busy GPU favors gpt-oss-120b, whose 5.1B active parameters serve more questions an hour"""),
+- **At this volume, pay per token:** 1,000 questions a month is one every 44 minutes, so either model's GPU would sit idle almost all the time; on W&B Inference the month costs $0.82 with gpt-oss-120b and $8.12 with the fine-tuned 27B, less than any GPU, rented or bought. Own GPUs pay off when data can't leave the company or the GPU stays busy. With one 48 GB GPU only the 27B fits; with an 80 GB GPU and steady traffic, gpt-oss-120b's 5.1B active parameters serve more questions an hour"""),
         note("CoreWeave: single-GPU inference prices from coreweave.com/pricing (offered to its inference platform's "
              "customers), checked Dec 14, 2026; a month is 730 h. On-prem: the lowest prices on kakaku.com, tax "
              "included, checked Dec 14, 2026: the card alone, without the server, power or upkeep. The 72 GB RTX PRO "
@@ -1116,7 +1138,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Escalate instead of guessing:** an answer goes out only when its 3 samples agree; otherwise an analyst gets the question. With the glossary and the guardrail, gpt-oss-120b goes from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351
 - **A rule where a rule will do:** the 年度 guardrail is code, not a model, so it costs nothing per call. It blocked the 2 wrong answers gpt-oss-120b's 2-of-3 majorities would have sent, which is what lets it answer on a majority: 91.7% → 98.6%
 - **Tools, not a schema in the prompt:** three read-only tools (list_tables, get_schema, run_sql), so the same harness serves any database and any model; Claude Haiku 5.5 got the same three over MCP
-- **Fine-tune a quarter-size model, keep gpt-oss-120b deployed:** the fine-tuned 27B ties it on the factory test (97.7% vs 98.6%, p = 0.58) and leads on Spider dev (76.0% vs 69.2%), but automates less (88.0% vs 98.6%), so it waits in the registry as `candidate`
+- **Fine-tune a quarter-size model for customers with limited compute:** the fine-tuned 27B ties gpt-oss-120b on the factory test (97.7% vs 98.6%, p = 0.58) and leads on Spider dev (76.0% vs 69.2%), on one 48 GB GPU instead of an 80 GB one. It automates less (88.0% vs 98.6%), so it is in the registry as `candidate` until it closes that gap
 - **Decide in yen:** the threshold is the most automation that keeps wrong answers under the customer's 1% limit, because a wrong number in a report (assumed ¥50,000) costs far more than an analyst's 30 minutes (¥3,000): when unsure, escalate. ¥2.82M a month saved"""),
         callout("The pattern: an answer key for everything that can have one, the cheapest fix first, and an analyst "
                 "wherever the numbers can't vouch for the answer."),
@@ -1130,9 +1152,9 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Serverless SFT, through OpenPipe ART:** the LoRA fine-tune of Qwen3.8-27B on sft-mix-v3.1, one job. *Where:* `scripts/train_sft_serverless.py`; Part 1
 - **W&B runs:** every evaluation (summary metrics and a per-question table), the training run, the lenient re-scoring, the paired comparisons, and the run that holds this report's figures. *Where:* `run_eval.py`, `rescore_lenient.py`, `compare.py`; Parts 1 and 2
 - **Artifacts and lineage:** the training data, the test sets, the logged results and the LoRA, which Serverless SFT stores in CoreWeave's US region; the lineage runs from the training data to the training run, the LoRA and the evaluations that loaded it. *Where:* `log_data.py`, `build_mix.py`, `extend_mix.py`, `log_results.py`; the appendix
-- **Registry:** the fine-tuned LoRA in the organization's Model registry as `candidate`, not production (today's deployment is gpt-oss-120b, a catalogue model), and its training data, the unseen-database tests and the probe in the Dataset registry; each entry links to the project's version, lineage included. *Where:* `link_registry.py`
+- **Registry:** the fine-tuned LoRA in the organization's Model registry as `candidate` (for customers with limited compute, once it automates as much as gpt-oss-120b), and its training data, the unseen-database tests and the probe in the Dataset registry; each entry links to the project's version, lineage included. *Where:* `link_registry.py`
 - **Reports and custom charts:** this report, built in code; every figure is a Vega-Lite custom chart over a table logged to a W&B run. *Where:* `build_deck_report.py`, `report_figures.py`
-- **Saved workspace views:** the deploy decision and the training run. *Where:* `setup_workspaces.py`; the training run's view is linked in Part 1
+- **Saved workspace views:** the benchmark and the training run. *Where:* `setup_workspaces.py`; the training run's view is linked in Part 1
 - **Automations that prompt ARIA:** 7 regression gates on the evaluation runs (accuracy, escalations, guardrail blocks, latency, API errors, judge precision, failed runs). *Where:* `setup_alerts.py`
 - **W&B MCP server:** Claude Code reads the runs and traces through the hosted server. *Where:* `.mcp.json`; `mcp_loop.py` replays the questions, with the answers in `docs/mcp_loop_output.txt`
 - **Weave:** traces of every agent step (the Agents view) and the agent as a weave.Model (`agent.py`); evaluations with custom scorers (`run_eval.py`, `scorers.py`); the 年度 guardrail as a scorer (`calendar_guard.py`); three Signals and a Monitor, LLM judges on live traffic (`setup_monitors.py`, `simulate_traffic.py`, `signals_check.py`); the test questions as a Weave Dataset (`log_data.py`); analysts' feedback on answers (`app/console.py`)
@@ -1160,7 +1182,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Start on the customer's questions:** draft-for-analyst mode on a new database until an evaluation on their own questions meets the limit
 - **A cheaper fine-tuned model:** the same data on a 3B-active model (Qwen3.6-35B-A3B, also on Serverless SFT), to bring the cost per question near gpt-oss-120b's
 - **Fewer split answers:** training examples for the questions where the 27B's samples disagree (Weave shows them)
-- **Production:** gpt-oss-120b on Serverless Inference with the harness on every answer (the fine-tuned LoRA once it automates as much), Agent Lens scoring live traffic, corrected escalations back into training data
+- **Production:** for a customer with limited compute, the fine-tuned 27B on one L40 (an RTX PRO 5000 on-prem), once its 8-bit weights pass the same evaluation; billed per token, gpt-oss-120b on Serverless Inference. Either way, the harness on every answer, Agent Lens scoring live traffic, corrected escalations back into training data
 - **Scale:** Serverless SFT for the next models; on a customer's own GPUs, the same training multi-node on SUNK"""),
         # 35
         *part("Thank you!"),

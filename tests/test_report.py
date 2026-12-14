@@ -80,7 +80,15 @@ def test_deck_report_follows_the_deck():
     # the overview is the summary for the customer and what it showed; the next section defines the two numbers
     at = [i for i, b in enumerate(blocks) if isinstance(b, wr.H2) and b.text == "A Japanese analytics assistant, built with W&B"]
     overview = blocks[at[0] + 1]
-    assert overview.text.startswith("**For the customer:**") and "**What I showed:**" in overview.text
+    # three bold labels, each over a bullet list: for the customer, what it showed, the project in detail (the first
+    # overview's bullets, less the closed model's comparison, whose section was cut)
+    labels = ["**For the customer:**", "**What I showed:**", "**The project in detail:**"]
+    groups = overview.text.split("\n\n")
+    assert [g for g in groups if not g.startswith("- ")] == labels and groups[0] == labels[0], groups
+    assert all(groups[groups.index(x) + 1].startswith("- ") for x in labels), groups
+    assert [line.split(":**")[0] for line in groups[groups.index(labels[2]) + 1].splitlines()] == [
+        f"- **{x}" for x in ("Build", "Evaluate", "Guard", "Train", "Result", "Harness", "Real data")]
+    assert "Haiku" not in overview.text
     assert slides.index("A Japanese analytics assistant, built with W&B") + 1 == slides.index("Why this project, and how it's measured")
     # the signals on live traffic follow the harness sections and end Part 2
     signals = "Signals on live traffic: what's scored, and when someone looks"
@@ -94,10 +102,10 @@ def test_deck_report_follows_the_deck():
                    slides.index("CoreWeave tools we used, and where")]
             == ["The bets: what we decided, and what each one bought"])
     # running the two models on their own GPUs follows the case for the fine-tuned 27B
-    assert (slides.index("Why choose the fine-tuned 27B over gpt-oss-120b") + 1
+    assert (slides.index("Why the fine-tuned 27B has potential for customers with limited compute") + 1
             == slides.index("Running it on your own GPUs: CoreWeave or on-prem"))
     # the added sections open their parts (the database before its results, the tools before the benefits)
-    assert slides.index("The factory database behind the test") + 1 == slides.index("Benchmark: which configuration to deploy")
+    assert slides.index("The factory database behind the test") + 1 == slides.index("Benchmark: every configuration on the factory test")
     # comparing evaluations in Weave follows the unseen databases, the last of the two models' results
     unseen = "Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on Spider dev, level on the other two"
     assert slides.index(unseen) + 1 == slides.index("Comparing evaluations in Weave: only on the same test")
@@ -140,6 +148,10 @@ def test_deck_report_follows_the_deck():
     text = "\n".join(str(b.text) for b in flat if hasattr(b, "text"))
     assert "|---" not in text and not self_hosted_words(text), self_hosted_words(text)
     assert not [w for w in METHOD_NAMES if w in text.lower()]  # p values, without naming the method
+    # the message: the fine-tuned 27B has potential for customers with limited compute, not "deploy gpt-oss-120b"
+    assert not [s for s in ("Deploy now", "deployed", "today's deployment", "deploy decision's") if s in text]
+    assert "limited compute" in overview.text and "NVIDIA L40" in overview.text
+    assert "The fine-tuned 27B has potential for customers with limited compute" in text
     md = "\n".join(b.text for b in flat if isinstance(b, wr.MarkdownBlock))
     assert "\\$0.00082" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
 
