@@ -1,17 +1,38 @@
-"""Weave monitor (Signal) on the assistant's production traffic, judged by an LLM on W&B Inference.
+"""Signals and a Weave monitor on the assistant's production traffic, judged by LLMs on W&B Inference.
 
 What runs where:
-- The console (make demo) and simulate_traffic.py tag every answer they produce with the Weave attribute
-  traffic=production. Evaluation runs don't, so the monitor never re-scores the thousands of evaluation calls.
-- Monitor "monitor-likely-wrong" (quality): after each production draft_answer call, Weave's server runs an LLM judge
-  on W&B Inference with the definition the evaluations already use (ja_sql.scorers.JUDGE_DEFINITION) plus the agent's
-  business-calendar glossary: does the SQL clearly not match the question (period, filter, grouping), or does the
-  answer state a number the result doesn't support? The verdict is stored on the call as feedback
-  (wandb.runnable.likely-wrong), next to the 年度 guardrail's (wandb.runnable.CalendarGuardrail).
-- What needs no judge stays deterministic: the guardrail's verdict on every call, whether each turn was escalated
-  (the turn attribute ja_sql.escalated; each 1% escalated costs about ¥30,000 a month), and the W&B Automations on
-  evaluation runs (accuracy, escalations, guardrail blocks, latency, API errors). A judge-based escalation monitor on
-  agent turns (op weave.genai.turn_ended) was tried on Dec 12, 2026 and produced no scores on Forge; it is deactivated.
+- The console (make demo) and simulate_traffic.py trace every question as one agent turn (the Agents view) and tag
+  every call with the Weave attribute traffic=production. Evaluation runs do neither, so nothing here re-scores them.
+- Signals (Agents view -> Signals): LLM judges Weave runs on every completed turn of the agent ja-sql-analyst
+  (Monitors on op weave.genai.turn_ended, filtered to that agent):
+  - likely-wrong (tag; quality): the evaluations' definition (wrong period, filter or grouping) and the agent's
+    business-calendar glossary, applied to the SQL the reply shows. A turn judge sees the question and the reply but
+    not the result rows, so the numbers are checked by the Traces-side monitor below. A reply that hands the question
+    to an analyst is not tagged: escalations have their own signal.
+  - escalated (tag; the business error rate): the reply hands the question to an analyst. The agent records the
+    truth on the turn (attribute ja_sql.escalated), so signals_check.py measures how often the judge agrees.
+  - response-quality (rating, 0-1): a generic judge with no domain rules, like Weave's Response Quality preset, kept
+    to compare with likely-wrong.
+  A turn judge's prompt must use the turn's variables ({input_messages}, {output_messages}, ...) and answer
+  {"scores": [...]}. The Dec 12, 2026 attempt used a call's variables ({question}, {output}) and failed without a
+  trace (zero scorer calls). Each signal is filtered to agent ja-sql-analyst: the judges' own model calls are root
+  spans of another agent (Weave Chat Playground), and would otherwise be scored too.
+- Monitor "monitor-likely-wrong" (quality, Traces side): after each production draft_answer call, the same judge
+  definition scores the draft. The verdict is stored on the call as feedback (wandb.runnable.likely-wrong), next to
+  the 年度 guardrail's (wandb.runnable.CalendarGuardrail). This is the judge the calibration below measured.
+- No judge where none is needed: failed turns and turn latency come from the turn spans, empty-reply retries from the
+  agent's own counters (signals_check.py), and the W&B Automations gate the evaluation runs (setup_alerts.py).
+
+Thresholds. Signals have no threshold setting, so these are the operating rules; signals_check.py checks them:
+- likely-wrong: any flag on an answered question opens its trace for review; 2 or more in a day means something
+  changed (new question types, a model or provider change, a data change). The judge raised 0 false alarms on 329
+  correct answers (below 1% at 95% confidence), so a flag is rarely noise; it caught 4 of 22 wrong answers, so it is
+  a net under the vote and the guardrail, not a replacement.
+- escalated: the day's escalated share above the test baseline + 2 standard errors, the Automations' method (deployed
+  configuration: 1.1% on the factory test, gate 3% at 117 questions). Each 1% escalated costs about ¥30,000 a month in
+  analyst time (business_assumptions.json).
+- Response Quality: no threshold until it separates correct from wrong answers, which signals_check.py measures.
+- Failed turns: any (0 API errors in 32 evaluation runs). p95 turn latency: above 25 s (evaluation p95 10.5-16.7 s).
 
 The judge is DeepSeek-V4.1-Flash on W&B Inference, asked for JSON (about $0.0005 a verdict). --calibrate runs the
 judge on the drafts Weave stored for three factory evaluations (351 answers whose correctness is known) and reports
@@ -21,16 +42,13 @@ what it catches and how often it cries wolf. Calibration on Dec 12, 2026 (result
 - DeepSeek-V4.1-Flash (and Qwen3.8-27B, at ~10x the cost): 0 false alarms on 329 correct answers, but it catches few
   wrong ones: 4 of 22, and 1 of the 5 wrong answers that went out automatically (the vote and the guardrail had
   already escalated the rest).
-So a flag is worth reading every time, and the monitor is a net under the vote and the guardrail, not a replacement.
-Alert rule that follows: any likely-wrong flag on an answered question opens its trace for review; 2 or more in a day
-(false-alarm rate measured at 0 of 329, below 1% at 95% confidence) means something changed: new question types,
-a model or provider change, or a data change. First production check (32 simulated questions, Dec 12): one flag, on
-a planted unanswerable question (the answer "0" came from counting rows, not summing defects).
+Hence the likely-wrong threshold above. First production check of the monitor (32 simulated questions, Dec 12): one
+flag, on a planted unanswerable question (the answer "0" came from counting rows, not summing defects).
 
 Usage:
   python scripts/setup_monitors.py --calibrate     # judge 351 labelled factory drafts; the monitor isn't touched
-  python scripts/setup_monitors.py                 # create (or update) the monitor and activate it
-  python scripts/setup_monitors.py --deactivate    # stop it (it keeps its history)
+  python scripts/setup_monitors.py                 # create (or update) the monitor and the 3 signals, and activate them
+  python scripts/setup_monitors.py --deactivate    # stop them (they keep their history)
 """
 import argparse
 import json
@@ -64,6 +82,48 @@ LIKELY_WRONG_PROMPT = (JUDGE_DEFINITION + "\n\nThe company's business-calendar r
 # The labelled answers --calibrate judges: the factory test's first run of each model (117 questions each)
 CALIBRATION_RUNS = ["gpt-oss-120b-glossary-n3_t0", "sft-qwen38-27b-glossary-n3_t0", "qwen3.8-27b-glossary-n3_t0"]
 
+# The Signals: LLM judges Weave runs on every completed agent turn, listed in the Agents view's Signals tab. A turn
+# judge's prompt reads the turn's own variables ({agent_name}, {input_messages}, {output_messages}, ...) and answers
+# {"scores": [...]}: a tag with a confidence and a reason, or a rating. Braces are doubled where the judge must see a
+# literal JSON example, because Weave fills the variables in with str.format.
+AGENT = "ja-sql-analyst"
+SIGNAL_OP = "weave.genai.turn_ended"  # a completed agent turn
+# this agent's turns only: the judges' own model calls are root spans of another agent (Weave Chat Playground)
+AGENT_TURNS = Query(**{"$expr": {"$eq": [{"$getField": "agent_name"}, {"$literal": AGENT}]}})
+TURN = ("You review one completed turn of {agent_name}, a Japanese analytics assistant. The user asked a business "
+        "question; the assistant queried a factory database with SQL and replied, showing the SQL it ran. You see the "
+        "question and the reply, not the database or the result rows.\n\nQuestion:\n{input_messages}\n\n"
+        "Reply:\n{output_messages}\n\n")
+
+
+def tag_format(tag: str) -> str:
+    """A tag judge's answer: the tag with a confidence and a reason when it applies, otherwise no scores."""
+    return ('Reply with JSON only, no Markdown and no other text. If the tag applies: {{"scores": [{{"value": "' + tag
+            + '", "confidence": <0.0 to 1.0>, "reason": "<one short sentence, grounded in the question or the '
+            'reply>"}}]}}. If it does not apply: {{"scores": []}}.')
+
+
+SIGNALS = {
+    # quality: the evaluations' definition and the agent's calendar glossary, applied to the SQL the reply shows
+    "likely-wrong": TURN + (
+        "Tag the turn 'likely-wrong' if the SQL in the reply clearly does not match the question: wrong period (for "
+        "example a calendar year when the question says 年度, 上期, 下期 or 四半期), wrong filter or wrong grouping, "
+        "or if the reply does not answer what was asked. A reply that gives no answer and says the assistant will "
+        "check with a person (担当者に確認します) is an escalation: don't tag it.\n\nThe company's business-calendar "
+        "rules, which the assistant follows:" + GLOSSARY + "\n\n") + tag_format("likely-wrong"),
+    # the business error rate: a question handed to an analyst (each 1% costs about ¥30,000 a month)
+    "escalated": TURN + (
+        "Tag the turn 'escalated' if the reply does not answer the question and instead says the assistant will "
+        "check with a person (担当者に確認します), for example because its answers disagreed or the period it "
+        "queried may not match the question.\n\n") + tag_format("escalated"),
+    # generic quality with no domain rules, like Weave's Response Quality preset: kept to compare with likely-wrong
+    "response-quality": TURN + (
+        "Rate how well the reply answers the question: 1.0 answers exactly what was asked, clearly; 0.0 is wrong, "
+        "off-topic, evasive or gives no answer. Judge only from the question and the reply.\n\n"
+        'Reply with JSON only, no Markdown and no other text: {{"scores": [{{"value": <a rating from 0.0 to 1.0>, '
+        '"confidence": <0.0 to 1.0>, "reason": "<one short sentence>"}}]}}.'),
+}
+
 
 def judge() -> LLMStructuredCompletionModel:
     """The judge model: JSON output, temperature 0, and room for a reasoning model's thinking before the JSON."""
@@ -77,14 +137,20 @@ def likely_wrong_scorer() -> LLMAsAJudgeScorer:
 
 
 def monitors() -> list[weave.Monitor]:
-    """The monitor. Its name differs from its scorer's: a Weave project keeps one type per object name, and the
-    scorer (likely-wrong) also exists on its own, from calibration."""
+    """The Traces-side monitor, then the 3 signals. The monitor's name differs from its scorer's: a Weave project
+    keeps one type per object name, and the scorer (likely-wrong) also exists on its own, from calibration."""
     return [weave.Monitor(name="monitor-likely-wrong", sampling_rate=1.0, scorers=[likely_wrong_scorer()],
                           op_names=["draft_answer"], query=PRODUCTION,
                           description="Quality: an LLM judge (DeepSeek-V4.1-Flash on W&B Inference, with the agent's "
                                       "calendar glossary) flags production answers whose SQL doesn't match the "
                                       "question or whose numbers the result doesn't support. Same definition as the "
-                                      "evaluations' judge; calibrated at 0 false alarms on 329 correct answers.")]
+                                      "evaluations' judge; calibrated at 0 false alarms on 329 correct answers.")] + [
+        # a signal's scorer is named apart from its monitor: a Weave project keeps one type per object name
+        weave.Monitor(name=f"signal-{tag}", sampling_rate=1.0, op_names=[SIGNAL_OP], query=AGENT_TURNS,
+                      scorers=[LLMAsAJudgeScorer(name=f"turn-{tag}", model=judge(), scoring_prompt=prompt)],
+                      description=f"Signal {tag}: an LLM judge (DeepSeek-V4.1-Flash on W&B Inference) on every "
+                                  f"completed {AGENT} turn. Definition and thresholds: scripts/setup_monitors.py.")
+        for tag, prompt in SIGNALS.items()]
 
 
 def evaluation_drafts(client, run: str) -> list[tuple[str, dict]]:
@@ -149,7 +215,7 @@ def main() -> None:
     global JUDGE_MODEL  # --judge-model replaces the default for judge(), so calibration can compare judges
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--calibrate", action="store_true", help="judge labelled factory answers; don't touch the monitors")
-    ap.add_argument("--deactivate", action="store_true", help="stop both monitors")
+    ap.add_argument("--deactivate", action="store_true", help="stop the monitor and the signals")
     ap.add_argument("--judge-model", default=JUDGE_MODEL, help="the judge, as coreweave/<W&B Inference model ID>")
     args = ap.parse_args()
     JUDGE_MODEL = args.judge_model

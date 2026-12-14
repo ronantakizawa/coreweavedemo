@@ -103,6 +103,12 @@ COMPARE_TABLE, COMPARE_COLUMNS = "compare_tests", ["Compared", "Two different te
 # fine-tuned 27B, glossary on, run 1 (rescore_grounded.py prints the same IDs)
 COMPARE_EVALS = {"factory": ("01a2664d-c198-74fb-803e-e0baec30fd23", "01a265be-5865-7c21-8a69-acc66fa1fcf7"),
                  "spider": ("01a26664-7b22-7ee3-8db6-667714799abd", "01a265f8-ebd4-717a-8edc-c53bd7b9113b")}
+# The signals on live traffic (setup_monitors.py) as a table in the figures run: each signal, and the two measures that
+# need no judge, with how it's scored, when someone looks and why, and what the traffic of Dec 14 showed
+# (signals_table(), from results/signals_check.json, which signals_check.py writes)
+SIGNALS_TABLE = "live_signals"
+SIGNALS_COLUMNS = ["Signal", "Tracks", "Scored by", "Someone looks when", "Why that threshold", "Dec 14: 32 questions"]
+SIGNALS_URL = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/weave/agents/signals"  # Weave's Agents view, Signals tab
 REPO ="https://github.com/ronantakizawa/coreweavedemo"  # the code behind the report
 # Result-name prefixes (report_figures): the fine-tuned 27B (S31: trained on sft-mix-v3.1), gpt-oss-120b, the base 27B.
 # Run t of the factory test is results/<prefix>_t<t>.jsonl; another test set adds its name: <prefix>-<set>_t<t>.jsonl.
@@ -497,9 +503,38 @@ def check() -> None:
                 [scorers.same_result_lenient is same_result_lenient, agent.results_agree is results_agree,
                  results_agree(gold, swapped[::-1]), rescore_lenient.contains is result_contains,
                  rescore_stated.result_contains is result_contains], 0)]
-    # A group fails when any number is off by more than its tolerance (the 1e-9 absorbs float error)
+    # Part 2, signals on live traffic (signals_table()): the 32 traffic questions of Dec 14 and the 4 of the smoke run
+    # before them, against the truth (signals_check.py); the judge's calibration (also on the design-decisions slides)
+    sig = json.loads((RESULTS / "signals_check.json").read_text())
+    smoke = json.loads((RESULTS / "signals_check_smoke.json").read_text())
+    run, dep = sig["as_run"], sig["deployed"]  # as the traffic ran (all 3 samples agree), and 2-of-3 replayed
+    zeros = [t for t in smoke["turns_detail"] if t["planted"] and not t["escalated"]]  # planted, answered anyway
+    cal = judge_calibration()
+    checks += [("signals: questions, planted; turns with all 3 verdicts; smoke-run questions", [32, 2, 32, 4],
+                [sig["turns"], sig["planted"], sig["turns_with_all_verdicts"], smoke["turns"]], 0),
+               ("signals, as run (all 3 agree): traffic questions handed off, of; its gate, the factory test's rate, %",
+                [9, 30, 30.8, 17.1], [run["real_escalated"], run["real"], 100 * run["gate"], 100 * run["test_rate"]],
+                pct),
+               ("signals, 2-of-3 replayed: traffic questions handed off; extra hand-offs with the right answer, of",
+                [1, 8, 8], [dep["real_escalated"], *sig["majority_right_when_escalated"]], 0),
+               ("signals: planted questions handed off; answers judged, flagged likely-wrong, wrong", [2, 21, 0, 0],
+                [run["planted_escalated"], sig["likely_wrong"]["answered"], sig["likely_wrong"]["flagged"],
+                 run["answered_wrong"]], 0),
+               ("signals smoke run: planted questions answered; with all 3 samples agreeing; flagged by any judge; "
+                "response-quality", [1, 1, 0, 1.0],
+                [len(zeros), sum(t["confidence"] >= 1 - 1e-3 for t in zeros),
+                 sum(bool(t["likely_wrong"]) or bool(t["monitor_likely_wrong"]) for t in zeros),
+                 statistics.mean(t["quality"] for t in zeros) if zeros else -1], 0.05),
+               ("judge calibration: answers, right, false alarms, wrong, caught", [351, 329, 0, 22, 4],
+                [cal["answers"], cal["right"], cal["false_alarms"], cal["wrong"], cal["caught"]], 0),
+               ("assumptions: a wrong answer, yen; the limit, %; yen a month per 1% handed off", [50000, 1, 30000],
+                [a["cost_per_wrong_answer_yen"], 100 * a["max_wrong_rate"],
+                 0.01 * a["questions_per_month"] * minutes / 60 * a["analyst_yen_per_hour"]], 0)]
+    # A group fails when any number is off by more than its tolerance (the 1e-9 absorbs float error), or when it
+    # recomputes a different count of numbers than the text states (zip alone would compare the shorter list only)
     bad =[(label, want, [round(g, 4) for g in got]) for label, want, got, tol in checks
-           if any(w is None or abs(g - w) > tol + 1e-9 for g, w in zip(got, want))]  # None: not filled in yet
+           if len(got) != len(want)
+           or any(w is None or abs(g - w) > tol + 1e-9 for g, w in zip(got, want))]  # None: not filled in yet
     if bad:
         raise SystemExit("the report's numbers differ from the results:\n" + "\n".join(f"  {b}" for b in bad))
     print(f"check: the report's numbers match the logged results ({len(checks)} groups)")
@@ -532,13 +567,13 @@ def ensure_preset(api) -> str:
 
 
 def log_figures(figs: dict, rows: list[dict], schema: list[list], closed: list[list], compare: list[list],
-                resume: str | None = None) -> str:
+                signals: list[list], resume: str | None = None) -> str:
     """Log each figure as a table in the run's summary, where the report's charts read it (summaryTable): logging
     a table to the history doesn't put it in the summary. The training rows (one turn a line), the factory schema
     (factory_schema(), one database table a line), the closed-model comparison (closed_table(), one configuration
-    a line), the two ways to compare evaluations (compare_table(), one side a line) and the scoring rules
-    (SCORING_RULES, one rule a line) go in as tables of their own, which the report shows as W&B table panels. With
-    resume, update that run instead of starting one."""
+    a line), the two ways to compare evaluations (compare_table(), one side a line), the signals on live traffic
+    (signals_table(), one signal a line) and the scoring rules (SCORING_RULES, one rule a line) go in as tables of
+    their own, which the report shows as W&B table panels. With resume, update that run instead of starting one."""
     import wandb
     from report_figures import COLUMNS, ROW_COLUMNS
     # A new run, or with resume that run again (resume="must": fail rather than start a new run if the ID doesn't
@@ -553,6 +588,7 @@ def log_figures(figs: dict, rows: list[dict], schema: list[list], closed: list[l
     run.summary[SCHEMA_TABLE] = wandb.Table(columns=SCHEMA_COLUMNS, data=schema)
     run.summary[CLOSED_TABLE] = wandb.Table(columns=CLOSED_COLUMNS, data=closed)
     run.summary[COMPARE_TABLE] = wandb.Table(columns=COMPARE_COLUMNS, data=compare)
+    run.summary[SIGNALS_TABLE] = wandb.Table(columns=SIGNALS_COLUMNS, data=signals)
     run.summary[SCORING_TABLE] = wandb.Table(columns=SCORING_COLUMNS, data=SCORING_RULES)
     run.finish()  # uploads everything; the server's copy of the summary catches up later (wait_for_tables())
     return run.id
@@ -608,6 +644,52 @@ def compare_page(evals: tuple[str, str]) -> str:
     """Weave's comparison page of two evaluation calls (the first is the baseline), on its summary tab."""
     return (f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/weave/compare-evaluations"
             f"?evaluationCallIds=%5B%22{evals[0]}%22%2C%22{evals[1]}%22%5D&tab=summary")
+
+
+def judge_calibration() -> dict:
+    """The likely-wrong judge (DeepSeek-V4.1-Flash) against the answer key, over the first factory run of each of 3
+    models (setup_monitors.py --calibrate, results/monitor_calibration_DeepSeek-V4.1-Flash.json): answers, wrong
+    and right ones, wrong ones flagged (caught), right ones flagged (false alarms)."""
+    runs = json.loads((RESULTS / "monitor_calibration_DeepSeek-V4.1-Flash.json").read_text())["runs"].values()
+    out = {k: sum(r[k] for r in runs) for k in ("answers", "wrong", "caught", "false_alarms")}
+    return out | {"right": out["answers"] - out["wrong"]}
+
+
+def signals_table() -> list[list]:
+    """The signals on live traffic as table lines, one a signal or judge-free measure: what it tracks, how it's scored,
+    when someone looks and why, and what the traffic of Dec 14 showed (results/signals_check.json, from
+    signals_check.py). The reasons come from the judge's calibration, the business assumptions and the deployed
+    configuration's 3 factory runs (p95 seconds a question as run_eval.py computes it; API errors)."""
+    from ja_sql.business import load_assumptions
+    s = json.loads((RESULTS / "signals_check.json").read_text())
+    cal, run, lw, q = judge_calibration(), s["as_run"], s["likely_wrong"], s["quality_mean"]
+    a = load_assumptions(ROOT / "business_assumptions.json")
+    per_pct = 0.01 * a["questions_per_month"] * a["analyst_minutes_per_question"] / 60 * a["analyst_yen_per_hour"]
+    runs = [read_jsonl(RESULTS / f"{BIG}_t{t}.jsonl") for t in range(3)]
+    p95 = [sorted(r["latency_s"] for r in recs)[min(len(recs) - 1, int(0.95 * len(recs)))] for recs in runs]
+    return [
+        ["likely-wrong (tag)", "quality: a wrong number going out",
+         "LLM judge: the question and the SQL the reply shows, with the 年度 rules and the glossary",
+         f"any flag: open the trace; {lw['flags_a_day']} or more in a day: an incident",
+         f"its definition, checked on factory answers on the Traces side: {cal['false_alarms']} false alarms on "
+         f"{cal['right']} right "
+         f"answers, so a flag is rarely noise; {cal['caught']} of {cal['wrong']} wrong ones caught: a net, not a gate",
+         f"{lw['flagged']} of {lw['answered']} answers flagged; {run['answered_wrong']} wrong"],
+        ["escalated (tag)", "hand-offs to an analyst", "LLM judge on the reply; checked against the agent's own "
+         "escalation flag", "the day's share is 2 standard errors above the factory test's at the same answer policy",
+         f"beyond that it's rarely chance; each 1% handed off costs about ¥{per_pct:,.0f} a month",
+         f"matched the agent's flag on {s['escalated_tag']['agree']} of {s['turns']}; {run['real_escalated']} of "
+         f"{run['real']} traffic questions handed off (gate {100 * run['gate']:.1f}%)"],
+        ["response-quality (rating, 0 to 1)", "quality, generic", "LLM judge with a generic rubric, like Weave's preset",
+         "no alert: watched only", "not checked against the truth: in the smoke run it rated a wrong answer 1.0",
+         f"mean {q['answered_right']:.2f} on right answers, {q['escalated']:.2f} on hand-offs"],
+        ["failed turns (no judge)", "errors", "the turn's status", "any",
+         f"{sum(r['api_error'] for recs in runs for r in recs)} API errors in the factory test's "
+         f"{sum(map(len, runs))} questions", f"{s['failed_turns']} of {s['turns']}"],
+        ["p95 latency (no judge)", "performance", "the turn's duration, 3 samples in parallel",
+         f"above {s['p95_gate_s']:.0f} s", f"the factory test: {min(p95):.1f} to {max(p95):.1f} s over 3 runs",
+         f"{s['p95_latency_s']:.1f} s"],
+    ]
 
 
 def factory_schema() -> list[list]:
@@ -762,11 +844,12 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("Agenda"),
         md("""1. **Project overview:** the business problem and why this project
 2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
-3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, comparing evaluations in Weave, what the harness adds, and a closed model (Claude Haiku 5.5) on the same harness
+3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, comparing evaluations in Weave, what the harness adds, signals on live traffic, and a closed model (Claude Haiku 5.5) on the same harness
 4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, where the money is
 5. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, what keeps a customer on CoreWeave, and what Forge took off my hands
-6. **Final remarks:** next steps
-7. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, and the libraries behind this report"""),
+6. **Design decisions:** the bets this project made and what each bought, and the practices that kept its numbers honest
+7. **Final remarks:** next steps
+8. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, and the libraries behind this report"""),
 
         # Project overview: the project and its results on one slide (3), why it matters (4), the four parts (6)
         *part("Project overview"),
@@ -895,7 +978,8 @@ def blocks(fig_run: str, preset: str) -> list:
 
         # 16
         # Part 2: the deploy decision (17), the fine-tuned 27B against gpt-oss-120b on the factory test (18) and on
-        # unseen databases (19), safe automation per run (20), what the glossary (21) and the guardrail (22) add
+        # unseen databases (19), safe automation per run (20), what the glossary (21) and the guardrail (22) add, the
+        # signals on live traffic
         *part("Part 2: Evaluations and results", "The fine-tuned 27B against gpt-oss-120b, on the same questions"),
         # added: what the test questions ask about, read from the database (factory_schema())
         h2("The factory database behind the test"),
@@ -975,6 +1059,22 @@ def blocks(fig_run: str, preset: str) -> list:
              "periods, and the guardrail is what makes it safe (0.0% → 47.9%). With the glossary it still blocked 2 "
              "wrong gpt-oss answers (misread quarters), which lets gpt-oss answer on a 2-of-3 majority: 91.7% → 98.6%. "
              "For the fine-tuned 27B it had nothing to block (88.0% either way): it stays on as the safety net."),
+        # added: the signals on live traffic, what each scores and when someone looks (signals_table()), and what the
+        # traffic of Dec 14 showed against the truth (every number checked in check())
+        h2("Signals on live traffic: what's scored, and when someone looks"),
+        p("Three signals score every turn of the assistant (agent ja-sql-analyst) in Weave's Agents view, each an LLM "
+          "judge on W&B Inference (DeepSeek-V4.1-Flash); failed turns and latency need no judge. Each row: what it "
+          "tracks, how it's scored, and the threshold at which someone looks."),
+        row_table(SIGNALS_TABLE, 5),
+        p(["Live in Weave: ", wr.Link("the Signals tab", SIGNALS_URL), " (Agents → Signals; pick a time range that "
+           "includes Dec 14, 2026)."]),
+        md("""- **Every turn scored:** 32 questions, the 30 traffic questions and 2 planted ones whose answer isn't in the data, each its own turn; all 3 signals scored all 32. The signals are made in code (setup_monitors.py), and signals_check.py checks every verdict against the truth: the answer key and the agent's own escalation flag
+- **A hand-off rate needs its policy:** the traffic answered only when all 3 samples agreed, so 9 of the 30 traffic questions went to an analyst, under that policy's gate (30.8%, from the factory test's 17.1%). Replayed at the 2-of-3 majority the deployed configuration answers on, the same answers hand off 1 of 30, and all 8 extra hand-offs had the right answer
+- **What no judge caught:** in the 4-question smoke run before the batch, a planted question about a period before the data starts (2021年度) came back as zeros for every plant, all 3 samples agreeing. No judge flagged it, not even the Traces monitor that sees the rows, and response-quality rated it 1.0. In the batch its samples split and it went to an analyst. Next: the guardrail also checks that the period is inside the data"""),
+        note("Traffic: scripts/simulate_traffic.py, gpt-oss-120b + glossary + guardrail on W&B Inference, Dec 14, 2026; "
+             "the truth: scripts/signals_check.py (results/signals_check.json). Gates: 2 standard errors above the "
+             "factory test's rate at the same policy, as for the Automations. A signal scores only turns that end "
+             "after it exists."),
         # added: a closed model on the same harness (every number checked in check())
         h2("Open vs closed: Claude Haiku 5.5 trails both open models on this harness"),
         row_table(CLOSED_TABLE, 3),
@@ -1048,7 +1148,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Saved workspace views:** the deploy decision and the training run. *Where:* `setup_workspaces.py`; the training run's view is linked in Part 1
 - **Automations that prompt ARIA:** 7 regression gates on the evaluation runs (accuracy, escalations, guardrail blocks, latency, API errors, judge precision, failed runs). *Where:* `setup_alerts.py`
 - **W&B MCP server:** Claude Code reads the runs and traces through the hosted server. *Where:* `.mcp.json`; `mcp_loop.py` replays the questions, with the answers in `docs/mcp_loop_output.txt`
-- **Weave:** traces of every agent step (the Agents view) and the agent as a weave.Model (`agent.py`); evaluations with custom scorers (`run_eval.py`, `scorers.py`); the 年度 guardrail as a scorer (`calendar_guard.py`); a Monitor with an LLM judge on live traffic (`setup_monitors.py`, `simulate_traffic.py`); the test questions as a Weave Dataset (`log_data.py`); analysts' feedback on answers (`app/console.py`)
+- **Weave:** traces of every agent step (the Agents view) and the agent as a weave.Model (`agent.py`); evaluations with custom scorers (`run_eval.py`, `scorers.py`); the 年度 guardrail as a scorer (`calendar_guard.py`); three Signals and a Monitor, LLM judges on live traffic (`setup_monitors.py`, `simulate_traffic.py`, `signals_check.py`); the test questions as a Weave Dataset (`log_data.py`); analysts' feedback on answers (`app/console.py`)
 - **Not used here:** Sweeps, Agent Lens, Model Distillation"""),
         p(["The code: ", wr.Link("github.com/ronantakizawa/coreweavedemo", REPO), " (scripts/ unless a path says otherwise)."]),
         # 30
@@ -1067,7 +1167,7 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""- **The evaluation history:** every test set (their 100–150 questions, plus each mistake added later), every evaluation run, and the paired comparisons. That baseline is how they know whether a new model, prompt or provider is safe; rebuilding it elsewhere means losing the comparison with everything before
 - **The improvement loop, already wired up:** analyst corrections feed versioned training data, which feeds Serverless SFT, which feeds evaluation against the baseline, which feeds a deploy decision
 - **Lineage for audits:** for a customer who once restated a KPI, being able to show which data produced which model, and which evaluation approved it, is governance they would have to rebuild
-- **Monitoring in place:** the traces of production answers, the Monitor's flags, the Automations and their baselines, the dashboards their analysts and managers use
+- **Monitoring in place:** the traces of production answers, the Signals' and the Monitor's verdicts, the Automations and their baselines, the dashboards their analysts and managers use
 - **Convenience on the inference side:** Serverless Inference serves their LoRA at the base model's price with nothing to deploy. Elsewhere they need a host that serves adapters at that price, and that isn't a given (Part 3)"""),
         # 31
         h2("What Forge took off my hands"),
@@ -1077,6 +1177,30 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Agent Lens and ARIA:** Agent Lens scores live traffic and clusters failures (CoreWeave claims 20% better failure detection). ARIA, now GA, analyzes runs and proposes the next experiment. *Here:* failure analysis by script and over MCP; the Automations already send prompts to ARIA."""),
         note("Prices and features from coreweave.com (Forge product pages, Model Distillation page, Forge launch blog), "
              "checked Dec 9, 2026."),
+
+        # added: design decisions, the bets and what each bought, then the practices behind the numbers (every number
+        # is one Parts 1 to 3 state, checked in check(); the judge's calibration with the signals' checks)
+        *part("Design decisions", "The bets this project made, and the practices behind its numbers"),
+        h2("The bets: what we decided, and what each one bought"),
+        md("""- **Score by running the SQL, not by asking a model:** text-to-SQL has an answer key, so every evaluation re-runs the answer's SQL and the gold SQL and compares the rows. LLM judges only watch live traffic, where there is no key, and only after a check against the key
+- **Fix the cheapest thing first:** six lines of business-calendar rules in the prompt took gpt-oss-120b from 57% to 100% on 年度 questions, and from 82.1% to 99.1% overall: the project's biggest lever
+- **Escalate instead of guessing:** an answer goes out only when its 3 samples agree; otherwise an analyst gets the question. With the glossary and the guardrail, gpt-oss-120b goes from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351
+- **A rule where a rule will do:** the 年度 guardrail is code, not a model, so it costs nothing per call. It blocked the 2 wrong answers gpt-oss-120b's 2-of-3 majorities would have sent, which is what lets it answer on a majority: 91.7% → 98.6%
+- **Tools, not a schema in the prompt:** three read-only tools (list_tables, get_schema, run_sql), so the same harness serves any database and any model; Claude Haiku 5.5 got the same three over MCP
+- **Fine-tune a quarter-size model, keep gpt-oss-120b deployed:** the fine-tuned 27B ties it on the factory test (97.7% vs 98.6%, p = 0.58) and leads on Spider dev (76.0% vs 69.2%), but automates less (88.0% vs 98.6%), so it waits in the registry as `candidate`
+- **Decide in yen:** the threshold is the most automation that keeps wrong answers under the customer's 1% limit, because a wrong number in a report (assumed ¥50,000) costs far more than an analyst's 30 minutes (¥3,000): when unsure, escalate. ¥2.82M a month saved"""),
+        callout("The pattern: an answer key for everything that can have one, the cheapest fix first, and an analyst "
+                "wherever the numbers can't vouch for the answer."),
+        h2("The practices: how the numbers were kept honest"),
+        md("""- **One serving stack:** every open-model number ran on W&B Inference and is priced at its list prices, so accuracy, speed and cost compare like for like
+- **Test on what training never saw:** the factory database stays out of the training data (a look-alike logistics database is in it), and three real databases were held out. The one overlap found, BIRD dev's formula_1 (in Spider's training data), was taken out and the result held
+- **Repeat, and test the difference:** 3 runs per configuration on the factory test, and paired McNemar tests on the same questions: 97.7% vs 98.6% is p = 0.58, a tie, not a loss
+- **Compare evaluations only on the same test:** Weave's comparison page puts any two evaluations side by side; on two different tests the gap is the tests', not the models' (Part 2)
+- **Check a judge against the truth before trusting it:** the likely-wrong judge first ran on 351 factory answers with the answer key: 0 false alarms on 329 right answers, 4 of 22 wrong ones caught. So a flag means "look", and the vote and the guardrail stay the gate
+- **Thresholds from measurements:** each alert sits about two standard errors from what the evaluations measured (setup_alerts.py, signals_check.py), not at a round number picked in advance
+- **Numbers recomputed before publishing:** check() recomputes the evaluation results this report states from the logged files and stops the build on any difference; W&B draws every chart from a logged table; `make report` repeats the check from a fresh clone, the results versioned as a W&B Artifact and a GitHub release"""),
+        note("The judge's calibration: results/monitor_calibration_DeepSeek-V4.1-Flash.json (setup_monitors.py "
+             "--calibrate), the first factory run of gpt-oss-120b, the fine-tuned 27B and the untrained 27B."),
 
         # 32
         # Final remarks: next steps (34), then the closing slide (35)
@@ -1193,10 +1317,11 @@ def main() -> None:
     preset = ensure_preset(api)
     print("preset:", preset)
     rows = F.training_rows()
-    fig_run = log_figures(figs, rows, factory_schema(), closed_table(), compare_table(), resume=args.figures_run)
+    fig_run = log_figures(figs, rows, factory_schema(), closed_table(), compare_table(), signals_table(),
+                          resume=args.figures_run)
     # every table the report shows must be on the server before the report points at it
     wait_for_tables(fig_run, sorted(figs) + [ROW_TABLE.format(r["source"]) for r in rows]
-                    + [SCHEMA_TABLE, CLOSED_TABLE, COMPARE_TABLE, SCORING_TABLE])
+                    + [SCHEMA_TABLE, CLOSED_TABLE, COMPARE_TABLE, SIGNALS_TABLE, SCORING_TABLE])
     print("report:", save(blocks(fig_run, preset)))
 
 

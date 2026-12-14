@@ -8,7 +8,7 @@ The business question: **how many questions can it answer automatically while ke
 that save per month, and what's the cheapest way to run it?**
 
 Everything ran on CoreWeave Forge: every open-model call on W&B Inference, the fine-tuning on Serverless SFT, and the
-runs, Artifacts, Report, Automations, saved views and Weave traces, evaluations and Monitor on W&B. The one closed
+runs, Artifacts, Report, Automations, saved views and Weave traces, evaluations, Signals and Monitor on W&B. The one closed
 model, Claude Haiku 5.5, ran through Claude Code on the same harness, for an open-vs-closed comparison. The W&B Report's section
 "CoreWeave tools we used, and where" maps each tool to the code that uses it.
 
@@ -96,9 +96,11 @@ Everything is billed to your account. The code's web links default to CoreWeave 
   It shows each question's tool calls, the SQL and its result, how many of the 3 samples agreed, the 年度 guardrail's
   verdict, whether it answered or handed the question to an analyst, cost, latency and a link to the Weave trace.
   👍/👎 writes feedback onto that trace.
-- **The Monitor:** `.venv/bin/python scripts/setup_monitors.py` creates a Weave Monitor whose LLM judge (on W&B
-  Inference, about $0.0005 a verdict) scores every production answer. `scripts/simulate_traffic.py` sends production
-  questions, as the console does.
+- **Signals and the Monitor:** `.venv/bin/python scripts/setup_monitors.py` creates 3 Signals on the agent's turns
+  (likely-wrong, escalated, response-quality: Weave's Agents view, Signals tab) and a Weave Monitor on its answers,
+  each an LLM judge on W&B Inference (about $0.0005 a verdict); its docstring explains each threshold.
+  `scripts/simulate_traffic.py` sends production questions, as the console does, and `scripts/signals_check.py`
+  checks the signals' verdicts against the truth (results/signals_check.json).
 - **Gates and views:** `scripts/setup_alerts.py` creates the 7 W&B Automations (regression gates on the evaluation
   runs), `scripts/setup_workspaces.py` the 2 saved workspace views.
 - **Registry:** `scripts/link_registry.py` links the LoRA (alias `candidate`) into your organization's Model
@@ -153,7 +155,7 @@ The main paths. [INDEX.md](INDEX.md) lists every file, one line each.
 | `scripts/run_eval.py`, `pipeline_coreweave.sh`, `rescore_lenient.py`, `rescore_grounded.py`, `compare.py`, `flagged_dev_report.py` | Evaluations on W&B Inference, lenient re-scoring, grounding re-scored from the Weave traces, paired tests |
 | `src/ja_sql/claude_code_agent.py`, `scripts/pipeline_claude_code.sh`, `rescore_stated.py` | The closed-model comparison: Claude Haiku 5.5 as headless Claude Code sessions with our prompt and tools; its answers' stated SQL re-scored |
 | `scripts/train_sft_serverless.py` | Fine-tuning on Serverless SFT (OpenPipe ART) |
-| `scripts/setup_monitors.py`, `simulate_traffic.py`, `setup_alerts.py`, `setup_workspaces.py`, `link_registry.py` | The Monitor, production traffic, Automations, saved views, Registry |
+| `scripts/setup_monitors.py`, `simulate_traffic.py`, `signals_check.py`, `setup_alerts.py`, `setup_workspaces.py`, `link_registry.py` | Signals and the Monitor, production traffic and the signals checked against the truth, Automations, saved views, Registry |
 | `scripts/mcp_loop.py`, `.mcp.json` | The W&B MCP server loop, rehearsed on the report's runs (`docs/mcp_loop_output.txt`) |
 | `scripts/build_deck_report.py`, `report_figures.py` | The W&B Report and its figures (W&B custom charts over logged tables) |
 | `scripts/score_translations.py`, `publish_hf_dataset.py`, `annotate_bird_ja.py` | The translation bake-off's scores, and BIRD-SQL-Japanese on Hugging Face |

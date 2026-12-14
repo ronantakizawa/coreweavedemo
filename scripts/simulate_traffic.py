@@ -79,9 +79,11 @@ async def main() -> None:
     # One question at a time (its samples still run in parallel). Each question is its own conversation with one
     # turn, so the Agents view shows conversation -> turn -> model and tool spans.
     for r in rows:
+        # logged with the answer: signals_check.py joins each question to its turn, and the turn to its signal verdicts
+        conversation_id = f"traffic-{uuid.uuid4().hex[:8]}"
         # traffic=production on every call of this question: the Weave monitors' filter (setup_monitors.py)
         with weave.attributes({"traffic": "production"}), \
-                weave.start_conversation(agent_name=AGENT, conversation_id=f"traffic-{uuid.uuid4().hex[:8]}"):
+                weave.start_conversation(agent_name=AGENT, conversation_id=conversation_id):
             with weave.start_turn(user_message=r["question"], model=cfg["model_name"], agent_name=AGENT,
                                   system_instructions=[SYSTEM]) as turn:
                 try:
@@ -99,8 +101,10 @@ async def main() -> None:
                     turn.record_error(e)  # the turn shows as failed, and the run goes on
                     result = {"answer": "", "sql": None, "rows": None, "error": repr(e)[:300]}
         # key, gold SQL and category: enough to score the answer afterwards
-        log.append({"id": r["id"], "key": r["key"], "question": r["question"], "db": r["db"],
-                    "gold_sql": r.get("gold_sql"), "ordered": r.get("ordered", False),
+        # the answer policy too (threshold, guard), so signals_check.py compares each run with the test at that policy
+        log.append({"id": r["id"], "conversation_id": conversation_id, "threshold": args.threshold,
+                    "key": r["key"], "question": r["question"], "db": r["db"], "gold_sql": r.get("gold_sql"),
+                    "ordered": r.get("ordered", False),
                     "category": r.get("category", "unanswerable"), **result})
         flag = "ESCALATED" if result.get("escalated") else "auto"
         print(r["id"], flag, "->", (result.get("sql") or "NO SQL")[:80])

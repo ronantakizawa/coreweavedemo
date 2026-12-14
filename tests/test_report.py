@@ -58,16 +58,21 @@ def test_deck_report_follows_the_deck():
     assert isinstance(blocks[0], wr.H2) and blocks[0].text == "Agenda"  # no cover block before the agenda
     parts = [b.text for b in blocks if isinstance(b, wr.H1)]
     assert parts == ["Project overview", "Part 1: The agent and the fine-tuned model", "Part 2: Evaluations and results",
-                     "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge",
+                     "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge", "Design decisions",
                      "Final Remarks", "Thank you!", "Appendix"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 32 and slides[-1] == "Libraries behind this report", slides
+    assert len(slides) == 35 and slides[-1] == "Libraries behind this report", slides
     # the appendix: the agent's three tools, where the data comes from, how an answer is scored, then the libraries
     assert slides[-4:] == ["The agent's three tools", "Where the training and test data come from",
                            "How an answer is scored against the gold SQL", "Libraries behind this report"], slides[-4:]
-    # the closed model (Claude Haiku 5.5 through Claude Code) ends Part 2, after the harness sections
-    assert (slides.index("What the guardrail did") + 1
-            == slides.index("Open vs closed: Claude Haiku 5.5 trails both open models on this harness"))
+    # the signals on live traffic follow the harness sections; the closed model (Claude Haiku 5.5 through Claude Code)
+    # ends Part 2
+    signals = "Signals on live traffic: what's scored, and when someone looks"
+    assert slides.index("What the guardrail did") + 1 == slides.index(signals)
+    assert slides.index(signals) + 1 == slides.index("Open vs closed: Claude Haiku 5.5 trails both open models on this harness")
+    # the design decisions follow the benefits of Forge, before the next steps
+    assert (slides[slides.index("What Forge took off my hands") + 1:slides.index("What we'd do next")]
+            == ["The bets: what we decided, and what each one bought", "The practices: how the numbers were kept honest"])
     # the added sections open their parts (the database before its results, the tools before the benefits); why a
     # customer stays follows the benefits
     assert slides.index("The factory database behind the test") + 1 == slides.index("Benchmark: which configuration to deploy")
@@ -89,13 +94,13 @@ def test_deck_report_follows_the_deck():
     grids = [g for g in blocks if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
-    # three training rows, the factory schema, the two ways to compare evaluations, the open-vs-closed comparison,
-    # then the scoring rules, as W&B tables (not markdown tables) over the figures run
+    # three training rows, the factory schema, the two ways to compare evaluations, the signals on live traffic, the
+    # open-vs-closed comparison, then the scoring rules, as W&B tables (not markdown tables) over the figures run
     tables = [g for g in grids if isinstance(g.panels[0], wr.WeavePanelSummaryTable)]
     rows = F.training_rows()  # empty without the local copy of the dataset Artifact: then no row tables
     assert ([g.panels[0].table_name for g in tables]
             == [D.ROW_TABLE.format(r["source"]) for r in rows]
-            + [D.SCHEMA_TABLE, D.COMPARE_TABLE, D.CLOSED_TABLE, D.SCORING_TABLE])
+            + [D.SCHEMA_TABLE, D.COMPARE_TABLE, D.SIGNALS_TABLE, D.CLOSED_TABLE, D.SCORING_TABLE])
     assert len(rows) in (0, 3) and all(len(g.panels) == 1 and g.hide_run_sets
                                        and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in tables)
     assert all(r["turns"][0][1] == "tools" and r["turns"][1][1] == "system" for r in rows)  # as the model saw them
@@ -156,6 +161,10 @@ def test_deck_numbers():
         print("skip test_deck_numbers: no results/ (make results)")
         return
     D.check()  # exits if a number written in the report's text differs from the results
+    # the signals table: one line a signal or judge-free measure, a cell for every column, nothing self-hosted
+    signals = D.signals_table()
+    assert len(signals) == 5 and all(len(r) == len(D.SIGNALS_COLUMNS) for r in signals), signals
+    assert not self_hosted_words(" ".join(map(str, sum(signals, []))))
     import report_figures as F
     figs = F.draw_all(F.numbers())
     assert sorted(figs) == sorted(F.SIZES)

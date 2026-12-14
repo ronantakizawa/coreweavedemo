@@ -26,7 +26,8 @@ Every file in the repository, one line each. The [README](README.md) says how to
   - `log_results.py` versions `results/` as a W&B Artifact.
 - **Report:** `build_deck_report.py` and `report_figures.py` publish the W&B Report from those results.
 - **In production:**
-  - The demo is `app/console.py`, with simulated traffic from `simulate_traffic.py`.
+  - The demo is `app/console.py`, with simulated traffic from `simulate_traffic.py`; `signals_check.py` checks the
+    signals' verdicts on that traffic against the truth.
   - The W&B setup is `setup_monitors.py`, `setup_alerts.py`, `setup_workspaces.py`, `link_registry.py` and
     `mcp_loop.py`.
 
@@ -103,7 +104,8 @@ Every file in the repository, one line each. The [README](README.md) says how to
 
 | File | What it does |
 |---|---|
-| [setup_monitors.py](scripts/setup_monitors.py) | The Weave Monitor on production traffic, judged by an LLM on W&B Inference |
+| [setup_monitors.py](scripts/setup_monitors.py) | The Signals on the agent's turns and the Weave Monitor on its answers, each judged by an LLM on W&B Inference; the thresholds and why |
+| [signals_check.py](scripts/signals_check.py) | The Signals on simulated traffic checked against the truth (the answer key, the agent's escalation flag); results/signals_check.json |
 | [simulate_traffic.py](scripts/simulate_traffic.py) | Sends simulated production questions through the agent, traced for the Agents view |
 | [setup_alerts.py](scripts/setup_alerts.py) | W&B Automations: regression gates on the evaluation runs, each with a prompt for ARIA |
 | [setup_workspaces.py](scripts/setup_workspaces.py) | The demo's saved workspace views: the deploy decision, and training the fine-tuned model |
