@@ -800,7 +800,7 @@ def training_run(api, entity: str, project: str) -> dict:
     """The fine-tuned model's training run (TRAINING_RUN, CoreWeave Serverless SFT) from its per-step history: steps,
     time from submission to the first step and from the first step to the last, the loss at the start and at the end,
     tokens, median tokens/s and peak memory; the GPU's median utilization and power from the run's system metrics;
-    the LoRA's rank and alpha from its Artifact.
+    the LoRA's rank and alpha from its Artifact; the training settings from the run's config.
 
     api is a wandb.Api (the public, read-only API). build_deck_report.py saves the result as results/training_run.json,
     which its check() and fig_training_run read."""
@@ -849,7 +849,10 @@ def training_run(api, entity: str, project: str) -> dict:
             "tokens": sum(h["sft/data/gradient_step_nonpadding_logical_tokens"] for h in steps),
             "loss_tokens": sum(h["sft/data/gradient_step_loss_bearing_tokens"] for h in steps),
             "peak_mem_gib": max(h["sft/pipeline/peak_memory_bytes"] for h in steps) / 2**30,
-            "gpu_util": gpu_median("gpu"), "gpu_power_w": gpu_median("powerWatts")}
+            "gpu_util": gpu_median("gpu"), "gpu_power_w": gpu_median("powerWatts"),
+            # the settings train_sft_serverless.py submitted (the run's config): peak learning rate, examples a step,
+            # passes over the data, learning-rate schedule
+            "config": {k: r.config.get(k) for k in ("peak_lr", "batch_size", "epochs", "schedule")}}
 
 
 ROW_COLUMNS = ["turn", "role", "content"]  # a training row as a table, one line per turn

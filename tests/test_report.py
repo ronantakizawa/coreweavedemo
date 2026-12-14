@@ -61,7 +61,7 @@ def test_deck_report_follows_the_deck():
                      "Part 3: Business and cost", "Part 4: Benefits of CoreWeave Forge", "Design decisions",
                      "Final Remarks", "Thank you!", "Appendix"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 35 and slides[-1] == "Libraries behind this report", slides
+    assert len(slides) == 38 and slides[-1] == "Libraries behind this report", slides
     # the appendix: the agent's three tools, where the data comes from, how an answer is scored, then the libraries
     assert slides[-4:] == ["The agent's three tools", "Where the training and test data come from",
                            "How an answer is scored against the gold SQL", "Libraries behind this report"], slides[-4:]
@@ -72,7 +72,8 @@ def test_deck_report_follows_the_deck():
     assert slides.index(signals) + 1 == slides.index("Open vs closed: Claude Haiku 5.5 trails both open models on this harness")
     # the design decisions follow the benefits of Forge, before the next steps
     assert (slides[slides.index("What Forge took off my hands") + 1:slides.index("What we'd do next")]
-            == ["The bets: what we decided, and what each one bought", "The practices: how the numbers were kept honest"])
+            == ["The bets: what we decided, and what each one bought", "Training data: what we built, and why",
+                "Evaluation: which results decide", "The practices: how the numbers were kept honest"])
     # the added sections open their parts (the database before its results, the tools before the benefits); why a
     # customer stays follows the benefits
     assert slides.index("The factory database behind the test") + 1 == slides.index("Benchmark: which configuration to deploy")
@@ -87,6 +88,8 @@ def test_deck_report_follows_the_deck():
     assert "What changed from the plan, and why" not in slides and "Product feedback" not in slides
     glossary, guardrail = "The glossary: what 年度 means, in six lines", "年度 guardrail: agreeing on the wrong period escalates"
     assert slides.index(glossary) < slides.index(guardrail)  # the terms are explained before the guardrail uses them
+    # tracing follows the harness: one question's trace, with its model calls, tool calls and an error
+    assert slides.index(guardrail) + 1 == slides.index("Tracing in Weave: one question, end to end")
     # the artifact block opens on Overview whatever tab it's given: the lineages are links to the lineage pages
     assert not any(isinstance(b, wr.WeaveBlockArtifact) for b in blocks)
     assert D.LINEAGE.endswith("/lineage") and D.LORA_LINEAGE.endswith("/lineage")
@@ -221,11 +224,12 @@ def label_width():
 
 def no_version_story(text: str) -> bool:
     """The report shows one model and one training run: no v1/v2/v3 besides the names of real files and W&B objects
-    (the training data artifact, its stats files, an artifact's version in a URL)."""
+    (the training data artifact, its stats files, an artifact's version in a URL, a saved view's ID in a URL)."""
     for name in ("sft-mix-v3.1", "mix_v3_stats", "sft_measure_v31"):
         text = text.replace(name, "")
-    # artifact versions in URLs (/v0/) are dropped; any v1, v2, v3... left is a version story
-    return re.search(r"\bv\d", re.sub(r"/v\d+/", "/", text)) is None
+    # artifact versions in URLs (/v0/) and saved views' IDs (?nw=v699ckl9v6u) are dropped; any v1, v2, v3... left is a
+    # version story
+    return re.search(r"\bv\d", re.sub(r"/v\d+/|nw=\w+", "/", text)) is None
 
 
 def test_rescore_finds_any_test_set():

@@ -52,7 +52,8 @@ DESCRIPTION = "W&B Demo Project · Ronan Takizawa"
 WIDTH = "fixed"
 FORGE = "https://forge.coreweave.com"  # the CoreWeave Forge web app; its W&B pages are under /wandb
 # The training run's saved workspace view (setup_workspaces.py makes it; nw= names the view)
-VIEWS = {"training": f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf"}
+VIEWS = {"training": f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql?nw=b1xa863acmf",
+         "deploy": f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql?nw=v699ckl9v6u"}  # Demo 1 - Deploy decision
 # The training data's lineage page. A report artifact block opens on its Overview tab whatever tab it's given, so the
 # report links straight to the lineage tab instead.
 LINEAGE = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/artifacts/dataset/sft-mix-v3.1/v0/lineage"
@@ -109,6 +110,13 @@ COMPARE_EVALS = {"factory": ("01a2664d-c198-74fb-803e-e0baec30fd23", "01a265be-5
 SIGNALS_TABLE = "live_signals"
 SIGNALS_COLUMNS = ["Signal", "Tracks", "Scored by", "Someone looks when", "Why that threshold", "Dec 14: 32 questions"]
 SIGNALS_URL = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/weave/agents/signals"  # Weave's Agents view, Signals tab
+# Tracing (Part 1): one question of the fine-tuned 27B's factory run 1 whose trace holds an SQL error and its fix
+# (factory-0003: one sample named a column on the wrong table, then fixed it), and that whole evaluation, as Weave call
+# pages; and the Agents view, where production turns are
+TRACE_QUESTION = "factory-0003"
+TRACE_URL = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/r/call/01a265be-5881-7ecb-bbc2-253bd1e288ad"
+EVAL_URL = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/r/call/{COMPARE_EVALS['factory'][1]}"
+AGENTS_URL = f"{FORGE}/wandb/ronantakizawa-demo/ja-text2sql/weave/agents"
 REPO ="https://github.com/ronantakizawa/coreweavedemo"  # the code behind the report
 # Result-name prefixes (report_figures): the fine-tuned 27B (S31: trained on sft-mix-v3.1), gpt-oss-120b, the base 27B.
 # Run t of the factory test is results/<prefix>_t<t>.jsonl; another test set adds its name: <prefix>-<set>_t<t>.jsonl.
@@ -326,6 +334,11 @@ def check() -> None:
         # the training time only, not the time in the queue; 0.05, since the text says "about $4.60"
         checks.append(("training at the Serverless SFT list price ($2.70 per active GPU-hour), $", [4.60],
                        [2.70 * run["wall_s"] / 3600], 0.05))
+        # the settings the run's config records (a training_run.json written before they were saved fails: -1)
+        cfg = run.get("config", {})
+        checks.append(("training settings (the run's config): peak learning rate, batch, epochs; cosine schedule",
+                       [0.0002, 4, 1, 1], [cfg.get("peak_lr", -1), cfg.get("batch_size", -1), cfg.get("epochs", -1),
+                                           cfg.get("schedule") == "cosine"], 0))
 
     # The last group: the 3-sample vote (how often agreed and split answers are wrong), the glossary, the cost of an
     # escalation and the training data's make-up
@@ -530,6 +543,19 @@ def check() -> None:
                ("assumptions: a wrong answer, yen; the limit, %; yen a month per 1% handed off", [50000, 1, 30000],
                 [a["cost_per_wrong_answer_yen"], 100 * a["max_wrong_rate"],
                  0.01 * a["questions_per_month"] * minutes / 60 * a["analyst_yen_per_hour"]], 0)]
+    # Part 1, tracing: the fine-tuned 27B's factory run 1, whose Weave trace the slide links. Its records count what the
+    # trace holds: a model call per step plus each empty-reply retry (openai.chat.completions.create), a tool call
+    # per execute_tool; and the linked question (TRACE_QUESTION) hit one tool error and still ended right, all 3 agreeing
+    traced = rows(f"{S31}_t0")
+    linked = next(r for r in traced if r["id"] == TRACE_QUESTION)
+    checks += [("tracing, the fine-tuned 27B's factory run 1: questions, model calls, tool calls, tool errors, API "
+                "errors", [117, 1777, 1426, 16, 0],
+                [len(traced), sum(r["steps"] + r.get("empty_replies", 0) for r in traced),
+                 sum(r["tool_calls"] for r in traced), sum(r["tool_errors"] for r in traced),
+                 sum(bool(r["api_error"]) for r in traced)], 0),
+               ("tracing, the linked question: tool errors; all 3 samples agreed; right", [1, 1, 1],
+                [linked["tool_errors"], linked["confidence"] >= 1 - 1e-3, linked["correct"]], 0),
+               ("the probe: new phrasings", [27], [len(rows(f"{S31}-factory_probe_t0"))], 0)]
     # A group fails when any number is off by more than its tolerance (the 1e-9 absorbs float error), or when it
     # recomputes a different count of numbers than the text states (zip alone would compare the shorter list only)
     bad =[(label, want, [round(g, 4) for g in got]) for label, want, got, tol in checks
@@ -843,11 +869,11 @@ def blocks(fig_run: str, preset: str) -> list:
         # 2
         h2("Agenda"),
         md("""1. **Project overview:** the business problem and why this project
-2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
+2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), tracing in Weave, the training run on CoreWeave Serverless SFT
 3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, comparing evaluations in Weave, what the harness adds, signals on live traffic, and a closed model (Claude Haiku 5.5) on the same harness
 4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, where the money is
 5. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, what keeps a customer on CoreWeave, and what Forge took off my hands
-6. **Design decisions:** the bets this project made and what each bought, and the practices that kept its numbers honest
+6. **Design decisions:** the bets this project made and what each bought, how the training data was built, which evaluation results decide, and the practices that kept the numbers honest
 7. **Final remarks:** next steps
 8. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, and the libraries behind this report"""),
 
@@ -879,7 +905,8 @@ def blocks(fig_run: str, preset: str) -> list:
 
         # 7
         # Part 1: the training architecture (9), the harness (the glossary, the 3-sample vote (10), the 年度 guardrail
-        # (11)), the training data as the model saw it (12), how it was built (14), the training run in W&B (15)
+        # (11)), tracing in Weave, the training data as the model saw it (12), how it was built (14), the training run in
+        # W&B (15)
         *part("Part 1: The agent and the fine-tuned model", "Weave traces the agent; W&B Models tracks the fine-tune"),
         # 9
         h2("Training architecture: a LoRA fine-tune on CoreWeave Serverless SFT"),
@@ -937,6 +964,21 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""- **Three verdicts:** *ok* (the dates match: no change), *mismatch* (clearly different: escalate), *unverifiable* (no readable dates: counted)
 - **A Weave guardrail:** the draft runs as an op and call.apply_scorer scores it, so the verdict is on every trace; it's a rule, so it costs nothing per call
 - **Checked on the gold SQL:** 0 false alarms on all 390 gold queries; calendar misreads, strftime('%Y') and wrong quarters all come out as mismatches"""),
+        # added: tracing in Weave, one question end to end (every number checked in check())
+        h2("Tracing in Weave: one question, end to end"),
+        p("Weave traces every question the agent answers, in evaluations and in production: the agent's call, each "
+          "model call (the messages in, the tool calls or the answer out, the tokens), each tool call (the SQL in, the "
+          "rows or the error out), then the scorers. In production each question is also a turn of agent "
+          "ja-sql-analyst in Weave's Agents view, which the Signals score (Part 2)."),
+        md("""- **All of one evaluation traced:** the fine-tuned 27B's first run of the factory test: 117 questions, 1,777 model calls and 1,426 tool calls, each with its inputs and outputs, and every answer's scores
+- **An error and its fix in one trace:** for 「2023年度の金属部品の不良数は合計でいくつ？」, one of the 3 samples put the product category on the wrong table (no such column: u.製品区分). The error came back as the tool's output, the sample's next query fixed the column, and all 3 samples agreed on the right answer. 16 of the 1,426 tool calls returned an error; no answer was lost to an API error
+- **Errors are counted, too:** every evaluation records each answer's tool and API errors (run_eval.py), and the Signals count failed turns"""),
+        p(["Live in Weave: ", wr.Link("this question's trace", TRACE_URL), ", ", wr.Link("the whole evaluation", EVAL_URL),
+           " and ", wr.Link("the Agents view", AGENTS_URL), "."]),
+        note("The evaluation's trace holds the agent's calls, its OpenAI-compatible chat calls to W&B Inference "
+             "(openai.chat.completions.create), the read-only tools (execute_tool) and the scorers; production turns add "
+             "Weave's agent spans (src/ja_sql/agent.py). Counts: results/sft-qwen38-27b-glossary-n3_t0.jsonl, which "
+             "match the trace's calls."),
         # 12
         # links to the live lineage graphs, then the three training rows as W&B tables (training_row_tables())
         h2("What the training run records"),
@@ -972,7 +1014,8 @@ def blocks(fig_run: str, preset: str) -> list:
              "CoreWeave logged one row per step; smoothed curves show the raw values faint. GPU utilization comes from the "
              "run's system metrics. Tiles: report_figures.training_run() over the 3,984 steps; loss = mean of the first "
              "10 and the last 100 steps. The job started its first step 1 h 30 min after it was submitted (the queue and "
-             "the start-up)."),
+             "the start-up). No validation curve: the job was submitted with --no-validate (the config's val_set went "
+             "unused); the held-out evaluations in Part 2 are its validation."),
         p(["Live in W&B: ", wr.Link("the training run", TRAINING_URL), " and ",
            wr.Link("its workspace view (every logged metric, GPU system metrics)", VIEWS["training"]), "."]),
 
@@ -999,6 +1042,9 @@ def blocks(fig_run: str, preset: str) -> list:
                 "samples to agree more often (three sections on)."),
         note("Share of all questions, mean of runs, guardrail on. 117 questions × 3 runs (gpt-oss without glossary: 1 run). "
              "Thresholds are chosen on the same questions, so automation is slightly optimistic."),
+        p(["Live in W&B: ", wr.Link("the deploy decision's workspace view", VIEWS["deploy"]), ": the factory "
+           "evaluation runs side by side, grouped by configuration (business outcome, the guardrail, latency and "
+           "errors)."]),
         # 18
         h2("A fine-tuned 27B matches gpt-oss-120b at a quarter of the size"),
         chart("fig_factory_runs"),
@@ -1178,8 +1224,9 @@ def blocks(fig_run: str, preset: str) -> list:
         note("Prices and features from coreweave.com (Forge product pages, Model Distillation page, Forge launch blog), "
              "checked Dec 9, 2026."),
 
-        # added: design decisions, the bets and what each bought, then the practices behind the numbers (every number
-        # is one Parts 1 to 3 state, checked in check(); the judge's calibration with the signals' checks)
+        # added: design decisions: the bets and what each bought, how the training data was built, which evaluation
+        # results decide, then the practices behind the numbers (every number is one Parts 1 to 3 state, checked in
+        # check(); the judge's calibration with the signals' checks, the training settings with the training run's)
         *part("Design decisions", "The bets this project made, and the practices behind its numbers"),
         h2("The bets: what we decided, and what each one bought"),
         md("""- **Score by running the SQL, not by asking a model:** text-to-SQL has an answer key, so every evaluation re-runs the answer's SQL and the gold SQL and compares the rows. LLM judges only watch live traffic, where there is no key, and only after a check against the key
@@ -1191,10 +1238,22 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Decide in yen:** the threshold is the most automation that keeps wrong answers under the customer's 1% limit, because a wrong number in a report (assumed ¥50,000) costs far more than an analyst's 30 minutes (¥3,000): when unsure, escalate. ¥2.82M a month saved"""),
         callout("The pattern: an answer key for everything that can have one, the cheapest fix first, and an analyst "
                 "wherever the numbers can't vouch for the answer."),
+        h2("Training data: what we built, and why"),
+        md("""- **Japanese written by people where it exists, our own translation where it doesn't:** Spider in MultiSpider's human Japanese (6,997 examples), BIRD in our translation (7,896). The translator was picked by a bake-off on Spider dev against human Japanese, where keeping database values as they are decides: a translated value breaks the gold SQL
+- **Every example is an episode of the real harness:** list_tables, get_schema, run_sql with the gold SQL, then the answer, written by our code with the real tool outputs, every gold query executed, under the system prompt and glossary of every request. The model learns the loop it's served in
+- **Teach the calendar on another database:** 166 fiscal-calendar examples on a synthetic logistics database shaped like the factory's, never the factory database itself, so the test measures what carries over
+- **Fix observed mistakes with targeted data:** the evaluations showed downtime summed when a question asked for defects, so 42 examples where the measure named decides the table; a probe of 27 new phrasings checks them: 100% in all 3 runs. Both small sets appear 5 times each (1,040 of the 15,933 examples)
+- **One run, no sweep:** Serverless SFT fixes the LoRA's rank at 8 for this model; the rest stayed untuned (peak learning rate 2e-4 with cosine decay, batch 4, 1 epoch: 1 h 43 min, about $4.60), so the effort went into the data. Thinking off: it didn't help the untrained 27B (81.2% in one run with it, 86.0% without)
+- **The bet on a dense 27B, and its price:** served as a LoRA at its base model's price with nothing to deploy, but it reads all 27B parameters for every token, so a question costs 10× gpt-oss-120b's; next time, a 3B-active base model"""),
+        h2("Evaluation: which results decide"),
+        md("""- **The deciding number is safe automation, not accuracy:** the share answered automatically and right, with wrong answers under the customer's 1% limit, because that is what saves analyst time. Accuracy can tie while automation doesn't: the fine-tuned 27B is 97.7% accurate and automates 88.0%, gpt-oss-120b 98.6% and 98.6%, Claude Haiku 5.5 80.1% and 24.5% (answer contained)
+- **Right means the same rows, by a rule stated per test:** the answer's SQL runs and its rows are compared with the gold SQL's, never the SQL text. Exact columns on the factory test, where the customer's format matters; "answer contained" on public benchmarks with other answer conventions: on manufacturing, gpt-oss-120b scores 30.4% with exact columns and 50.7% with the answer contained
+- **Three runs and a paired test before calling a winner:** the fine-tuned 27B's safe automation was 82.9%, 81.2% and 100.0% over its 3 runs, so the report shows means. McNemar on the same questions decides a gap: 97.7% vs 98.6% is p = 0.58, a tie; Spider dev's 6.8 points are p < 0.0001
+- **Tests the model never trained on, of three kinds:** the factory database, three real databases held out of training, and a probe for each fix. The one overlap found, BIRD dev's formula_1 (in Spider's training data), was taken out and the result held
+- **Categories show where to act:** off the shelf, gpt-oss-120b got 57% of 年度 and 75% of 四半期 questions right, which pointed at the glossary, the biggest lever
+- **What's optimistic, said so:** the threshold is chosen on the same questions it's scored on, so automation reads slightly high; next, choose on run 1 and report on runs 2 and 3"""),
         h2("The practices: how the numbers were kept honest"),
         md("""- **One serving stack:** every open-model number ran on W&B Inference and is priced at its list prices, so accuracy, speed and cost compare like for like
-- **Test on what training never saw:** the factory database stays out of the training data (a look-alike logistics database is in it), and three real databases were held out. The one overlap found, BIRD dev's formula_1 (in Spider's training data), was taken out and the result held
-- **Repeat, and test the difference:** 3 runs per configuration on the factory test, and paired McNemar tests on the same questions: 97.7% vs 98.6% is p = 0.58, a tie, not a loss
 - **Compare evaluations only on the same test:** Weave's comparison page puts any two evaluations side by side; on two different tests the gap is the tests', not the models' (Part 2)
 - **Check a judge against the truth before trusting it:** the likely-wrong judge first ran on 351 factory answers with the answer key: 0 false alarms on 329 right answers, 4 of 22 wrong ones caught. So a flag means "look", and the vote and the guardrail stay the gate
 - **Thresholds from measurements:** each alert sits about two standard errors from what the evaluations measured (setup_alerts.py, signals_check.py), not at a round number picked in advance
