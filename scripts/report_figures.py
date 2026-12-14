@@ -10,7 +10,6 @@ data-viz palette, validated: in every chart whose series are the models (fig_fac
 fig_compare, fig_cost), the fine-tuned 27B, gpt-oss-120b and the untrained 27B keep one color each (categorical slots
 1-3); "setting off / on" comparisons (glossary, guardrail) use a light/dark step of one hue (ordinal). Other charts
 reuse these colors for other things: fig_benchmark's segments are outcomes (safe automation in V31's blue),
-fig_bakeoff's bars are translators (the chosen one in V31; the others, gpt-oss-120b included, in the light blue OFF),
 and fig_data_sources' bars are data origins (ORIGINS: made by our code in V31, public with human Japanese in BIG, public
 in our machine translation in BASE).
 
@@ -19,7 +18,7 @@ as the custom-chart preset, fetches the training run's numbers with training_run
 and shows the training row training_example() picks. numbers() reads the evaluation records run_eval.py wrote to results/
 (scripts/pipeline_coreweave.sh runs them; make results downloads them), their lenient re-scores in results/lenient/
 (rescore_lenient.py), the grounding re-scores in results/grounded/ (rescore_grounded.py),
-results/translate/bakeoff.json, business_assumptions.json, prices.json and prices_gpu.json; data_sources(), for
+business_assumptions.json, prices.json and prices_gpu.json; data_sources(), for
 fig_data_sources, reads results/mix_v3_stats.json and the test sets in data/. tests/test_report.py checks the figures
 offline: their sizes, colors and shapes, and that every label fits.
 
@@ -73,9 +72,6 @@ TRAINING_LORA = "ja-sql-qwen38-27b:v1"  # alias step1: the end of the epoch
 # gpt-oss-120b with and without the glossary, and the untrained 27B with thinking on (one run)
 FT_RUNS, BIG_RUNS, BASE_RUNS = "sft-qwen38-27b-glossary-n3", "gpt-oss-120b-glossary-n3", "qwen3.8-27b-glossary-n3"
 BIG0_RUNS, THINK_RUNS = "gpt-oss-120b-n3", "qwen3.8-27b-think-glossary-n3"
-# The closed-model comparison: Claude Haiku 5.5 through the same harness, each sample a headless Claude Code session
-# (scripts/pipeline_claude_code.sh, Dec 12, 2026). The report shows it as a table (build_deck_report.closed_table()).
-CLAUDE_RUNS = "claude-haiku-5-5-glossary-n3"
 
 
 def tw(s: str, size: float) -> float:
@@ -375,21 +371,6 @@ def fig_guardrail() -> Fig:
 
 def pct(v: float) -> str:
     return f"{v:.1f}%"
-
-
-def fig_bakeoff(d: dict) -> Fig:
-    """The bake-off that chose BIRD's translator: the share of database values each system kept (the deciding
-    measure) as bars, the chosen one in the highlight blue, and the quality scores (COMET, chrF) beside them."""
-    f = Fig(1000, 170)
-    names = ["Qingqiu-MT-9B (chosen)", "gpt-oss-120b", "Lumen"]
-    s = d["bakeoff"]
-    vals = [s[k]["values_kept"] for k in ("qingqiu", "gpt-oss", "lumen")]
-    f.text(0, 9, "Database values kept in the translation (decides the winner)", size=14, weight="bold")
-    hbars(f, 0, 26, 640, names, vals, [V31, OFF, OFF], pct, label_w=200, row_h=40, vmax=100)
-    f.text(680, 9, "Quality (close for all three)", size=14, weight="bold")
-    for i, k in enumerate(("qingqiu", "gpt-oss", "lumen")):  # one line per bar, at the bar row's center
-        f.text(680, 26 + i * 40 + 20, f"COMET {s[k]['comet']:.3f} · chrF {s[k]['chrf']:.1f}", size=13, color=INK2)
-    return f
 
 
 def wall(seconds: float) -> str:
@@ -759,9 +740,6 @@ def numbers(results: Path = RESULTS) -> dict:
                 for x in effect:
                     effect[x] += e[x]
     d["guard"] = {"auto": auto, "effect": effect}
-    # fig_bakeoff: per translation system, the share of database values kept (%), COMET and chrF
-    d["bakeoff"] = {k: {"values_kept": 100 * v["values_kept"], "comet": v["comet"], "chrf": v["chrf"]}
-                    for k, v in json.loads((results / "translate" / "bakeoff.json").read_text())["systems"].items()}
     # AI cost per question at W&B Inference list prices: each record's cost_usd is its tokens (3 samples) × the price
     # (run_eval.py; a trained LoRA is priced as its base model)
     d["cost"] = {key: {"usd": mean([x["cost_usd"] for r in runs[k] for x in r]),
@@ -799,17 +777,18 @@ def numbers(results: Path = RESULTS) -> dict:
 def training_run(api, entity: str, project: str) -> dict:
     """The fine-tuned model's training run (TRAINING_RUN, CoreWeave Serverless SFT) from its per-step history: steps,
     time from submission to the first step and from the first step to the last, the loss at the start and at the end,
-    tokens, median tokens/s and peak memory; the GPU's median utilization and power from the run's system metrics;
-    the LoRA's rank and alpha from its Artifact; the training settings from the run's config.
+    tokens, median tokens/s and peak memory, the learning rate's path (first step, peak and its step, last step); the
+    GPU's median utilization and power from the run's system metrics; the LoRA's rank and alpha from its Artifact; the
+    training settings from the run's config.
 
     api is a wandb.Api (the public, read-only API). build_deck_report.py saves the result as results/training_run.json,
     which its check() and fig_training_run read."""
     from datetime import datetime
 
     r = api.run(f"{entity}/{project}/{TRAINING_RUN}")  # by path: entity/project/run ID
-    # per step: its number, the loss, throughput, the tokens in the step (without padding, and those the loss is
-    # computed on), peak memory, and the row's wall-clock time (Unix seconds)
-    keys = ["sft/gradient_step", "sft/loss/train", "sft/throughput/train_logical_tok_per_s",
+    # per step: its number, the loss, the learning rate, throughput, the tokens in the step (without padding, and
+    # those the loss is computed on), peak memory, and the row's wall-clock time (Unix seconds)
+    keys = ["sft/gradient_step", "sft/loss/train", "sft/loss/learning_rate", "sft/throughput/train_logical_tok_per_s",
             "sft/data/gradient_step_nonpadding_logical_tokens", "sft/data/gradient_step_loss_bearing_tokens",
             "sft/pipeline/peak_memory_bytes", "_timestamp"]
     # one row per step; the last row holds the run's averages (train/*) and no step, so it is left out.
@@ -818,6 +797,7 @@ def training_run(api, entity: str, project: str) -> dict:
     steps = sorted((h for h in r.scan_history(keys=keys) if h.get("sft/gradient_step") is not None),
                    key=lambda h: h["sft/gradient_step"])
     loss = [h["sft/loss/train"] for h in steps]
+    peak = max(steps, key=lambda h: h["sft/loss/learning_rate"])  # the step with the highest learning rate
     tps = sorted(h["sft/throughput/train_logical_tok_per_s"] for h in steps)  # sorted, for the median
     # GPU metrics are keyed by the worker that logged them; the training worker's series is the longest (a second
     # worker only uploaded the LoRA at the end)
@@ -849,10 +829,12 @@ def training_run(api, entity: str, project: str) -> dict:
             "tokens": sum(h["sft/data/gradient_step_nonpadding_logical_tokens"] for h in steps),
             "loss_tokens": sum(h["sft/data/gradient_step_loss_bearing_tokens"] for h in steps),
             "peak_mem_gib": max(h["sft/pipeline/peak_memory_bytes"] for h in steps) / 2**30,
+            "lr": {"first": steps[0]["sft/loss/learning_rate"], "peak": peak["sft/loss/learning_rate"],
+                   "peak_step": peak["sft/gradient_step"], "last": steps[-1]["sft/loss/learning_rate"]},
             "gpu_util": gpu_median("gpu"), "gpu_power_w": gpu_median("powerWatts"),
             # the settings train_sft_serverless.py submitted (the run's config): peak learning rate, examples a step,
-            # passes over the data, learning-rate schedule
-            "config": {k: r.config.get(k) for k in ("peak_lr", "batch_size", "epochs", "schedule")}}
+            # passes over the data, learning-rate schedule, the share of steps that warm the learning rate up
+            "config": {k: r.config.get(k) for k in ("peak_lr", "batch_size", "epochs", "schedule", "warmup_ratio")}}
 
 
 def training_example(path: Path | None = None) -> dict | None:
@@ -885,7 +867,6 @@ def training_example(path: Path | None = None) -> dict | None:
 # A key also names the figure's table in the figures run's summary, which its report panel reads (summaryTable).
 FIGURES = {"fig_training": (fig_training, False),
            "fig_agreement": (fig_agreement, False), "fig_guardrail": (fig_guardrail, False),
-           "fig_bakeoff": (fig_bakeoff, True),
            "fig_training_run": (lambda d: fig_training_run(d["training_run"]), True),
            "fig_benchmark": (fig_benchmark, True), "fig_factory_runs": (fig_factory_runs, True),
            "fig_unseen": (fig_unseen, True), "fig_compare": (fig_compare, True), "fig_safe_runs": (fig_safe_runs, True),
@@ -895,7 +876,7 @@ FIGURES = {"fig_training": (fig_training, False),
 # the figures' sizes, so the report can size its panels without the data
 # (draw_all() checks every figure against its entry)
 SIZES = {"fig_training": (1000, 590), "fig_agreement": (1000, 150),
-         "fig_guardrail": (1000, 372), "fig_bakeoff": (1000, 170),
+         "fig_guardrail": (1000, 372),
          "fig_training_run": (1000, 180), "fig_benchmark": (1000, 268), "fig_factory_runs": (1000, 300),
          "fig_unseen": (1000, 320), "fig_compare": (1000, 450), "fig_safe_runs": (1000, 290),
          "fig_glossary": (1000, 320),

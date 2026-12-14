@@ -39,7 +39,7 @@ from _common import DATA, ENTITY, PROJECT, RESULTS, ROOT, require_entity
 
 RELEASE = "https://github.com/ronantakizawa/coreweavedemo/releases/download/results-2026-12-12"
 # release file -> (bytes, SHA-256), as uploaded
-RELEASE_FILES = {"results.zip": (3447401, "f1d5b34856a908a51e7ceaa6674281951237632bd8697b9a44559250fef122f4"),
+RELEASE_FILES = {"results.zip": (3447448, "5df66f742a19c96444094fd1cec2b058f0676fee837ac3a8ae5f8939abc4c969"),
                  "bird_ja.zip": (1156161, "19ee64c4f06b6156d835e209bee7e6c9a3fd37edfc78bf9bb795e2528e8237a0")}
 # (Hugging Face dataset, revision, file in it, local name, bytes, SHA-256): build_mix.py's question files
 HF_SOURCES = [

@@ -116,7 +116,7 @@ Every file in the repository, one line each. The [README](README.md) says how to
 
 | File | What it does |
 |---|---|
-| [build_deck_report.py](scripts/build_deck_report.py) | Builds and publishes the W&B Report the demo is presented from; `--dry-run` only checks its numbers |
+| [build_deck_report.py](scripts/build_deck_report.py) | Builds and publishes the W&B Report the demo is presented from; `--dry-run` only checks its numbers; a publish stops if the live report was edited in W&B since the last one from here (`--overwrite-live-edits` to override) |
 | [report_figures.py](scripts/report_figures.py) | The report's figures, drawn by W&B as custom charts over logged tables |
 
 **Translation and the Hugging Face dataset**

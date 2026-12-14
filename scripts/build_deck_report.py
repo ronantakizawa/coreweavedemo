@@ -4,29 +4,28 @@ then an appendix.
 One section per slide, under the slide's title. Text is written out as short bullets. Every diagram and chart is
 drawn by W&B itself: report_figures.py turns the logged results into shapes, this script logs them as tables to the
 W&B run report-figures, and each panel draws one table with a custom-chart preset (a Vega-Lite spec). The training
-section is the training run's own data: W&B draws its logged curves live from the run (CoreWeave Serverless SFT), three
-rows of its training data, as the model saw them, are W&B tables logged to the same run as the figures (straight from
-the dataset Artifact), as is the factory database's schema (read from data/factory.db), and the lineage links open
-the live graph from the data to the run, the LoRA and its evaluations. The report shows one fine-tuned model and its
-one training run.
+section is the training run's own data: W&B draws its logged curves live from the run (CoreWeave Serverless SFT); one
+row of its training data, as the model saw it (straight from the dataset Artifact), and the lineage links, which open
+the live graph from the data to the run, the LoRA and its evaluations, are in the appendix. The report shows one
+fine-tuned model and its one training run.
 
 The text's numbers are written in, so check() first recomputes them from the logged results (results/,
 results/lenient/, results/training_run.json) and refuses to publish if any differ; the charts are computed from the
-same results. Every evaluation the report shows ran on W&B Inference (scripts/pipeline_coreweave.sh), except the
-closed-model comparison: Claude Haiku 5.5, each sample a headless Claude Code session (scripts/pipeline_claude_code.sh).
+same results. Every evaluation the report shows ran on W&B Inference (scripts/pipeline_coreweave.sh).
 
 Publishing (main()), in order: check the numbers; fetch the training run's numbers into results/training_run.json;
-download the training data Artifact for the three rows the report shows; check again, with the training run's numbers;
-draw the figures; save the custom-chart preset (or reuse it); log the figures, the rows and the factory schema to the
-report-figures run;
-wait until the server's run summary has every table; save the report (wandb_workspaces.reports.v2). It needs
-WANDB_ENTITY in .env. make report runs the dry run, and tests/test_report.py builds the blocks and runs check().
+download the training data Artifact for the row the report shows; check again, with the training run's numbers; stop
+if the live report was edited in W&B since the last publish from here (stop_if_edited()); draw the figures; save the
+custom-chart preset (or reuse it); log the figures and the report's tables to the report-figures run; wait until the
+server's run summary has every table; save the report (wandb_workspaces.reports.v2). It needs WANDB_ENTITY in .env.
+make report runs the dry run, and tests/test_report.py builds the blocks and runs check().
 
 Usage:
   python scripts/build_deck_report.py --dry-run            # check the numbers, build the blocks; no W&B calls
   python scripts/build_deck_report.py --dry-run --dump F   # also write every figure's shapes to F for a preview
   python scripts/build_deck_report.py                      # fetch the training run, log the figures, publish
   python scripts/build_deck_report.py --figures-run ID     # the same, updating that figures run instead of a new one
+  python scripts/build_deck_report.py --overwrite-live-edits  # publish over edits made in W&B's editor (look first)
 Preview a dump: report_figures.py --render F --out DIR (needs vl-convert-python; see report_figures.preview).
 Publishing updates the project's report in place (same report ID).
 """
@@ -72,16 +71,14 @@ GLOSS = {"2025年度の日用品の返品数は合計でいくつ？":
          "テーブルの CREATE 文とサンプル3行を返す。": "a table's CREATE statement and 3 sample rows",
          "読み取り専用で SQLite の SELECT を実行し、最大20行を返す。": "runs a read-only SELECT, up to 20 rows"}
 CUT = 120  # the training row's tool results are cut at this many characters, with "…"
-# The closed-model comparison as a table in the figures run: Claude Haiku 5.5 and the two open configurations it is
-# compared with, one line each (closed_table())
-CLOSED_TABLE = "open_vs_closed"
-CLOSED_COLUMNS = ["Configuration", "Served by", "Factory accuracy, exact columns", "Factory accuracy, answer contained",
-                  "Safe automation, exact columns", "Safe automation, answer contained",
-                  "Unseen databases, answer contained: manufacturing · Spider dev · BIRD dev",
-                  "AI cost per 1,000 factory questions", "Median time a factory question"]
+# The same row, quoted where Part 1 explains how fine-tuning learns: its question and its final query, shortened.
+# blocks() checks both against the row when the dataset Artifact is downloaded.
+EXAMPLE_Q = "2025年度の日用品の返品数は合計でいくつ？"
+EXAMPLE_SQL = """SELECT SUM(z."返品数") … BETWEEN '2025-04-01' AND '2026-03-31'"""
 # How an answer's SQL is matched with the gold SQL (src/ja_sql/sqlcheck.py), as a table in the figures run: one line
 # per rule, each accepting more than the one before. check() tests each claim on small results.
 SCORING_TABLE, SCORING_COLUMNS = "scoring_rules", ["Rule", "Accepts", "Used for"]
+SNAPSHOT = ROOT / "report_outline.local.json"  # the report as last published from here (outline()), for stop_if_edited()
 SCORING_RULES = [
     ["same_result", "same rows, same columns, same column order", "the building block of same_result_lenient"],
     ["same_result_lenient",
@@ -91,12 +88,8 @@ SCORING_RULES = [
     ["result_contains",
      "also extra columns, as long as some of the answer's columns reproduce the gold result exactly",
      'rescore_lenient.py\'s "answer contained" score ("lenient" in this report): Spider dev, BIRD dev with its '
-     "flagged questions, manufacturing, and the factory test in the open-vs-closed comparison; rescore_stated.py: "
-     "the SQL Haiku's answers state"],
+     "flagged questions, and manufacturing"],
 ]
-# Comparing two evaluations on Weave's comparison page, as a table in the figures run: two different tests side by
-# side, against the same test (compare_table())
-COMPARE_TABLE, COMPARE_COLUMNS = "compare_tests", ["Compared", "Two different tests", "The same test"]
 # The evaluations fig_compare shows, as Weave's comparison page links them: gpt-oss-120b (the baseline) and the
 # fine-tuned 27B, glossary on, run 1 (rescore_grounded.py prints the same IDs)
 COMPARE_EVALS = {"factory": ("01a2664d-c198-74fb-803e-e0baec30fd23", "01a265be-5865-7c21-8a69-acc66fa1fcf7"),
@@ -118,17 +111,10 @@ REPO ="https://github.com/ronantakizawa/coreweavedemo"  # the code behind the re
 # Result-name prefixes (report_figures): the fine-tuned 27B (S31: trained on sft-mix-v3.1), gpt-oss-120b, the base 27B.
 # Run t of the factory test is results/<prefix>_t<t>.jsonl; another test set adds its name: <prefix>-<set>_t<t>.jsonl.
 S31, BIG, BASE = F.FT_RUNS, F.BIG_RUNS, F.BASE_RUNS
-CLAUDE = F.CLAUDE_RUNS  # Claude Haiku 5.5, run by Claude Code with the same prompt, tools and harness
-# the configurations of the closed-model comparison: (name, results prefix, where the model runs)
-CLOSED_CONFIGS = (("Claude Haiku 5.5 + glossary", CLAUDE, "Claude Code (Anthropic)"),
-                  ("gpt-oss-120b + glossary", BIG, "W&B Inference"),
-                  ("fine-tuned 27B + glossary", S31, "W&B Inference"))
 # Lenient accuracy on the databases never seen in training (base 27B, fine-tuned 27B, gpt-oss), and the share right
 # when the 3 samples agree there (fine-tuned 27B, gpt-oss): the numbers the text states
 UNSEEN = {"manufacturing_ja": [41.1, 53.8, 50.7], "spider_dev_ja": [56.9, 76.0, 69.2], "bird_dev_ja": [46.2, 53.2, 51.6]}
 UNSEEN_AGREED = [79.7, 77.7]
-# the open configurations' unseen accuracy as the open-vs-closed section states it: gpt-oss, then the fine-tuned 27B
-UNSEEN_OPEN = [50.7, 69.2, 51.6, 53.8, 76.0, 53.2]
 # Panel height for a figure: report panel grids use 32 px rows with 16 px gaps; a figure is drawn to fill an assumed
 # ~1,000 px wide panel, plus ~44 px for the panel's title bar.
 # ROW_PX is one grid row and its gap (32 + 16); chart() in blocks() turns a figure's size into rows.
@@ -327,8 +313,16 @@ def check() -> None:
     checks += [("AI cost per question, $: gpt-oss, fine-tuned 27B", [0.00082, 0.0081], [cost[BIG], cost[S31]], 0.00005),
                ("AI cost per question: the fine-tuned 27B's multiple of gpt-oss", [10], [cost[S31] / cost[BIG]], 0.5),
                ("AI cost a month with gpt-oss, $", [0.82], [cost[BIG] * a["questions_per_month"]], 0.005)]
-    # every evaluation on W&B Inference (the open models; the Claude comparison is counted on its own): questions
-    # answered (3 samples each) and their cost
+    # the overview's summary in words: "98 of every 100" questions answered on their own (safe automation, rounded
+    # down), "about ¥2.8M" saved a month, 1,000 questions a month at 30 minutes each, and the AI "under ¥200 a month"
+    # (gpt-oss at the assumed exchange rate)
+    checks += [("overview: of every 100 questions, answered on their own (rounded down); ¥M saved a month", [98, 2.8],
+                [math.floor(sum(safe(f"{BIG}_t{t}") for t in range(3)) / 3),
+                 sum(s["value"]["monthly_saving_yen"] for s, _ in deploy) / 3 / 1e6], 0.05),
+               ("overview: questions a month, analyst minutes a question; the AI under ¥200 a month", [1000, 30, 1],
+                [a["questions_per_month"], a["analyst_minutes_per_question"],
+                 cost[BIG] * a["questions_per_month"] * a["yen_per_usd"] < 200], 0)]
+    # every evaluation on W&B Inference (the open models): questions answered (3 samples each) and their cost
     files = ([f"{m}_t{t}" for m in (S31, BIG, BASE) for t in range(3)] + [f"{F.BIG0_RUNS}_t0", f"{F.THINK_RUNS}_t0"]
              + [f"{S31}-factory_probe_t{t}" for t in range(3)]
              + [f"{m}-{s}_t0" for m in (S31, BIG, BASE) for s in (*UNSEEN, "bird_dev_ja_flagged")])
@@ -400,6 +394,25 @@ def check() -> None:
         checks.append(("training settings (the run's config): peak learning rate, batch, epochs; cosine schedule",
                        [0.0002, 4, 1, 1], [cfg.get("peak_lr", -1), cfg.get("batch_size", -1), cfg.get("epochs", -1),
                                            cfg.get("schedule") == "cosine"], 0))
+        # the overview's "under $100": the training job and every open-model evaluation, at list prices
+        checks.append(("overview: the training job and the evaluations, under $100", [1],
+                       [2.70 * run["wall_s"] / 3600 + sum(r["cost_usd"] for r in evals) < 100], 0))
+        # how fine-tuning learns (Part 1): the tokens the loss is computed on (the assistant's) and all the tokens,
+        # about 1 in 5; the loss at the start and the end; -log p for the illustrated guesses (90%, 5% and 60% sure);
+        # the learning rate's warm-up (share of steps, the step it peaks at), peak and last value; 3,984 steps of 4
+        # conversations go once through the 15,933 examples (the training data group below checks that count)
+        lr = run.get("lr", {})
+        checks += [("fine-tuning: tokens scored, all tokens (millions); all per scored", [4.5, 23.6, 5],
+                    [run["loss_tokens"] / 1e6, run["tokens"] / 1e6, round(run["tokens"] / run["loss_tokens"])], 0.05),
+                   ("fine-tuning: loss at the start, at the end", [0.244, 0.014], [run["loss_start"], run["loss_end"]],
+                    0.0005),
+                   ("fine-tuning: -log p at 90%, 5% and 60% sure", [0.1, 3.0, 0.5],
+                    [-math.log(x) for x in (0.9, 0.05, 0.6)], 0.05),
+                   ("fine-tuning, learning rate: warm-up % of steps, the step it peaks at, peak, last",
+                    [10, 398, 0.0002, 0], [100 * cfg.get("warmup_ratio", -1), lr.get("peak_step", -1),
+                                           lr.get("peak", -1), lr.get("last", -1)], 0),
+                   ("fine-tuning: steps of 4 conversations, once through the 15,933 examples", [1],
+                    [math.ceil(15933 / cfg.get("batch_size", 1)) == run["steps"]], 0)]
 
     # The last group: the 3-sample vote (how often agreed and split answers are wrong), the glossary, the cost of an
     # escalation and the training data's make-up
@@ -438,66 +451,7 @@ def check() -> None:
                ("training data: Spider, BIRD, calendar, targeted × 5, total", [6997, 7896, 830, 210, 15933],
                 [mix["spider/kept"], mix["bird/kept"], mix["calendar/kept"], 5 * targeted,
                  mix["train_examples"] + 5 * targeted], 0)]
-    # Open vs closed (its own section): Claude Haiku 5.5 next to the two open configurations on the factory test, 3
-    # runs each, as the section's table shows them (closed_comparison()); the paired tests under the answer-contained
-    # rule, runs pooled; and the SQL Haiku's answers state against the SQL the harness scored (rescore_stated.py)
-    closed = closed_comparison()
-    hk, oss, ft = (closed[name] for name, _, _ in CLOSED_CONFIGS)
-
-    def pooled(a_name: str, b_name: str) -> dict:  # McNemar, answer contained: the 3 runs paired by run and question
-        x, y = [], []
-        for t in range(3):
-            ra = {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{a_name}_t{t}.jsonl")}
-            rb = {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{b_name}_t{t}.jsonl")}
-            x += [ra[i] for i in sorted(ra)]
-            y += [rb[i] for i in sorted(ra)]
-        return mcnemar_exact(x, y)
-
-    stated = [r for t in range(3) for r in read_jsonl(RESULTS / "stated" / f"{CLAUDE}_t{t}.jsonl")]  # 351 × 3 samples
-
-    def unseen_pair(m: str, s: str) -> dict:  # McNemar on one unseen database (answer contained): m is A, Haiku B
-        o = {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{m}-{s}_t0.jsonl")}
-        h = {r["id"]: r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{CLAUDE}-{s}_t0.jsonl")}
-        return mcnemar_exact([o[i] for i in sorted(o)], [h[i] for i in sorted(o)])
-
-    # every question Haiku answered: the factory runs and the unseen databases, the flagged BIRD questions included
-    haiku_all = ([r for t in range(3) for r in rows(f"{CLAUDE}_t{t}")]
-                 + [r for s in (*UNSEEN, "bird_dev_ja_flagged") for r in rows(f"{CLAUDE}-{s}_t0")])
-    checks += [("closed, Haiku: accuracy exact, contained; safe automation exact, contained", [2.8, 80.1, 0.0, 24.5],
-                [hk[k] for k in ("acc_exact", "acc_contained", "safe_exact", "safe_contained")], pct),
-               ("closed, contained: accuracy gpt-oss, fine-tuned 27B; safe automation gpt-oss, fine-tuned 27B",
-                [98.6, 97.7, 98.6, 88.0], [oss["acc_contained"], ft["acc_contained"], oss["safe_contained"],
-                                           ft["safe_contained"]], pct),
-               ("closed, paired p (contained), Haiku vs gpt-oss and vs the fine-tuned 27B: below 0.0001", [0, 0],
-                [pooled(BIG, CLAUDE)["p_value"], pooled(S31, CLAUDE)["p_value"]], 0.0001),
-               # "only answers all 3 samples agree on": the threshold the 1% limit picks in each run is 1.0
-               ("closed, Haiku (contained): the confidence threshold of each run", [1.0, 1.0, 1.0],
-                [summarize(read_jsonl(RESULTS / "lenient" / f"{CLAUDE}_t{t}.jsonl"), a,
-                           guard="mismatch")["chosen"]["threshold"] for t in range(3)], 0),
-               ("closed, Haiku samples, %: right then a check scored; stated SQL right; scored SQL right",
-                [18.2, 95.1, 77.1], [100 * sum(r[k] for r in stated) / len(stated)
-                                     for k in ("earlier_ok", "stated_ok", "scored_ok")], pct),
-               ("closed, Haiku: $ a question", [0.0041], [hk["usd"]], 0.00005),
-               # "5×" and "half": whole multiples, and a half to the nearest tenth
-               ("closed, Haiku's cost: multiple of gpt-oss", [5], [hk["usd"] / oss["usd"]], 0.5),
-               ("closed, Haiku's cost: share of the fine-tuned 27B", [0.5], [hk["usd"] / ft["usd"]], 0.05),
-               ("closed, median seconds a question: Haiku, gpt-oss, fine-tuned 27B", [8.5, 7.9, 4.1],
-                [hk["median_s"], oss["median_s"], ft["median_s"]], 0.05),
-               ("closed, unseen (contained): Haiku on manufacturing, Spider dev, BIRD dev", [39.6, 49.3, 41.1],
-                hk["unseen"], pct),
-               ("closed, unseen: gpt-oss, then the fine-tuned 27B, as the table shows them", UNSEEN_OPEN,
-                oss["unseen"] + ft["unseen"], pct),
-               # paired p on each unseen database, Haiku against gpt-oss and the fine-tuned 27B, then the untrained
-               # 27B on Spider dev and BIRD dev: all below 0.0001
-               ("closed, unseen paired p below 0.0001: vs gpt-oss, vs the fine-tuned 27B, vs the untrained 27B",
-                [0] * 8, [unseen_pair(m, s)["p_value"] for m in (BIG, S31) for s in UNSEEN]
-                + [unseen_pair(BASE, s)["p_value"] for s in ("spider_dev_ja", "bird_dev_ja")], 0.0001),
-               ("closed, unseen: the untrained 27B ahead of Haiku on Spider dev and BIRD dev", [1, 1],
-                [unseen_pair(BASE, s)["only_a"] > unseen_pair(BASE, s)["only_b"] for s in ("spider_dev_ja", "bird_dev_ja")],
-                0),
-               ("closed, Haiku's evaluations: questions answered, $ at list prices", [3415, 18.81],
-                [len(haiku_all), sum(r["cost_usd"] for r in haiku_all)], 0.005)]
-    # Part 2, comparing evaluations in Weave: the table (compare_table()) and fig_compare's measures, run 1 of each on
+    # Part 2, comparing evaluations in Weave: the accuracies and fig_compare's measures, run 1 of each on
     # the factory test and Spider dev; grounded re-scored with the date fix (results/grounded/, rescore_grounded.py)
     sp = "-spider_dev_ja"
 
@@ -517,7 +471,7 @@ def check() -> None:
         return acc(read_jsonl(RESULTS / "lenient" / f"{m}{sp}_t0.jsonl"))
 
     tokens = lambda r: r["input_tokens"] + r["output_tokens"]  # noqa: E731 - input and output, 3 samples
-    checks += [("compare table, accuracy: gpt-oss without the glossary (factory), the fine-tuned 27B on BIRD dev's "
+    checks += [("compare, accuracy: gpt-oss without the glossary (factory), the fine-tuned 27B on BIRD dev's "
                 "flagged questions; then both on the factory test", [82.1, 27.9, 99.1, 95.7],
                 [acc(run1(F.BIG0_RUNS)), acc(run1(S31, "-bird_dev_ja_flagged")), acc(run1(BIG)), acc(run1(S31))], pct),
                ("compare, Spider dev: exact columns, fine-tuned 27B, gpt-oss, the gap; the gap, answer contained",
@@ -653,13 +607,11 @@ def ensure_preset(api) -> str:
         return f"{ENTITY}/{name}"  # the ID create_custom_chart returns
 
 
-def log_figures(figs: dict, closed: list[list], compare: list[list], signals: list[list],
-                resume: str | None = None) -> str:
+def log_figures(figs: dict, signals: list[list], resume: str | None = None) -> str:
     """Log each figure as a table in the run's summary, where the report's charts read it (summaryTable): logging
-    a table to the history doesn't put it in the summary. The closed-model comparison (closed_table(), one
-    configuration a line), the two ways to compare evaluations (compare_table(), one side a line), the signals on live
-    traffic (signals_table(), one signal a line) and the scoring rules (SCORING_RULES, one rule a line) go in as tables
-    of their own, which the report shows as W&B table panels. With resume, update that run instead of starting one."""
+    a table to the history doesn't put it in the summary. The signals on live traffic (signals_table(), one signal a
+    line) and the scoring rules (SCORING_RULES, one rule a line) go in as tables of their own, which the report shows
+    as W&B table panels. With resume, update that run instead of starting one."""
     import wandb
     from report_figures import COLUMNS
     # A new run, or with resume that run again (resume="must": fail rather than start a new run if the ID doesn't
@@ -670,58 +622,10 @@ def log_figures(figs: dict, closed: list[list], compare: list[list], signals: li
                      config={"figures": sorted(figs), "drawn_by": "scripts/report_figures.py", "preset": preset_name()})
     # each figure's shapes under its key (the panel's tableKey)
     run.summary.update({k: wandb.Table(columns=COLUMNS, data=f.table()) for k, f in figs.items()})
-    run.summary[CLOSED_TABLE] = wandb.Table(columns=CLOSED_COLUMNS, data=closed)
-    run.summary[COMPARE_TABLE] = wandb.Table(columns=COMPARE_COLUMNS, data=compare)
     run.summary[SIGNALS_TABLE] = wandb.Table(columns=SIGNALS_COLUMNS, data=signals)
     run.summary[SCORING_TABLE] = wandb.Table(columns=SCORING_COLUMNS, data=SCORING_RULES)
     run.finish()  # uploads everything; the server's copy of the summary catches up later (wait_for_tables())
     return run.id
-
-
-def closed_comparison() -> dict:
-    """Claude Haiku 5.5 next to the two open configurations on the factory test, 3 runs each: per configuration, the
-    mean over its runs of accuracy and safe automation under both rules (exact columns: run_eval.py's score; answer
-    contained: rescore_lenient.py's), the AI cost per question at list prices and the median seconds a question
-    (3 samples in parallel); and its accuracy on the 3 unseen databases (one run each, answer contained).
-    closed_table() and check() both read it."""
-    from ja_sql.business import load_assumptions, summarize
-    a = load_assumptions(ROOT / "business_assumptions.json")  # the 1% wrong-answer limit
-    out = {}
-    for name, k, _ in CLOSED_CONFIGS:
-        runs = {"exact": [read_jsonl(RESULTS / f"{k}_t{t}.jsonl") for t in range(3)],
-                "contained": [read_jsonl(RESULTS / "lenient" / f"{k}_t{t}.jsonl") for t in range(3)]}
-        m = {}
-        for rule, rs in runs.items():
-            m[f"acc_{rule}"] = statistics.mean(100 * sum(r["correct"] for r in recs) / len(recs) for recs in rs)
-            m[f"safe_{rule}"] = statistics.mean(100 * summarize(recs, a, guard="mismatch")["chosen"]["automation_rate"]
-                                                for recs in rs)
-        recs = [r for rs in runs["exact"] for r in rs]
-        m["usd"] = statistics.mean(r["cost_usd"] for r in recs)
-        m["median_s"] = statistics.median(r["latency_s"] for r in recs)
-        m["unseen"] = [100 * statistics.mean(r["correct"] for r in read_jsonl(RESULTS / "lenient" / f"{k}-{s}_t0.jsonl"))
-                       for s in UNSEEN]  # manufacturing, Spider dev, BIRD dev
-        out[name] = m
-    return out
-
-
-def closed_table() -> list[list]:
-    """The closed-model comparison as table lines (closed_comparison()), formatted as the report shows them."""
-    c = closed_comparison()
-    return [[name, where, *(f"{c[name][k]:.1f}%" for k in ("acc_exact", "acc_contained", "safe_exact", "safe_contained")),
-             " · ".join(f"{x:.1f}%" for x in c[name]["unseen"]), f"${1000 * c[name]['usd']:.2f}",
-             f"{c[name]['median_s']:.1f} s"] for name, _, where in CLOSED_CONFIGS]
-
-
-def compare_table() -> list[list]:
-    """What each side of a Weave comparison was, and its accuracy, as table lines: two different tests (gpt-oss-120b
-    without the glossary on the factory test, the fine-tuned 27B on BIRD dev's 43 flagged questions) against the same
-    test (both on the factory test with the glossary). Run 1 of each."""
-    def acc(name: str) -> float:
-        return 100 * statistics.mean(r["correct"] for r in read_jsonl(RESULTS / f"{name}_t0.jsonl"))
-    mixed, same = (acc(F.BIG0_RUNS), acc(f"{S31}-bird_dev_ja_flagged")), (acc(BIG), acc(S31))
-    return [["gpt-oss-120b", "factory test, glossary off", "factory test, glossary on"],
-            ["fine-tuned 27B", "BIRD dev's 43 flagged questions, glossary on", "factory test, glossary on"],
-            ["Accuracy: gpt-oss-120b vs fine-tuned 27B", *(f"{a:.1f}% vs {b:.1f}%" for a, b in (mixed, same))]]
 
 
 def compare_page(evals: tuple[str, str]) -> str:
@@ -861,8 +765,8 @@ def blocks(fig_run: str, preset: str) -> list:
                             panels=panels, hide_run_sets=True)
 
     def row_table(key: str, lines: int):
-        """A table of the figures run (one log_figures() logs: the two ways to compare evaluations, the signals on
-        live traffic, ...) as a W&B table panel, tall enough for its lines."""
+        """A table of the figures run (one log_figures() logs: the signals on live traffic, the scoring rules) as a W&B
+        table panel, tall enough for its lines."""
         # about 34 px a line plus 120 px for the panel's header, in grid rows: at least 8, at most 14 (one screen)
         h = min(14, max(8, math.ceil((34 * lines + 120) / ROW_PX)))
         # WeavePanelSummaryTable shows a table from the run's summary ("Weave" names W&B's panel system here, not the
@@ -884,6 +788,9 @@ def blocks(fig_run: str, preset: str) -> list:
         if not ("2025-04-01" in final and "2026-03-31" in final
                 and any(m["role"] == "tool" and m["content"].startswith("ERROR") for m in ex["messages"])):
             raise SystemExit("the training example no longer shows the fiscal-year dates and a fixed error")
+        head, tail = EXAMPLE_SQL.split(" … ")  # Part 1 quotes the row's question and its final query, shortened
+        if ex["question"] != EXAMPLE_Q or not (final.startswith(head) and final.endswith(tail)):
+            raise SystemExit("Part 1's fine-tuning example (EXAMPLE_Q, EXAMPLE_SQL) no longer matches the training row")
         return [md(f"**One row of sft-mix-v3.1, as the model saw it** ([all 15,933 rows]({DATA_FILES})): a "
                    f"fiscal-calendar example on the `{ex['db']}` database, every turn in order."),
                 md(conversation_md(ex)),
@@ -896,34 +803,33 @@ def blocks(fig_run: str, preset: str) -> list:
     return [
         # 2
         h2("Agenda"),
-        md("""1. **Project overview:** the business problem and why this project
-2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), tracing in Weave, the training run on CoreWeave Serverless SFT
-3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, comparing evaluations in Weave, what the harness adds, signals on live traffic, and a closed model (Claude Haiku 5.5) on the same harness
-4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, running either model on its own GPUs (CoreWeave or on-prem), where the money is
+        md("""1. **Project overview:** the assistant and what it showed, why this project, and how it's measured
+2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), tracing in Weave, how fine-tuning learns, the training run on CoreWeave Serverless SFT
+3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b, unseen databases, comparing evaluations in Weave, what the harness adds, signals on live traffic
+4. **Part 3: Business and cost:** the AI cost per question at W&B Inference prices, why choose the fine-tuned 27B, running either model on its own GPUs (CoreWeave or on-prem)
 5. **Design decisions:** the bets this project made and what each bought
-6. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, what keeps a customer on CoreWeave, and what Forge took off my hands
+6. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, and how this project captured Forge's benefits
 7. **Final remarks:** next steps
-8. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, and the libraries behind this report"""),
+8. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, the libraries behind this report, then the cost analysis and what the training run records"""),
 
-        # Project overview: the project and its results on one slide (3), why it matters (4), the four parts (6)
+        # Project overview: the project in brief, for the customer and what it showed (3); why this project, and the two
+        # numbers every result is given in (4); the four parts (6). Every number checked in check()
         *part("Project overview"),
         # 3
         h2("A Japanese analytics assistant, built with W&B"),
-        md("""- **Build:** a tool-calling agent that answers Japanese questions by running SQL on SQLite; a synthetic factory database (evaluation only) and a logistics database (training only)
-- **Evaluate:** Weave evaluations of 117 held-out questions, 3 runs each, scored by executing the SQL, the open models served by W&B Inference; measured as safe automation and monthly saving. A closed model, Claude Haiku 5.5, ran the same test through the same harness for comparison
-- **Guard:** escalate (hand the question to an analyst instead of answering) when the 3 samples disagree, or when they agree on the wrong 年度 period (the 年度 guardrail)
-- **Train:** a LoRA on Qwen3.8-27B with CoreWeave Serverless SFT, nothing to provision; the run's loss, throughput and GPU metrics in W&B Models, the data and the LoRA as Artifacts
-- **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions (97.7% vs 98.6%, p = 0.58); fine-tuning takes the same 27B from 86.0% and no safe automation to 88.0% answered automatically and correctly. gpt-oss-120b still automates more (98.6%), at 1/10 of the cost per question
-- **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%)
-- **Real data:** on databases never seen in training, the fine-tuned 27B is ahead of gpt-oss-120b on Spider dev (76.0% vs 69.2%) and level on BIRD dev (53.2% vs 51.6%) and manufacturing (53.8% vs 50.7%)"""),
+        md("""**For the customer:** your plant managers ask a question in plain Japanese, like "How many defects did the Sendai plant have in the first half of fiscal 2025?", and the assistant looks up the answer in your own production data in seconds. When it isn't sure, it doesn't guess: it passes the question to your analyst. In our test it answered 98 of every 100 questions on its own, with 1 wrong answer in 351. With 1,000 questions a month at 30 minutes of analyst time each, that saves about ¥2.8M of analyst time a month, net of its mistakes, while the AI itself costs under ¥200 a month. From CoreWeave you need two things: Forge's W&B tools, to test it on your own questions before anyone relies on it and to watch it once it's live, and per-use AI on CoreWeave's serverless platform. There are no servers to buy, and we can later train a model on your own data if you want one.
+
+**What I showed:** one person on Forge can take a Japanese business task from a raw model to a measured deploy decision in days, for under $100. Off the shelf the model can't be trusted (0% safe automation); with the harness it answers 98.6% of questions on its own, with 1 wrong in 351; and a model fine-tuned on Serverless SFT matches its accuracy and is ready to improve on the customer's data."""),
         # 4
-        h2("Why this project: trust, time and cost"),
-        md("""- **Today:** plant managers ask analysts and wait days: 1,000 questions × 30 min × ¥6,000/h = ¥3,000,000 a month
-- **Risk:** a wrong number in a management report: assumed ¥50,000 each; at most 1% of questions
-- **Why generic models fail:** Japanese business questions use their own calendar. 年度 (nendo) is the fiscal year, April to March, so 「2025年度」 means April 2025 to March 2026, not calendar 2025; add its halves (上期/下期), its quarters (四半期), era years (令和) and Japanese table names
-- **Execution gives the answer key:** text-to-SQL can be scored exactly by running the query, so the evaluation is trustworthy
-- **Same question, misread period, wrong number:** 「2025年度上期」 read right (April to September) gives **842** defects; read as January to June, 907. The gap is 65 (8%), and both queries run without error and look plausible."""),
+        h2("Why this project, and how it's measured"),
+        md("""- **The aim:** demo a problem a likely CoreWeave customer has, and show how I can solve it with CoreWeave's tools, and what those tools bring
+- **Why generic models fail:** Japanese business questions use their own calendar. 年度 (nendo) is the fiscal year, April to March, so 「2025年度」 means April 2025 to March 2026, not calendar 2025; add its halves (上期/下期), its quarters (四半期), era years (令和) and Japanese table names"""),
         callout("Off the shelf, gpt-oss-120b gets 57% of 年度 and 75% of 四半期 questions right."),
+        md("""**Two numbers, measured on every question:**
+
+- **Accuracy:** of all questions, how often the model's final SQL was right. It ignores whether the answer was sent
+- **Safe automation:** of all questions, how often the answer was sent automatically and was right. An answer is sent only if the samples agree enough and the guardrail passes
+- **Example:** the fine-tuned 27B is 97.7% accurate but only 88.0% safely automated: many of its right answers came from split votes, so they went to an analyst. gpt-oss-120b is 98.6% on both"""),
         # 6
         h2("The four parts"),
         md("""1. **Part 1:** The agent and the fine-tuned model
@@ -933,8 +839,8 @@ def blocks(fig_run: str, preset: str) -> list:
 
         # 7
         # Part 1: the training architecture (9), the harness (the glossary, the 3-sample vote (10), the 年度 guardrail
-        # (11)), tracing in Weave, the training data as the model saw it (12), how it was built (14), the training run in
-        # W&B (15)
+        # (11)), tracing in Weave, how fine-tuning learns (one example, then how the loss changes the model), the
+        # training run in W&B (15)
         *part("Part 1: The agent and the fine-tuned model", "Weave traces the agent; W&B Models tracks the fine-tune"),
         # 9
         h2("Training architecture: a LoRA fine-tune on CoreWeave Serverless SFT"),
@@ -982,7 +888,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Cost per question:** the AI cost of the 3 samples
 - **Monthly saving:** today − (escalated + wrong + AI)
 
-**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge), the open models served by W&B Inference (the closed model at the end of this part runs through Claude Code). Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with a paired test on the same questions. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the harness asks again (up to twice)."""),
+**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge), the open models served by W&B Inference. Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with a paired test on the same questions. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the harness asks again (up to twice)."""),
         # 11
         h2("年度 guardrail: agreeing on the wrong period escalates"),
         p("The failure confidence can't stop: when all 3 samples read 「2025年度」 (fiscal 2025: April 2025 to March "
@@ -1007,32 +913,39 @@ def blocks(fig_run: str, preset: str) -> list:
              "(openai.chat.completions.create), the read-only tools (execute_tool) and the scorers; production turns add "
              "Weave's agent spans (src/ja_sql/agent.py). Counts: results/sft-qwen38-27b-glossary-n3_t0.jsonl, which "
              "match the trace's calls."),
-        # 12
-        # links to the live lineage graphs, then one training row as the model saw it (training_example())
-        h2("What the training run records"),
-        p(["Live in W&B: ", wr.Link("the LoRA's lineage", LORA_LINEAGE), " opens W&B's lineage graph end to end: the "
-           "training data, the Serverless SFT run that used it, the LoRA it produced and the evaluation runs that "
-           "loaded it. ", wr.Link("The training data's lineage", LINEAGE), " shows the datasets it was built from. "
-           "Click a node to open that artifact or run."]),
-        *training_example(),
-        note("The row: the first 年度 calendar row of the Artifact sft-mix-v3.1 whose final query has at most 150 "
-             "characters (report_figures.training_example). Tool calls are written name(argument), tool results cut at "
-             "120 characters; English glosses are ours. Row count from results/mix_v3_stats.json and "
-             "data/sft_measure_v31.jsonl."),
-        # 14
-        h2("How the training data was built"),
-        md("""1. **Sources:** Spider in MultiSpider's human Japanese; BIRD in English; our fiscal-calendar examples
-2. **Translate BIRD:** a bake-off on Spider dev against human Japanese; value preservation decides (below)
-3. **Add targeted examples:** 42 logistics questions where the measure named (不良数 defects, not 停止分 downtime) decides the table, every phrasing for every measure, each × 5
-4. **Build the training data:** 15,933 tool-calling conversations (Spider 6,997, BIRD 7,896, calendar 830, targeted 210), every gold query executed; two manufacturing databases held out for testing; Artifact sft-mix-v3.1
-5. **Train and test:** a rank-8 LoRA on Qwen3.8-27B, 1 epoch on CoreWeave Serverless SFT (1 h 43 min on one GPU), then databases never seen in training"""),
-        chart("fig_bakeoff"),
-        callout("Why value preservation decides: quality was close (COMET and chrF are translation-quality scores). Lumen "
-                "translated database values ('France' → フランス), which breaks the gold SQL: the translated question no "
-                "longer matches the rows. All 10,962 BIRD questions translated in ~25 min; 97.1% pass every check. "
-                "Published as ronantakizawa/BIRD-SQL-Japanese on Hugging Face (CC BY-SA 4.0)."),
-        note("Bake-off scores from results/translate/bakeoff.json (W&B run translation-bakeoff, WMT26 en→ja method). "
-             "Counts from results/mix_v3_stats.json and data/sft_measure_v31.jsonl."),
+        # added: how fine-tuning learns, on the training row the appendix shows (training_example() checks the quoted
+        # parts against the row), then how the loss changes the model (every number checked in check())
+        h2("How fine-tuning learns: one example, token by token"),
+        p("Training shows the model a correct conversation and asks, token by token (a word or a piece of one), what "
+          "comes next. Each wrong guess nudges the LoRA's weights, so the right token is more likely next time."),
+        md(f"""**The example** (the training row in the appendix): the question 「{EXAMPLE_Q}」 ("{GLOSS[EXAMPLE_Q]}") and the final query the model learns to write, shortened: `{EXAMPLE_SQL}`
+
+**Three positions in it, illustrated:**
+
+- After `…SELECT` the next token is `SUM`. The model gives SUM 90%: a small error, −log 0.9 ≈ 0.1
+- After `…BETWEEN '` it's `2025-04`. Reading 年度 as the calendar year, the model bets on 2025-01 and gives 2025-04 only 5%: a big error, −log 0.05 ≈ 3.0
+- After `…BETWEEN '2025-04-01' AND '` it's `2026-03`. The model gives it 60%: right, but unsure, −log 0.6 ≈ 0.5
+
+**How the guesses are scored:**
+
+- **Teacher forcing:** after a wrong guess, training goes on from the correct text, not from the guess, so every position is a small test of its own
+- **Only the assistant's tokens count:** its tool calls and its answer; the system prompt, the question and the tool results are context. In this run that's about 1 token in 5: 4.5M of the 23.6M
+- **The loss:** at each position the model gives every token in its vocabulary a probability, and the error is −log of the one it gave the right token (cross-entropy). Each step averages the errors over its batch of 4 conversations into one number, the loss: 0.244 at the start of this run, 0.014 at the end
+- **Exact text, not a similarity score:** no BLEU, and the SQL isn't run: another table alias, or >= instead of BETWEEN, counts as an error even when the query would return the same rows"""),
+        note("Illustrative: the probabilities are made up, and real tokens are smaller pieces (2025-04 is several). The "
+             "question's gloss is ours. Tokens and loss: the training run's per-step history (report_figures."
+             "training_run(), results/training_run.json); the loss is the mean of the first 10 and the last 100 steps."),
+        h2("How the loss changes the model"),
+        md("""1. **Gradients:** backpropagation works out, for every trainable weight, which way and how far to move it to lower the loss
+2. **Only the LoRA moves:** every LoRA weight changes at every step, each by an amount set by its gradient; the 27B's own weights never change
+3. **The learning rate sets the step size:** it rises from near 0 over the first 10% of steps (398) to its peak, 2e-4, then falls along a cosine curve to 0 at the last step
+4. **Repeat:** 3,984 steps of 4 conversations, once through the 15,933 examples (1 epoch)
+
+**Like a student copying out worked solutions, with a teacher checking every line:** it picks up the habits the solutions show, here 年度 as April to March, and a failed query read, fixed and run again."""),
+        callout("Training only rewards matching the reference text; it never runs the SQL. Whether the answers are right "
+                "on questions it hasn't seen is what the evaluations in Part 2 measure."),
+        note("Learning rate: the run's per-step history (sft/loss/learning_rate) and its config (warmup_ratio 0.1, a "
+             "cosine schedule)."),
         # 15
         # the run's headline tiles (fig_training_run), then its own curves, drawn live from the run (training_charts())
         h2("In W&B: the training run"),
@@ -1067,7 +980,7 @@ def blocks(fig_run: str, preset: str) -> list:
                 "over 3 runs), 1 wrong answer in 351 (0.3%), 1.1% to an analyst; $0.00082 a question, ¥2.82M a month "
                 "saved (at W&B Inference prices). The untrained 27B can't automate anything at the 1% limit. The "
                 "fine-tuned 27B is as accurate as gpt-oss-120b (97.7% vs 98.6%) but automates less, 88.0%: it needs all 3 "
-                "samples to agree more often (three sections on)."),
+                "samples to agree more often (the Safe automation section explains why)."),
         note("Share of all questions, mean of runs, guardrail on. 117 questions × 3 runs (gpt-oss without glossary: 1 run). "
              "Thresholds are chosen on the same questions, so automation is slightly optimistic."),
         p(["Live in W&B: ", wr.Link("the deploy decision's workspace view", VIEWS["deploy"]), ": the factory "
@@ -1095,12 +1008,11 @@ def blocks(fig_run: str, preset: str) -> list:
         note("One run per model per database (t0). p: a paired test on the same questions (src/ja_sql/stats.py). "
              "Lenient = the answer's columns, in some order, reproduce the gold rows exactly (scripts/rescore_lenient.py). "
              "BIRD is machine-translated."),
-        # added: comparing evaluations in Weave, only on the same test (compare_table()), and the comparison page's
-        # measures for the two models (fig_compare), drawn from the same results
+        # added: comparing evaluations in Weave, only on the same test, and the comparison page's measures for the two
+        # models (fig_compare), drawn from the same results
         h2("Comparing evaluations in Weave: only on the same test"),
         md("Weave's comparison page puts any two evaluations side by side, so it compares models only when both ran the "
-           "same test with the same settings. On two different tests, the gap is the tests', not the models':"),
-        row_table(COMPARE_TABLE, 3),
+           "same test with the same settings. On two different tests, the gap is the tests', not the models'."),
         chart("fig_compare"),
         p(["Live in Weave: ", wr.Link("the factory test", compare_page(COMPARE_EVALS["factory"])), " and ",
            wr.Link("Spider dev", compare_page(COMPARE_EVALS["spider"])),
@@ -1149,37 +1061,17 @@ def blocks(fig_run: str, preset: str) -> list:
              "the truth: scripts/signals_check.py (results/signals_check.json). Gates: 2 standard errors above the "
              "factory test's rate at the same policy, as for the Automations. A signal scores only turns that end "
              "after it exists."),
-        # added: a closed model on the same harness (every number checked in check())
-        h2("Open vs closed: Claude Haiku 5.5 trails both open models on this harness"),
-        row_table(CLOSED_TABLE, 3),
-        md("""- **The same harness:** our system prompt, glossary and 3 tools, 3 samples a question, the guardrail and the scorers, unchanged; each sample is a headless Claude Code session that may use only our 3 tools. The harness was built and tuned on the open models
-- **Right answers, extra columns:** Haiku adds columns to almost every answer (row counts, first and last dates, IDs), so with exact columns it scores 2.8%. With the answer contained (the gold columns among its columns), 80.1%, against 98.6% for gpt-oss-120b and 97.7% for the fine-tuned 27B (paired, p < 0.0001 against each)
-- **Most of the rest is how the harness reads it:** the harness scores a sample's last query that returned rows. Haiku checks its work after answering (the list of plants, the dates' format, a grand total), so in 18.2% of its samples a right answer was followed by a check, and the check was scored. The SQL its answers state is right in 95.1% of samples; the SQL scored, in 77.1%
-- **Unseen databases, the same picture** (answer contained, one run): Haiku 39.6% on manufacturing, 49.3% on Spider dev, 41.1% on BIRD dev; gpt-oss-120b 50.7%, 69.2%, 51.6%; the fine-tuned 27B 53.8%, 76.0%, 53.2% (paired, p < 0.0001 on each). It even trails the untrained 27B on Spider dev and BIRD dev (p < 0.0001). The same habits: more than asked (the top 5 for "the most", a breakdown for a total), and checks after answering
-- **Safe automation 24.5%** (answer contained; 0.0% with exact columns): only answers all 3 samples agree on stay under the 1% limit, against 98.6% for gpt-oss-120b and 88.0% for the fine-tuned 27B
-- **Cost and speed:** $0.0041 a question at Anthropic's list price: 5× gpt-oss-120b, half the fine-tuned 27B; 8.5 s a question (median), against 7.9 s and 4.1 s"""),
-        callout("A closed model doesn't drop into a harness tuned on open models: Haiku states the right SQL 95.1% of the "
-                "time, but its habits (more than asked, checks after answering) cost it the score. To compete it needs "
-                "its own prompt and the answer read from the SQL it states. The open models can also be fine-tuned to "
-                "the customer's format (Part 1), and their weights aren't tied to one provider."),
-        note("117 factory questions × 3 runs; the unseen databases, one run each; glossary and guardrail on. Haiku runs "
-             "as it ships: adaptive thinking, "
-             "effort medium, its default temperature (the open models sample at 0.7); Claude Code adds a few lines of "
-             "its own to our system prompt. Answer contained: scripts/rescore_lenient.py; the stated SQL (the SQL block "
-             "the prompt asks for in each answer), re-scored from the Weave traces: scripts/rescore_stated.py. Cost: every "
-             "token at the list price ($0.10 / $0.50 per 1M input / output), as for the open models. p: a paired "
-             "test on the same questions, runs pooled."),
 
         # 23
-        # Part 3: the AI cost per question (26), why choose the fine-tuned 27B anyway, and where the money is: analyst
-        # time (27)
+        # Part 3: the AI cost per question (26), why choose the fine-tuned 27B anyway, and the two models on GPUs of
+        # their own
         *part("Part 3: Business and cost"),
         # 26
         h2("AI cost: per token on W&B Inference"),
         chart("fig_cost"),
         md("""- **gpt-oss-120b + harness:** $0.00082 a question, $0.82 a month for this customer's 1,000 questions: **the cheapest**
 - **The fine-tuned 27B:** $0.0081 a question, 10× gpt-oss-120b: a LoRA is billed at its base model's price, and a dense 27B reads all 27B parameters for every token, where gpt-oss-120b reads 5.1B
-- **Either way the AI is a rounding error:** under $10 a month, against ¥3,000,000 of analyst time (next section)"""),
+- **Either way the AI is a rounding error:** under $10 a month, against ¥3,000,000 of analyst time (the cost analysis, in the appendix)"""),
         note("W&B Inference list prices (prices.json, from the Forge pricing page): gpt-oss-120b $0.03 / $0.17 per 1M "
              "input / output tokens, Qwen3.8-27B $0.40 / $3.00. Tokens measured on the factory test: 3 samples a "
              "question, mean of 3 runs."),
@@ -1214,14 +1106,6 @@ def blocks(fig_run: str, preset: str) -> list:
              "to 2.5×. Weights: Hugging Face file sizes (Qwen's own 8-bit release of Qwen3.8-27B; gpt-oss-120b as "
              "released, in 4 bits). GPU prices and sizes: prices_gpu.json. W&B Inference: the factory test's measured "
              "cost, as in the AI cost section."),
-        # 27
-        h2("Cost analysis: all the money is analyst time"),
-        callout("Monthly saving = today − (escalated work + wrong answers + AI cost). Today: 1,000 × 30 min × ¥6,000/h = "
-                "¥3,000,000 a month."),
-        chart("fig_cards"),
-        md("""- **So:** a wrong answer costs 17× an escalation: when unsure, escalate, and invest in what raises safe automation (the glossary, the guardrail, fine-tuning)
-- **What these numbers cost:** the training job, 1 h 43 min on Serverless SFT, about $4.60 at list price; the open models' evaluations, 10,560 questions × 3 samples on W&B Inference, $87.54 at list prices; Claude Haiku 5.5's, 3,415 questions × 3 samples through Claude Code, $18.81 at Anthropic's list prices (run on a Claude plan, not billed per token)
-- **Assumptions:** all invented; measure the customer's volume and time first"""),
 
         # added: design decisions: the bets this project made and what each bought (every number is one Parts 1 to 3
         # state, checked in check())
@@ -1238,14 +1122,14 @@ def blocks(fig_run: str, preset: str) -> list:
                 "wherever the numbers can't vouch for the answer."),
 
         # 28
-        # Part 4: Forge's benefits here (30), what Forge took off my hands (31)
+        # Part 4: the CoreWeave tools used and where, then Forge's benefits here (30)
         *part("Part 4: Benefits of CoreWeave Forge"),
         # added: every CoreWeave tool this project used, how, and where in the code and the report
         h2("CoreWeave tools we used, and where"),
         md("""- **Serverless Inference (W&B Inference):** every open-model call in this report: the agent's 3 samples a question from gpt-oss-120b and Qwen3.8-27B, the fine-tuned LoRA called by its W&B Artifact name, and the LLM judges. *Where:* `src/ja_sql/models.py` (the models), `src/ja_sql/agent.py` (the client), `scripts/run_eval.py`; Parts 2 and 3
 - **Serverless SFT, through OpenPipe ART:** the LoRA fine-tune of Qwen3.8-27B on sft-mix-v3.1, one job. *Where:* `scripts/train_sft_serverless.py`; Part 1
 - **W&B runs:** every evaluation (summary metrics and a per-question table), the training run, the lenient re-scoring, the paired comparisons, and the run that holds this report's figures. *Where:* `run_eval.py`, `rescore_lenient.py`, `compare.py`; Parts 1 and 2
-- **Artifacts and lineage:** the training data, the test sets, the logged results and the LoRA, which Serverless SFT stores in CoreWeave's US region; the lineage runs from the training data to the training run, the LoRA and the evaluations that loaded it. *Where:* `log_data.py`, `build_mix.py`, `extend_mix.py`, `log_results.py`; Part 1
+- **Artifacts and lineage:** the training data, the test sets, the logged results and the LoRA, which Serverless SFT stores in CoreWeave's US region; the lineage runs from the training data to the training run, the LoRA and the evaluations that loaded it. *Where:* `log_data.py`, `build_mix.py`, `extend_mix.py`, `log_results.py`; the appendix
 - **Registry:** the fine-tuned LoRA in the organization's Model registry as `candidate`, not production (today's deployment is gpt-oss-120b, a catalogue model), and its training data, the unseen-database tests and the probe in the Dataset registry; each entry links to the project's version, lineage included. *Where:* `link_registry.py`
 - **Reports and custom charts:** this report, built in code; every figure is a Vega-Lite custom chart over a table logged to a W&B run. *Where:* `build_deck_report.py`, `report_figures.py`
 - **Saved workspace views:** the deploy decision and the training run. *Where:* `setup_workspaces.py`; the training run's view is linked in Part 1
@@ -1265,21 +1149,6 @@ def blocks(fig_run: str, preset: str) -> list:
         note("Benefits paraphrased from coreweave.com/products/coreweave-forge, the launch blog and press release (Sept 30, "
              "2026); the last one is this project's experience. My first W&B project, built and benchmarked for this demo "
              "(not run in production)."),
-        # added: why a customer stays, from what builds up in the project over time
-        h2("What keeps a customer on CoreWeave: what accumulates over time"),
-        md("""- **The evaluation history:** every test set (their 100–150 questions, plus each mistake added later), every evaluation run, and the paired comparisons. That baseline is how they know whether a new model, prompt or provider is safe; rebuilding it elsewhere means losing the comparison with everything before
-- **The improvement loop, already wired up:** analyst corrections feed versioned training data, which feeds Serverless SFT, which feeds evaluation against the baseline, which feeds a deploy decision
-- **Lineage for audits:** for a customer who once restated a KPI, being able to show which data produced which model, and which evaluation approved it, is governance they would have to rebuild
-- **Monitoring in place:** the traces of production answers, the Signals' and the Monitor's verdicts, the Automations and their baselines, the dashboards their analysts and managers use
-- **Convenience on the inference side:** Serverless Inference serves their LoRA at the base model's price with nothing to deploy. Elsewhere they need a host that serves adapters at that price, and that isn't a given (Part 3)"""),
-        # 31
-        h2("What Forge took off my hands"),
-        md("""- **Serverless SFT (used here):** fine-tuning with nothing to provision: register the model, submit the data, get a W&B run and a LoRA Artifact. *Here:* the job waited 1 h 30 min for its first step (jobs start in the order submitted), then trained 1 h 43 min on one GPU: about $4.60 at the list price of $2.70 per active GPU-hour.
-- **Model Distillation (private preview):** Forge's version of what I built by hand: train a small open model on your task, score it head-to-head against the model you run today on your own traffic, move traffic in slices, keep the old model as a reference. *Here:* the fine-tuned 27B vs gpt-oss-120b, paired tests on the same questions, by script.
-- **Serverless Inference (used here):** open models from a catalogue, pay per token, traces and evaluations attached, and a trained LoRA served by its name. *Here:* every open-model evaluation in this report, the LoRA served by its W&B artifact name with nothing to deploy: 10,560 questions × 3 samples for $87.54; at per-token prices 1,000 questions a month cost under $10.
-- **Agent Lens and ARIA:** Agent Lens scores live traffic and clusters failures (CoreWeave claims 20% better failure detection). ARIA, now GA, analyzes runs and proposes the next experiment. *Here:* failure analysis by script and over MCP; the Automations already send prompts to ARIA."""),
-        note("Prices and features from coreweave.com (Forge product pages, Model Distillation page, Forge launch blog), "
-             "checked Dec 9, 2026."),
 
         # 32
         # Final remarks: next steps (34), then the closing slide (35)
@@ -1291,7 +1160,6 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Start on the customer's questions:** draft-for-analyst mode on a new database until an evaluation on their own questions meets the limit
 - **A cheaper fine-tuned model:** the same data on a 3B-active model (Qwen3.6-35B-A3B, also on Serverless SFT), to bring the cost per question near gpt-oss-120b's
 - **Fewer split answers:** training examples for the questions where the 27B's samples disagree (Weave shows them)
-- **A second look at the closed model:** score the SQL each answer states, and give Haiku a prompt of its own (exact columns, end on the answer query)
 - **Production:** gpt-oss-120b on Serverless Inference with the harness on every answer (the fine-tuned LoRA once it automates as much), Agent Lens scoring live traffic, corrected escalations back into training data
 - **Scale:** Serverless SFT for the next models; on a customer's own GPUs, the same training multi-node on SUNK"""),
         # 35
@@ -1334,24 +1202,86 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Statistics:** the paired tests are this project's own code (src/ja_sql/stats.py, on Python's math module)
 - **Tooling:** Python 3.12, uv 0.9.7 (environments), ruff (lint), python-dotenv 1.2.4 (settings from .env), GitHub Actions (the offline tests)"""),
         note("Every package with its exact version, dependencies included: requirements.lock in the repository."),
+        # Two sections kept collapsed at the end, as laid out in W&B's editor: their blocks sit inside the heading. The
+        # cost analysis, then what the training run records (links to the live lineage graphs, then one training row
+        # as the model saw it, training_example())
+        h2("Cost analysis: all the money is analyst time", collapsed_blocks=[
+            callout("Monthly saving = today − (escalated work + wrong answers + AI cost). Today: 1,000 × 30 min × "
+                    "¥6,000/h = ¥3,000,000 a month."),
+            chart("fig_cards")]),
+        h2("What the training run records", collapsed_blocks=[
+            p(["Live in W&B: ", wr.Link("the LoRA's lineage", LORA_LINEAGE), " opens W&B's lineage graph end to end: the "
+               "training data, the Serverless SFT run that used it, the LoRA it produced and the evaluation runs that "
+               "loaded it. ", wr.Link("The training data's lineage", LINEAGE), " shows the datasets it was built from. "
+               "Click a node to open that artifact or run."]),
+            *training_example(),
+            note("The row: the first 年度 calendar row of the Artifact sft-mix-v3.1 whose final query has at most 150 "
+                 "characters (report_figures.training_example). Tool calls are written name(argument), tool results cut at "
+                 "120 characters; English glosses are ours. Row count from results/mix_v3_stats.json and "
+                 "data/sft_measure_v31.jsonl.")]),
     ]
 
 
-def save(new_blocks: list) -> str:
-    """Update the project's report in place (same report ID), or create it."""
+def outline(blocks: list) -> list[str]:
+    """The report as lines of text, one a block: its type and its text (links with their URLs; a panel grid, its panels'
+    tables or titles), the blocks a collapsed heading holds indented under it. Two outlines differ when a block was
+    edited, added, deleted, moved or collapsed: what stop_if_edited() compares."""
+    def text(t) -> str:  # a string, or a list of strings, links and inline code
+        if isinstance(t, (list, tuple)):
+            return "".join(map(text, t))
+        if hasattr(t, "url"):
+            return f"[{text(t.text)}]({t.url})"
+        return text(t.text) if hasattr(t, "text") else str(t)
+
+    def panel(x) -> str:  # a custom chart's table, a table panel's table, a line plot's title
+        query = getattr(x, "query", None)
+        key = query.get("summaryTable", {}).get("tableKey") if isinstance(query, dict) else None
+        return f"{type(x).__name__}({key or getattr(x, 'table_name', None) or getattr(x, 'title', None) or ''})"
+
+    lines = []
+    for b in blocks:
+        lines.append(f"{type(b).__name__}: " + (", ".join(map(panel, b.panels)) if hasattr(b, "panels")
+                                                 else text(getattr(b, "text", ""))))
+        lines += ["    " + line for line in outline(getattr(b, "collapsed_blocks", None) or [])]
+    return lines
+
+
+def published():
+    """The project's report loaded as an editable report (the latest with this title or an earlier one), or None before
+    the first publish."""
     import wandb
     import wandb_workspaces.reports.v2 as wr
-    # the project's reports with this title or an earlier one
-    existing = [r for r in wandb.Api(timeout=60).reports(f"{ENTITY}/{PROJECT}")
-                if r.display_name in (TITLE, *OLD_TITLES)]
-    if existing:
-        # load the latest of them as an editable report and replace its content: report.save() keeps its ID and URL
-        report = wr.Report.from_url(max(existing, key=lambda r: r.updated_at).url)
-        report.title, report.description, report.width, report.blocks = TITLE, DESCRIPTION, WIDTH, new_blocks
-    else:
+    found = [r for r in wandb.Api(timeout=60).reports(f"{ENTITY}/{PROJECT}") if r.display_name in (TITLE, *OLD_TITLES)]
+    return wr.Report.from_url(max(found, key=lambda r: r.updated_at).url) if found else None
+
+
+def stop_if_edited(report, new_blocks: list) -> None:
+    """Publishing replaces every block, and the report can also be edited in W&B's editor. So stop, printing the
+    difference, when the live report matches neither what was last published from here (SNAPSHOT; with no snapshot,
+    the new blocks) nor the new blocks: copy the edits into blocks() first, or publish over them with
+    --overwrite-live-edits."""
+    import difflib
+    live, new = outline(report.blocks), outline(new_blocks)
+    last = json.loads(SNAPSHOT.read_text()) if SNAPSHOT.exists() else new
+    if live not in (last, new):
+        diff = difflib.unified_diff(last, live, "last published" if SNAPSHOT.exists() else "these blocks",
+                                    "live report", lineterm="", n=1)
+        raise SystemExit("The live report changed since the last publish from here (or there's no record of one). "
+                         "Copy the edits into blocks(), or publish over them with --overwrite-live-edits.\n"
+                         + "\n".join(diff))
+
+
+def save(report, new_blocks: list) -> str:
+    """Update the project's report in place (report: published(); report.save() keeps its ID and URL), or create it
+    (report None); then record the outline the server holds (SNAPSHOT), for the next publish to compare with."""
+    import wandb_workspaces.reports.v2 as wr
+    if report is None:
         report = wr.Report(project=PROJECT, entity=ENTITY, title=TITLE, description=DESCRIPTION, width=WIDTH,
                            blocks=new_blocks)
+    else:
+        report.title, report.description, report.width, report.blocks = TITLE, DESCRIPTION, WIDTH, new_blocks
     report.save()
+    SNAPSHOT.write_text(json.dumps(outline(wr.Report.from_url(report.url).blocks), ensure_ascii=False, indent=0))
     return report.url
 
 
@@ -1364,6 +1294,8 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true", help="check the numbers and build the blocks; no W&B calls")
     ap.add_argument("--dump", type=Path, help="write every figure's shapes to this JSON file (for a local preview)")
     ap.add_argument("--figures-run", metavar="RUN_ID", help="update this report-figures run instead of starting one")
+    ap.add_argument("--overwrite-live-edits", action="store_true",
+                    help="publish even if the live report was edited in W&B since the last publish from here")
     args = ap.parse_args()
     have_results = (RESULTS / f"{S31}_t0.jsonl").exists()  # the fine-tuned 27B's first factory run stands for results/
     if have_results:
@@ -1390,15 +1322,20 @@ def main() -> None:
     if F.training_example() is None:
         raise SystemExit(f"no training example in {data}")
     check()  # again, now with this training run's numbers
+    # before anything is written to W&B: stop if the live report was edited since the last publish from here. The
+    # outline leaves out the figures run and the preset, so placeholders do for them.
+    report = published()
+    if report is not None and not args.overwrite_live_edits:
+        stop_if_edited(report, blocks("dry-run", "entity/preset"))
     figs = F.draw_all(F.numbers())
     if args.dump:
         F.dump(figs, args.dump)
     preset = ensure_preset(api)
     print("preset:", preset)
-    fig_run = log_figures(figs, closed_table(), compare_table(), signals_table(), resume=args.figures_run)
+    fig_run = log_figures(figs, signals_table(), resume=args.figures_run)
     # every table the report shows must be on the server before the report points at it
-    wait_for_tables(fig_run, sorted(figs) + [CLOSED_TABLE, COMPARE_TABLE, SIGNALS_TABLE, SCORING_TABLE])
-    print("report:", save(blocks(fig_run, preset)))
+    wait_for_tables(fig_run, sorted(figs) + [SIGNALS_TABLE, SCORING_TABLE])
+    print("report:", save(report, blocks(fig_run, preset)))
 
 
 if __name__ == "__main__":
