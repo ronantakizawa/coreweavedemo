@@ -160,10 +160,9 @@ def test_deck_report_follows_the_deck():
     assert [line.split(":**")[0] for line in three.split("\n\n")[1].splitlines()] == [
         f"- **{x}" for x in ("Accuracy", "Safe automation", "Grounded", "Example")]
     # Claude Haiku 5.5 is shown wherever gpt-oss-120b is compared: every Part 2 and Part 3 section naming gpt-oss-120b
-    # names Claude Haiku 5.5 too, but the glossary's (Haiku has no run without it) and the signals on live traffic
+    # names Claude Haiku 5.5 too, but the signals on live traffic (only gpt-oss-120b served that traffic)
     assert not [t for t, body in sections(blocks, "Part 2: Evaluations and results", "Design decisions")
-                if "gpt-oss-120b" in body and "Claude Haiku 5.5" not in body
-                and t not in ("The glossary is the biggest lever", signals)]
+                if "gpt-oss-120b" in body and "Claude Haiku 5.5" not in body and t != signals]
     md = "\n".join(b.text for b in flat if isinstance(b, wr.MarkdownBlock))
     assert "\\$0.00082" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
 

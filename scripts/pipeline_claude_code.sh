@@ -6,8 +6,9 @@
 # 5-hour and 7-day windows), so a long run can be watched and stopped in time.
 #
 # What it runs (3 samples a question, glossary on, guardrail mismatch: the open models' flags):
-#   factory_eval (117 questions), 3 runs; then the lenient rescoring of the factory runs of Haiku and of the two open
-#   configurations it is compared with, and the paired tests, strict and lenient.
+#   factory_eval (117 questions), 3 runs, and 1 run without the glossary (as gpt-oss-120b's: what the glossary adds);
+#   then the lenient rescoring of the factory runs of Haiku and of the open configurations it is compared with, and the
+#   paired tests, strict and lenient.
 #   With the argument `unseen`, also manufacturing_ja, spider_dev_ja, bird_dev_ja_flagged and bird_dev_ja, 1 run each,
 #   rescored and compared the same way (needs V3DB, the test databases from `make test-dbs`).
 #
@@ -33,13 +34,15 @@ step bash -c "echo 'Reply with OK.' | env -u ANTHROPIC_API_KEY claude -p --model
   --setting-sources '' --no-session-persistence --output-format stream-json --verbose \
   | grep -o '\"apiKeySource\":\"[a-zA-Z_]*\"\|\"result\":\"[^\"]*\"'" || exit 1
 
-# 1. the factory test, 3 runs
+# 1. the factory test, 3 runs; then 1 run without the glossary, as pipeline_coreweave.sh runs gpt-oss-120b
 step $PY scripts/run_eval.py --skip-done --models $M --glossary --trials 3 --concurrency $CONC || exit 1
+step $PY scripts/run_eval.py --skip-done --models $M --concurrency $CONC || exit 1
 
 # 2. lenient rescoring of the factory runs: Haiku adds columns (row counts, date ranges, IDs) that the strict scorer
 # counts wrong, so the comparison shows both rules, for the open models too
 files=()
 for m in $M $BIG $FT; do for t in 0 1 2; do files+=("$R/$m${G}_t$t.jsonl"); done; done
+files+=("$R/$M-n3_t0.jsonl" "$R/$BIG-n3_t0.jsonl")  # without the glossary: Haiku's and gpt-oss-120b's
 step $PY scripts/rescore_lenient.py "${files[@]}" --db-root "$V3DB" --log
 
 # 3. paired tests against each open configuration (A) with Haiku as B, per factory run, strict and lenient (logged

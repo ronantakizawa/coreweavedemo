@@ -27,12 +27,13 @@ every number in it from this repo, with no key. The open-model evaluations ran o
 - **On databases never seen in training** (lenient scoring), the fine-tuned 27B is ahead of gpt-oss-120b on Spider dev
   (76.0% vs 69.2%) and level on BIRD dev (53.2% vs 51.6%) and manufacturing (53.8% vs 50.7%). Fine-tuning adds 7 to
   19 points on each.
-- **The glossary is the biggest lever:** gpt-oss-120b goes from 82.1% to 99.1% accuracy with it.
+- **The glossary is the biggest lever:** gpt-oss-120b goes from 82.1% to 99.1% accuracy with it, Claude Haiku 5.5
+  from 65.8% to 84.6% (answer contained); without it both read 「2024年度」 as the calendar year.
 - **A closed model on the same harness,** Claude Haiku 5.5 through Claude Code: 80.1% on the factory test with the
   answer contained (2.8% with exact columns: it adds columns) and 24.5% automated safely, behind both open
   configurations on every test set (p < 0.0001). The SQL its answers state is right 95.1% of the time, but it checks
-  its work after answering and the harness scores the last query that returned rows. 3,415 questions × 3 samples,
-  $18.81 at Anthropic's list prices.
+  its work after answering and the harness scores the last query that returned rows. 3,532 questions × 3 samples,
+  $19.29 at Anthropic's list prices.
 
 The Japanese translation of BIRD made for the training data is public:
 [ronantakizawa/BIRD-SQL-Japanese](https://huggingface.co/datasets/ronantakizawa/BIRD-SQL-Japanese).
@@ -72,7 +73,7 @@ every configuration's monthly saving updates from the results:
 | `make demo` | the live console on http://localhost:8501 | `.env`, W&B Inference credit | about $0.0008 a question with gpt-oss-120b |
 | `scripts/run_eval.py` | one evaluation: a model on a test set, logged to W&B and Weave | `.env`, credit | about $0.10 for the factory test with gpt-oss-120b |
 | `scripts/pipeline_coreweave.sh` | every open-model evaluation in the report | `.env`, credit, `make test-dbs` | $87.54 at list prices, several hours |
-| `scripts/pipeline_claude_code.sh` | the closed-model comparison: Claude Haiku 5.5 through Claude Code | `claude` signed in, `.env`; `unseen` also `make test-dbs` | your Claude plan's usage (no API key): 3,415 questions, $18.81 at Anthropic's list prices; about 10 min, 2 h more with `unseen` |
+| `scripts/pipeline_claude_code.sh` | the closed-model comparison: Claude Haiku 5.5 through Claude Code | `claude` signed in, `.env`; `unseen` also `make test-dbs` | your Claude plan's usage (no API key): 3,532 questions, $19.29 at Anthropic's list prices; about 15 min, 2 h more with `unseen` |
 | `make v3-sources` | the public inputs of the training mix (about 240 MB) | nothing | free |
 | `make test-dbs` | the Spider and BIRD test databases into `~/v3db` (1.7 GB) | nothing | free |
 | `scripts/train_sft_serverless.py` | fine-tunes Qwen3.8-27B on Serverless SFT | `.env`, W&B Training credit | about $4.60, 1 h 43 min plus queueing |

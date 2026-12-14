@@ -27,6 +27,7 @@ Run directly, it only makes a local preview, in two environments (see preview())
   vlc/bin/python scripts/report_figures.py --render FIGS.json --out DIR   # one PNG per figure
 """
 import json
+import math
 import re
 import statistics
 from pathlib import Path
@@ -80,7 +81,7 @@ BIG0_RUNS, THINK_RUNS = "gpt-oss-120b-n3", "qwen3.8-27b-think-glossary-n3"
 # (scripts/pipeline_claude_code.sh, Dec 12, 2026). It adds columns to most answers, so on the factory test it is scored
 # with the answer contained (results/lenient/, rescore_lenient.py); gpt-oss-120b + glossary and the fine-tuned 27B score
 # the same under both rules, run by run (build_deck_report.check() verifies it)
-HAIKU_RUNS = "claude-haiku-5-5-glossary-n3"
+HAIKU_RUNS, HAIKU0_RUNS = "claude-haiku-5-5-glossary-n3", "claude-haiku-5-5-n3"  # with and without the glossary
 HAIKU_NOTE = "Claude Haiku 5.5: answer contained (it adds columns)"  # the charts that score it so say it
 
 
@@ -414,7 +415,7 @@ def fig_benchmark(d: dict) -> Fig:
     """The benchmark: one stacked bar per configuration that splits all questions into safe automation, wrong and
     escalated (they add up to 100%), means of runs with the guardrail on. A row's note (Claude Haiku 5.5's scoring rule)
     follows its wrong share under the bar."""
-    f = Fig(1000, 322)
+    f = Fig(1000, 376)
     segs = [("safe automation", V31), ("wrong", WRONG), ("escalated to an analyst", ESCALATED)]
     legend(f, 236, 10, segs)
     label_w, top, rh = 236, 36, 54  # the label column's width, the first row's top, the row height
@@ -507,38 +508,47 @@ def fig_safe_runs(d: dict) -> Fig:
     return f
 
 
+def p_text(p: float) -> str:
+    """A p value as the report's text writes it: p < 0.0001, else one significant digit below 0.01 (p = 0.0003), else
+    two decimals (p = 0.58)."""
+    if p < 0.0001:
+        return "p < 0.0001"
+    return f"p = {p:.{-math.floor(math.log10(p))}f}" if p < 0.01 else f"p = {p:.2f}"
+
+
 def fig_glossary(d: dict) -> Fig:
-    """The glossary's effect on gpt-oss-120b, first run without and with it: accuracy per question category (left), two
-    tiles for overall accuracy (with the paired test's p) and safe automation, and where the gain comes from."""
-    f = Fig(1000, 320)
-    g = d["glossary"]
+    """The glossary's effect, each model's first run without and with it: gpt-oss-120b (top) and Claude Haiku 5.5
+    (below, scored with the answer contained). Per row: accuracy per question category (left), and two tiles, overall
+    accuracy (with the paired test's p) and safe automation."""
+    f = Fig(1000, 520)
     cats = ["年度\n(fiscal yr)", "四半期\n(quarter)", "上期/下期\n(half yr)", "令和\n(era)", "calendar\nyear", "rate",
             "top-3"]
     keys = ["fiscal_year", "quarter", "half_year", "reiwa", "calendar_year", "rate", "topk"]
     series = [("no glossary", OFF), ("with the glossary", ON)]
-    val = {(c, s): g["by_category"][s][k] for c, k in zip(cats, keys) for s, _ in series}
-    vbars(f, 0, 0, 690, 320, cats, series, val, lambda v: f"{v:.0f}%", vmax=100,
-          title="gpt-oss-120b accuracy by category (first run of each)")
-    p = f"{g['p']:.0e}".replace("e-0", "e-")  # one significant digit, short exponent: 3e-05 → 3e-5
-    # the tiles and the note right of the bars (x = 724, 276 wide)
-    tile(f, 724, 16, 276, 110, f"{g['acc'][0]:.1f}% → {g['acc'][1]:.1f}%",
-         f"overall accuracy (+{g['acc'][1] - g['acc'][0]:.1f} points)\np = {p}", NAVY, SKY)
-    tile(f, 724, 138, 276, 110, f"{g['safe'][0]:.1f}% → {g['safe'][1]:.1f}%", "safe automation (guardrail on)",
-         HILITE, WHITE)
-    f.text(724, 268, "Most of the gain is 年度 and 四半期:\nwithout the glossary, 「2024年度」\nreads as the calendar year.",
-           size=12.5, color=INK2, lh=18)
+    rows = (("big", f"{NBIG} accuracy by category (exact columns, first run of each)"),
+            ("haiku", f"{NHAIKU} accuracy by category (answer contained, first run of each)"))
+    for i, (key, title) in enumerate(rows):  # a row 250 tall, 20 apart
+        g, y = d["glossary"][key], i * 270
+        val = {(c, s): g["by_category"][s][k] for c, k in zip(cats, keys) for s, _ in series}
+        vbars(f, 0, y, 690, 250, cats, series, val, lambda v: f"{v:.0f}%", vmax=100, title=title)
+        gain = g["acc"][1] - g["acc"][0]
+        # the tiles right of the bars (x = 724, 276 wide)
+        tile(f, 724, y + 16, 276, 104, f"{g['acc'][0]:.1f}% → {g['acc'][1]:.1f}%",
+             f"overall accuracy ({gain:+.1f} points)\n{p_text(g['p'])}", NAVY, SKY)
+        tile(f, 724, y + 134, 276, 104, f"{g['safe'][0]:.1f}% → {g['safe'][1]:.1f}%", "safe automation (guardrail on)",
+             HILITE, WHITE)
     return f
 
 
 def fig_guard_effect(d: dict) -> Fig:
     """What the guardrail adds. Left: safe automation at the 1% limit with confidence only and with the guardrail,
-    for four configurations (Claude Haiku 5.5 with the answer contained). Right, over the runs that meet the limit: the answers confidence alone would send out
+    for five configurations (Claude Haiku 5.5's with the answer contained). Right, over the runs that meet the limit: the answers confidence alone would send out
     that the guardrail blocked, wrong (prevented) or right (false alarms), and the wrong ones it let through (missed:
     an error other than the period)."""
     f = Fig(1000, 300)
     cats = ["gpt-oss-120b\nno glossary", "gpt-oss-120b\n+ glossary", "fine-tuned 27B\n+ glossary",
-            "Claude Haiku 5.5\n+ glossary"]
-    keys = ["big0", "big", "v31", "haiku"]
+            "Claude Haiku 5.5\nno glossary", "Claude Haiku 5.5\n+ glossary"]
+    keys = ["big0", "big", "v31", "haiku0", "haiku"]
     series = [("confidence only", OFF), ("+ the guardrail", ON)]
     val = {(c, s): d["guard"]["auto"][k][i] for c, k in zip(cats, keys) for i, (s, _) in enumerate(series)}
     vbars(f, 0, 0, 600, 300, cats, series, val, pct, vmax=100, title="Safe automation at the 1% wrong limit")
@@ -688,13 +698,14 @@ def numbers(results: Path = RESULTS) -> dict:
     a = load_assumptions(ROOT / "business_assumptions.json")  # volume, analyst time and pay, the 1% wrong limit
     from ja_sql.models import load_prices, price_for
 
-    s31, big, base, big0, hk = FT_RUNS, BIG_RUNS, BASE_RUNS, BIG0_RUNS, HAIKU_RUNS
-    # each configuration's records per run (results/<name>_t0..t2.jsonl); gpt-oss without the glossary ran once;
-    # Claude Haiku 5.5's scored with the answer contained (results/lenient/: the same records, tokens and timings, with
-    # correct re-scored)
+    s31, big, base, big0, hk, hk0 = FT_RUNS, BIG_RUNS, BASE_RUNS, BIG0_RUNS, HAIKU_RUNS, HAIKU0_RUNS
+    # each configuration's records per run (results/<name>_t0..t2.jsonl); gpt-oss and Claude Haiku 5.5 without the
+    # glossary ran once; Claude Haiku 5.5's scored with the answer contained (results/lenient/: the same records, tokens
+    # and timings, with correct re-scored)
     runs = {k: [read_jsonl(results / f"{k}_t{t}.jsonl") for t in range(3)] for k in (s31, big, base)}
     runs[big0] = [read_jsonl(results / f"{big0}_t0.jsonl")]
     runs[hk] = [read_jsonl(results / "lenient" / f"{hk}_t{t}.jsonl") for t in range(3)]
+    runs[hk0] = [read_jsonl(results / "lenient" / f"{hk0}_t0.jsonl")]
 
     def acc(recs):  # execution accuracy, %
         return 100 * sum(r["correct"] for r in recs) / len(recs)
@@ -711,12 +722,13 @@ def numbers(results: Path = RESULTS) -> dict:
     d = {"benchmark": []}
     for name, k in (("gpt-oss-120b + glossary", big), ("gpt-oss-120b, no glossary", big0),
                     ("fine-tuned 27B + glossary", s31), ("27B, not fine-tuned, + glossary", base),
-                    (f"{NHAIKU} + glossary", hk)):
+                    (f"{NHAIKU} + glossary", hk), (f"{NHAIKU}, no glossary", hk0)):
         cs = [chosen(r) for r in runs[k]]
         d["benchmark"].append((name, {"auto": mean([100 * c["automation_rate"] for c in cs]),
                                       "wrong": mean([100 * c["wrong_rate"] for c in cs]),
                                       "esc": mean([100 * c["escalation_rate"] for c in cs]),
-                                      "note": "scored with the answer contained: it adds columns" if k == hk else ""}))
+                                      "note": "scored with the answer contained: it adds columns"
+                                      if k in (hk, hk0) else ""}))
     # fig_factory_runs and fig_safe_runs: accuracy and safe automation per run
     d["acc_runs"] = {"v31": [acc(r) for r in runs[s31]], "big": [acc(r) for r in runs[big]],
                      "haiku": [acc(r) for r in runs[hk]]}
@@ -740,27 +752,30 @@ def numbers(results: Path = RESULTS) -> dict:
                 "grounded": 100 * mean([r["grounded"] for r in regrounded]),
                 "tokens": mean([r["input_tokens"] + r["output_tokens"] for r in recs]),
                 "seconds": mean([r["latency_s"] for r in recs])}
-    # fig_glossary: gpt-oss-120b's first run without (g0) and with (g1) the glossary; accuracy per question category
-    g0, g1 = runs[big0][0], runs[big][0]
-    by = {}
-    for label, recs in (("no glossary", g0), ("with the glossary", g1)):
-        cat: dict[str, list] = {}
-        for r in recs:
-            cat.setdefault(r["category"], []).append(r["correct"])
-        by[label] = {k: 100 * sum(v) / len(v) for k, v in cat.items()}
-    # p: McNemar's exact test pairs the two runs question by question (same ids, same order) and counts only the
-    # questions exactly one of them got right
-    ids = sorted(r["id"] for r in g0)
-    c0, c1 = {r["id"]: r["correct"] for r in g0}, {r["id"]: r["correct"] for r in g1}
-    d["glossary"] = {"by_category": by, "acc": (acc(g0), acc(g1)),
-                     "safe": (100 * chosen(g0)["automation_rate"], 100 * chosen(g1)["automation_rate"]),
-                     "p": mcnemar_exact([c0[i] for i in ids], [c1[i] for i in ids])["p_value"]}
+    # fig_glossary: each model's first run without (g0) and with (g1) the glossary; accuracy per question category
+    def glossary_effect(g0: list[dict], g1: list[dict]) -> dict:
+        by = {}
+        for label, recs in (("no glossary", g0), ("with the glossary", g1)):
+            cat: dict[str, list] = {}
+            for r in recs:
+                cat.setdefault(r["category"], []).append(r["correct"])
+            by[label] = {k: 100 * sum(v) / len(v) for k, v in cat.items()}
+        # p: McNemar's exact test pairs the two runs question by question (same ids, same order) and counts only the
+        # questions exactly one of them got right
+        ids = sorted(r["id"] for r in g0)
+        c0, c1 = {r["id"]: r["correct"] for r in g0}, {r["id"]: r["correct"] for r in g1}
+        return {"by_category": by, "acc": (acc(g0), acc(g1)),
+                "safe": (100 * chosen(g0)["automation_rate"], 100 * chosen(g1)["automation_rate"]),
+                "p": mcnemar_exact([c0[i] for i in ids], [c1[i] for i in ids])["p_value"]}
+
+    d["glossary"] = {"big": glossary_effect(runs[big0][0], runs[big][0]),
+                     "haiku": glossary_effect(runs[hk0][0], runs[hk][0])}
     # fig_guard_effect: per configuration, mean safe automation with the guardrail off and on. Summed over the runs
     # that meet the 1% limit: what the guardrail did to the answers confidence alone would send out at that run's
     # threshold (records keep the guardrail's verdict even with it off, so both are scored from the same run)
     effect = {"prevented": 0, "false_alarms": 0, "missed": 0}
     auto = {}
-    for key, k in (("big0", big0), ("big", big), ("v31", s31), ("haiku", hk)):
+    for key, k in (("big0", big0), ("big", big), ("v31", s31), ("haiku0", hk0), ("haiku", hk)):
         off = mean([100 * chosen(r, "off")["automation_rate"] for r in runs[k]])
         on = mean([100 * chosen(r)["automation_rate"] for r in runs[k]])
         auto[key] = (off, on)
@@ -910,9 +925,9 @@ FIGURES = {"fig_training": (fig_training, False),
 # (draw_all() checks every figure against its entry)
 SIZES = {"fig_training": (1000, 590), "fig_agreement": (1000, 150),
          "fig_guardrail": (1000, 372),
-         "fig_training_run": (1000, 180), "fig_benchmark": (1000, 322), "fig_factory_runs": (1000, 300),
+         "fig_training_run": (1000, 180), "fig_benchmark": (1000, 376), "fig_factory_runs": (1000, 300),
          "fig_unseen": (1000, 320), "fig_compare": (1000, 480), "fig_safe_runs": (1000, 290),
-         "fig_glossary": (1000, 320),
+         "fig_glossary": (1000, 520),
          "fig_guard_effect": (1000, 300), "fig_cost": (1000, 250), "fig_case": (1000, 250), "fig_cards": (1000, 200),
          "fig_data_sources": (1000, 352)}
 

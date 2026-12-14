@@ -672,6 +672,37 @@ def check() -> None:
                 [len(h_ungrounded), sum(h_cat[r["id"]] == "quarter" for r in h_ungrounded)], 0),
                ("haiku, compare run 1, factory: tokens a question (thousands); seconds a question", [30.2, 8.8],
                 [per_q(H, "", tokens) / 1000, per_q(H, "", lambda r: r["latency_s"])], pct)]
+    # Claude Haiku 5.5 without the glossary: one run, as gpt-oss-120b's (run_eval.py without --glossary), scored with
+    # the answer contained; its glossary effect is measured against its first glossary run, as gpt-oss's
+    h0, h0_strict = lenient(f"{F.HAIKU0_RUNS}_t0"), rows(f"{F.HAIKU0_RUNS}_t0")
+
+    def paired_p(x: list[dict], y: list[dict]) -> float:  # McNemar on two runs of the same questions, by id
+        a_, b_ = {r["id"]: r["correct"] for r in x}, {r["id"]: r["correct"] for r in y}
+        return mcnemar_exact([a_[i] for i in sorted(a_)], [b_[i] for i in sorted(a_)])["p_value"]
+
+    h0_on = summarize(h0, a, guard="mismatch")["chosen"]
+    qmiss = [r for run in hk for r in run if r["category"] == "quarter" and not r["correct"]]
+    fy0_wrong = [r for r in h0 if r["category"] == "fiscal_year" and not r["correct"]]
+    checks += [("haiku without the glossary: accuracy, answer contained and exact columns; with it, run 1",
+                [65.8, 1.7, 84.6], [acc(h0), acc(h0_strict), acc(hk[0])], pct),
+               ("the glossary's paired p: Claude Haiku 5.5's run 1", [0.0003], [paired_p(h0, hk[0])], 0.00005),
+               ("the glossary's paired p: gpt-oss's run 1, below 0.0001", [0], [paired_p(no_g, with_g)], 0.0001),
+               ("haiku, 年度 right without, with the glossary; 四半期 without, with (run 1); gpt-oss 四半期 with it",
+                [43, 100, 42, 53, 100], [by_cat(h0, "fiscal_year"), by_cat(hk[0], "fiscal_year"), by_cat(h0, "quarter"),
+                                         by_cat(hk[0], "quarter"), by_cat(with_g, "quarter")], 0.5),
+               ("haiku without the glossary: wrong 年度 answers; of them, the guardrail's period mismatch", [8, 6],
+                [len(fy0_wrong), sum(r["guard_verdict"] == "mismatch" for r in fy0_wrong)], 0),
+               ("haiku without the glossary: safe automation, confidence only, + the guardrail; exact columns", [0.0, 14.5, 0.0],
+                [safe_of(h0, "off"), safe_of(h0), safe_of(h0_strict)], pct),
+               ("haiku without the glossary: wrong agreed answers the guardrail blocked; the threshold", [3, 1.0],
+                [guard_effect(h0, threshold=h0_on["threshold"], guard="mismatch")["prevented"], h0_on["threshold"]], 0),
+               ("haiku's glossary runs: quarter misses over 3 runs; of them, the wrong period (the guardrail's mismatch)",
+                [63, 6], [len(qmiss), sum(r["guard_verdict"] == "mismatch" for r in qmiss)], 0),
+               ("the factory test: every quarter question asks for downtime by cause, and no other asks by cause", [1, 1],
+                [all("原因" in r["question"] and "停止" in r["question"] for r in hk[0] if r["category"] == "quarter"),
+                 not any("原因" in r["question"] for r in hk[0] if r["category"] != "quarter")], 0),
+               ("gpt-oss without the glossary automates the same under both rules", [1],
+                [safe_of(no_g) == safe_of(lenient(f"{F.BIG0_RUNS}_t0"))], 0)]
     # A group fails when any number is off by more than its tolerance (the 1e-9 absorbs float error), or when it
     # recomputes a different count of numbers than the text states (zip alone would compare the shorter list only)
     bad =[(label, want, [round(g, 4) for g in got]) for label, want, got, tol in checks
@@ -930,7 +961,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Evaluate:** Weave evaluations of 117 held-out questions, 3 runs each, scored by executing the SQL, the open models served by W&B Inference and Claude Haiku 5.5 through Claude Code; measured as safe automation and monthly saving
 - **Guard:** escalate (hand the question to an analyst instead of answering) when the 3 samples disagree, or when they agree on the wrong 年度 period (the 年度 guardrail)
 - **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions (97.7% vs 98.6%, p = 0.58) and beats Claude Haiku 5.5 on this harness (80.1%); fine-tuning takes the same 27B from 86.0% and no safe automation to 88.0% answered automatically and correctly.
-- **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%)"""),
+- **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%); Claude Haiku 5.5, from 0.0% to 24.5%"""),
         # 4
         h2("Why this project, and how it's measured"),
         md("""- **The aim:** demo a problem a likely CoreWeave customer has, and show how I can solve it with CoreWeave's tools, and what those tools bring
@@ -970,11 +1001,12 @@ def blocks(fig_run: str, preset: str) -> list:
 - **令和 (Reiwa), the imperial era:** 令和N年 is the year 2018 + N, so 令和7年 is 2025
 - **年 alone, the calendar year:** 「2025年」 without 度 is January to December
 - **Rates:** answered as a decimal (0.0312), not a percentage"""),
-        callout("Why it matters: off the shelf, gpt-oss-120b reads 「2024年度」 as the calendar year and gets 57% of 年度 "
-                "questions right; with these six lines, 100%, and 82.1% → 99.1% overall (Part 2: the biggest lever). "
+        callout("Why it matters: off the shelf, gpt-oss-120b and Claude Haiku 5.5 read 「2024年度」 as the calendar year "
+                "and get 57% and 43% of 年度 questions right; with these six lines, both 100%, and overall 82.1% → "
+                "99.1% and, with the answer contained, 65.8% → 84.6% (Part 2: the biggest lever). "
                 "What the glossary can't guarantee, the guardrail checks (two sections on)."),
         note("In the prompt the six rules are written in Japanese (src/ja_sql/agent.py, GLOSSARY). Accuracy: the factory "
-             "test, gpt-oss-120b's first run without and with the glossary."),
+             "test, each model's first run without and with the glossary (Claude Haiku 5.5 with the answer contained)."),
         # 10
         h2("Confidence = agreement of 3 samples"),
         p("Each question is answered 3 times, independently (temperature 0.7). The answer goes out when the samples "
@@ -1051,8 +1083,8 @@ def blocks(fig_run: str, preset: str) -> list:
            "evaluation runs side by side, grouped by configuration (business outcome, the guardrail, latency and "
            "errors)."]),
         note("Claude Haiku 5.5 is scored with the answer contained (the right columns among its columns): it adds "
-             "columns to most answers, and with exact columns it automates 0.0%. gpt-oss-120b and the fine-tuned 27B "
-             "score the same under both rules, run by run."),
+             "columns to most answers, and with exact columns it automates 0.0%, with or without the glossary. "
+             "gpt-oss-120b and the fine-tuned 27B automate the same under both rules, run by run."),
         # 18
         h2("A fine-tuned 27B matches gpt-oss-120b at a quarter of the size; Claude Haiku 5.5 trails both"),
         chart("fig_factory_runs"),
@@ -1112,15 +1144,20 @@ def blocks(fig_run: str, preset: str) -> list:
         # 21
         h2("The glossary is the biggest lever"),
         chart("fig_glossary"),
-        note("Glossary: 6 lines in the system prompt (年度, halves, quarters, 令和, calendar year, rates)."),
+        md("""- **gpt-oss-120b:** 82.1% → 99.1% (p < 0.0001); 年度 57% → 100% and 四半期 75% → 100%
+- **Claude Haiku 5.5 (answer contained):** 65.8% → 84.6% (p = 0.0003); 年度 43% → 100%. Its 四半期 bars barely move (42% → 53%): only 6 of its 63 quarter misses over 3 runs have the wrong period. Those questions ask for downtime by cause, and it often answers with one total, or ends on a check query, the one scored"""),
+        note("Glossary: 6 lines in the system prompt (年度, halves, quarters, 令和, calendar year, rates). Each model "
+             "ran once without it, so each row compares first runs."),
         # 22
         h2("What the guardrail did"),
         chart("fig_guard_effect"),
-        note("Totals over these configurations' factory runs that meet the 1% limit. Without the glossary gpt-oss misreads "
-             "periods, and the guardrail is what makes it safe (0.0% → 47.9%). With the glossary it still blocked 2 "
+        note("Totals over these configurations' factory runs that meet the 1% limit. Without the glossary gpt-oss and "
+             "Claude Haiku 5.5 misread periods, and the guardrail is what makes them safe (0.0% → 47.9% and 0.0% → "
+             "14.5%: it blocked 2 and 3 wrong answers all 3 samples agreed on). With the glossary it still blocked 2 "
              "wrong gpt-oss answers (misread quarters), which lets gpt-oss answer on a 2-of-3 majority: 91.7% → 98.6%. "
              "For the fine-tuned 27B it had nothing to block (88.0% either way): it stays on as the safety net. Nor for "
-             "Claude Haiku 5.5 (24.5% either way, answer contained): its one wrong answer that all 3 samples agreed on "
+             "Claude Haiku 5.5 with the glossary (24.5% either way, answer contained): its one wrong answer that all 3 "
+             "samples agreed on "
              "wasn't a period error."),
         # added: the signals on live traffic, what each scores and when someone looks (signals_table()), and what the
         # traffic of Dec 14 showed against the truth (every number checked in check())
@@ -1195,7 +1232,7 @@ def blocks(fig_run: str, preset: str) -> list:
         *part("Design decisions", "The bets this project made, and what each one bought"),
         h2("The bets: what we decided, and what each one bought"),
         md("""- **Score by running the SQL, not by asking a model:** text-to-SQL has an answer key, so every evaluation re-runs the answer's SQL and the gold SQL and compares the rows. LLM judges only watch live traffic, where there is no key, and only after a check against the key
-- **Fix the cheapest thing first:** six lines of business-calendar rules in the prompt took gpt-oss-120b from 57% to 100% on 年度 questions, and from 82.1% to 99.1% overall: the project's biggest lever
+- **Fix the cheapest thing first:** six lines of business-calendar rules in the prompt took gpt-oss-120b from 57% to 100% on 年度 questions, and from 82.1% to 99.1% overall: the project's biggest lever. Claude Haiku 5.5 too: 43% to 100% on 年度, 65.8% to 84.6% overall
 - **Escalate instead of guessing:** an answer goes out only when its 3 samples agree; otherwise an analyst gets the question. With the glossary and the guardrail, gpt-oss-120b goes from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351. It keeps a weaker model safe too: Claude Haiku 5.5, right on 80.1% of the questions, also sends 1 wrong answer in 351, as it escalates three quarters of them
 - **A rule where a rule will do:** the 年度 guardrail is code, not a model, so it costs nothing per call. It blocked the 2 wrong answers gpt-oss-120b's 2-of-3 majorities would have sent, which is what lets it answer on a majority: 91.7% → 98.6%
 - **Tools, not a schema in the prompt:** three read-only tools (list_tables, get_schema, run_sql), so the same harness serves any database and any model; Claude Haiku 5.5 got the same three over MCP
