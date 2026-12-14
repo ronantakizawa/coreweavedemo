@@ -72,14 +72,6 @@ GLOSS = {"2025年度の日用品の返品数は合計でいくつ？":
          "テーブルの CREATE 文とサンプル3行を返す。": "a table's CREATE statement and 3 sample rows",
          "読み取り専用で SQLite の SELECT を実行し、最大20行を返す。": "runs a read-only SELECT, up to 20 rows"}
 CUT = 120  # the training row's tool results are cut at this many characters, with "…"
-# The two models on their own GPUs (prices_gpu.json): a W&B table in the figures run, one way to run them a line
-GPU_TABLE = "gpu_costs"
-GPU_COLUMNS = ["Where", "Fine-tuned 27B (8-bit, 31 GB)", "gpt-oss-120b (4-bit, 65 GB)", "Cheaper"]
-# The factory database the test asks about, as a table in the figures run: one line per database table. The
-# English names are written in: a table missing from SCHEMA_GLOSS stops the build.
-SCHEMA_TABLE, SCHEMA_COLUMNS = "factory_schema", ["Table", "Rows", "Columns", "Holds"]
-SCHEMA_GLOSS = {"工場": "plants", "製品": "products", "生産実績": "production", "設備": "equipment",
-                "停止記録": "downtime"}
 # The closed-model comparison as a table in the figures run: Claude Haiku 5.5 and the two open configurations it is
 # compared with, one line each (closed_table())
 CLOSED_TABLE = "open_vs_closed"
@@ -373,6 +365,10 @@ def check() -> None:
     q = a["questions_per_month"]
     checks += [("GPU: one CoreWeave GPU all month, $: fine-tuned 27B (L40), gpt-oss (A100)", [1935, 3095],
                 [month["v31"], month["big"]], 0.5),
+               ("GPU: CoreWeave's price an hour, $: L40, A100", [2.65, 4.24],
+                [cw[on["v31"]["coreweave"]], cw[on["big"]["coreweave"]]], 0.005),
+               ("GPU: the card on-prem, ¥: RTX PRO 5000 48 GB, RTX PRO 6000 Max-Q", [1388000, 2498000],
+                [card["v31"], card["big"]], 0.5),
                ("GPU: the fine-tuned 27B cheaper by: CoreWeave, the card on-prem, the 72 GB card for gpt-oss",
                 [1.6, 1.8, 1.3], [month["big"] / month["v31"], card["big"] / card["v31"],
                                   jp["RTX PRO 5000 Blackwell 72 GB"] / card["v31"]], 0.05),
@@ -657,15 +653,13 @@ def ensure_preset(api) -> str:
         return f"{ENTITY}/{name}"  # the ID create_custom_chart returns
 
 
-def log_figures(figs: dict, schema: list[list], closed: list[list], compare: list[list], signals: list[list],
-                gpu: list[list], resume: str | None = None) -> str:
+def log_figures(figs: dict, closed: list[list], compare: list[list], signals: list[list],
+                resume: str | None = None) -> str:
     """Log each figure as a table in the run's summary, where the report's charts read it (summaryTable): logging
-    a table to the history doesn't put it in the summary. The factory schema (factory_schema(), one database table a
-    line), the closed-model comparison (closed_table(), one configuration a line), the two ways to compare evaluations
-    (compare_table(), one side a line), the signals on live traffic (signals_table(), one signal a line), the GPU
-    costs (gpu_table(), one way to run the models a line) and the scoring rules (SCORING_RULES, one rule a line) go in
-    as tables of their own, which the report shows as W&B table panels. With resume, update that run instead of
-    starting one."""
+    a table to the history doesn't put it in the summary. The closed-model comparison (closed_table(), one
+    configuration a line), the two ways to compare evaluations (compare_table(), one side a line), the signals on live
+    traffic (signals_table(), one signal a line) and the scoring rules (SCORING_RULES, one rule a line) go in as tables
+    of their own, which the report shows as W&B table panels. With resume, update that run instead of starting one."""
     import wandb
     from report_figures import COLUMNS
     # A new run, or with resume that run again (resume="must": fail rather than start a new run if the ID doesn't
@@ -676,11 +670,9 @@ def log_figures(figs: dict, schema: list[list], closed: list[list], compare: lis
                      config={"figures": sorted(figs), "drawn_by": "scripts/report_figures.py", "preset": preset_name()})
     # each figure's shapes under its key (the panel's tableKey)
     run.summary.update({k: wandb.Table(columns=COLUMNS, data=f.table()) for k, f in figs.items()})
-    run.summary[SCHEMA_TABLE] = wandb.Table(columns=SCHEMA_COLUMNS, data=schema)
     run.summary[CLOSED_TABLE] = wandb.Table(columns=CLOSED_COLUMNS, data=closed)
     run.summary[COMPARE_TABLE] = wandb.Table(columns=COMPARE_COLUMNS, data=compare)
     run.summary[SIGNALS_TABLE] = wandb.Table(columns=SIGNALS_COLUMNS, data=signals)
-    run.summary[GPU_TABLE] = wandb.Table(columns=GPU_COLUMNS, data=gpu)
     run.summary[SCORING_TABLE] = wandb.Table(columns=SCORING_COLUMNS, data=SCORING_RULES)
     run.finish()  # uploads everything; the server's copy of the summary catches up later (wait_for_tables())
     return run.id
@@ -784,66 +776,6 @@ def signals_table() -> list[list]:
     ]
 
 
-def gpu_table() -> list[list]:
-    """The two models on their own GPUs (prices_gpu.json) as table lines: a month of the cheapest CoreWeave GPU each
-    fits on, at its single-GPU inference price; the cheapest card on sale in Japan that holds each; and, to compare, a
-    month of this customer's questions on W&B Inference (each record's cost_usd averaged over the 3 factory runs, as
-    check() computes it)."""
-    from ja_sql.business import load_assumptions
-    g = json.loads((ROOT / "prices_gpu.json").read_text())
-    cw, jp, on, h = g["coreweave"], g["onprem_jpy"], g["runs_on"], g["hours_per_month"]
-    q = load_assumptions(ROOT / "business_assumptions.json")["questions_per_month"]
-    cost = {k: sum(r["cost_usd"] for t in range(3) for r in read_jsonl(RESULTS / f"{m}_t{t}.jsonl"))
-            / (3 * len(read_jsonl(RESULTS / f"{m}_t0.jsonl"))) for k, m in (("v31", S31), ("big", BIG))}
-    gpu = {k: on[k]["coreweave"] for k in ("v31", "big")}  # the CoreWeave GPU each runs on
-    month = {k: cw[gpu[k]] * h for k in ("v31", "big")}
-    card = {k: jp[on[k]["onprem"]] for k in ("v31", "big")}
-
-    def usd(v: float) -> str:  # whole dollars, halves rounded up ($1,934.50 is $1,935)
-        return f"${int(v + 0.5):,}"
-
-    def name(k: str) -> str:  # the card's name without "Blackwell": RTX PRO 5000 48 GB
-        return on[k]["onprem"].replace(" Blackwell", "")
-    return [[f"CoreWeave: one GPU all month ({h} h)", f"{gpu['v31']}: {usd(month['v31'])} (${cw[gpu['v31']]:.2f}/h)",
-             f"{gpu['big']}: {usd(month['big'])} (${cw[gpu['big']]:.2f}/h)",
-             f"fine-tuned 27B, {month['big'] / month['v31']:.1f}×"],
-            ["On-prem: the card, on sale in Japan (tax included)", f"{name('v31')}: ¥{card['v31']:,}",
-             f"{name('big')}: ¥{card['big']:,}", f"fine-tuned 27B, {card['big'] / card['v31']:.1f}×"],
-            [f"W&B Inference, per token: {q:,} questions a month", f"${cost['v31'] * q:.2f}", f"${cost['big'] * q:.2f}",
-             f"gpt-oss-120b, {cost['v31'] / cost['big']:.0f}×"]]
-
-
-def factory_schema() -> list[list]:
-    """The factory database the test asks about (data/factory.db, from make data), one line per table: its name, row
-    count, columns and what it holds, all read from the database itself."""
-    import sqlite3
-    db = sqlite3.connect(f"file:{ROOT / 'data' / 'factory.db'}?mode=ro", uri=True)  # read-only; a missing file fails
-    one = lambda sql: db.execute(sql).fetchall()  # noqa: E731
-    plants = [n for (n,) in one('SELECT "工場名" FROM "工場" ORDER BY "工場ID"')]
-    kinds = one('SELECT "製品区分", COUNT(*) FROM "製品" GROUP BY 1 ORDER BY MIN("製品ID")')
-    first, last = one('SELECT MIN("生産日"), MAX("生産日") FROM "生産実績"')[0]
-    fy = lambda d: int(d[:4]) - (int(d[5:7]) < 4)  # noqa: E731  (年度: a fiscal year starts in April)
-    per_plant = {n for (n,) in one('SELECT COUNT(*) FROM "設備" GROUP BY "工場ID"')}
-    machines = [n for (n,) in one('SELECT "設備名" FROM "設備" GROUP BY 1 ORDER BY MIN("設備ID")')]
-    stop_first, stop_last = one('SELECT MIN("停止日"), MAX("停止日") FROM "停止記録"')[0]
-    causes = [c for (c,) in one('SELECT "原因" FROM "停止記録" GROUP BY 1 ORDER BY COUNT(*) DESC')]
-    holds = {
-        "工場": ", ".join(plants) + ", with their prefectures",
-        "製品": f"{sum(n for _, n in kinds)} products in {len(kinds)} categories (製品区分): "
-               + ", ".join(f"{k} {n}" for k, n in kinds),
-        "生産実績": f"daily output (生産数) and defects (不良数) per plant and product, {first} to {last} "
-                 f"(fiscal {fy(first)} to {fy(last)})",
-        "設備": f"{'-'.join(map(str, sorted(per_plant)))} machines per plant: " + ", ".join(machines),
-        "停止記録": f"machine stops: date, minutes (停止分) and cause, {stop_first} to {stop_last}; causes: "
-                 + ", ".join(causes),
-    }
-    out = []
-    for (t,) in one("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid"):  # in creation order
-        columns = ", ".join(r[1] for r in db.execute(f'PRAGMA table_info("{t}")'))
-        out.append([f"{t} ({SCHEMA_GLOSS[t]})", one(f'SELECT COUNT(*) FROM "{t}"')[0][0], columns, holds[t]])
-    return out
-
-
 def wait_for_tables(run_id: str, keys: list[str], timeout_s: int = 600) -> None:
     """The panels read each table from the run's summary on the server, which catches up a few minutes after the run
     ends; don't publish a report whose figures would be empty."""
@@ -929,8 +861,8 @@ def blocks(fig_run: str, preset: str) -> list:
                             panels=panels, hide_run_sets=True)
 
     def row_table(key: str, lines: int):
-        """A table of the figures run (one log_figures() logs: the factory schema, the GPU costs, ...) as a W&B table
-        panel, tall enough for its lines."""
+        """A table of the figures run (one log_figures() logs: the two ways to compare evaluations, the signals on
+        live traffic, ...) as a W&B table panel, tall enough for its lines."""
         # about 34 px a line plus 120 px for the panel's header, in grid rows: at least 8, at most 14 (one screen)
         h = min(14, max(8, math.ceil((34 * lines + 120) / ROW_PX)))
         # WeavePanelSummaryTable shows a table from the run's summary ("Weave" names W&B's panel system here, not the
@@ -1050,7 +982,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Cost per question:** the AI cost of the 3 samples
 - **Monthly saving:** today − (escalated + wrong + AI)
 
-**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge), the open models served by W&B Inference (the closed model at the end of this part runs through Claude Code). Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with McNemar's test. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the harness asks again (up to twice)."""),
+**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge), the open models served by W&B Inference (the closed model at the end of this part runs through Claude Code). Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with a paired test on the same questions. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the harness asks again (up to twice)."""),
         # 11
         h2("年度 guardrail: agreeing on the wrong period escalates"),
         p("The failure confidence can't stop: when all 3 samples read 「2025年度」 (fiscal 2025: April 2025 to March "
@@ -1121,14 +1053,13 @@ def blocks(fig_run: str, preset: str) -> list:
         # unseen databases (19), safe automation per run (20), what the glossary (21) and the guardrail (22) add, the
         # signals on live traffic
         *part("Part 2: Evaluations and results", "The fine-tuned 27B against gpt-oss-120b, on the same questions"),
-        # added: what the test questions ask about, read from the database (factory_schema())
+        # added: what the test questions ask about
         h2("The factory database behind the test"),
         md("""- **What the questions ask about:** a synthetic SQLite database of a manufacturer, generated for this project with fixed seeds: plants, products, machines, daily production and machine downtime. The 117 test questions and the 27 probe phrasings ask about it
 - **Never in training:** besides Spider and BIRD, the training data uses a logistics database of the same shape (warehouses, goods, shipments, delivery vehicles, delays); the factory database stays out, so the test measures what carries over to a database the model was never trained on
 - **How the agent reads it:** through its three tools only: list_tables, get_schema (the CREATE statement and 3 sample rows) and run_sql (read-only, at most 20 rows). Table and column names are Japanese, as in a Japanese company's own database"""),
-        row_table(SCHEMA_TABLE, 5),
-        note("Read from data/factory.db when the report is published (scripts/make_data.py builds it; make data). The "
-             "fiscal year (年度) runs April to March."),
+        note("The database: data/factory.db, built by scripts/make_data.py (make data). The fiscal year (年度) runs "
+             "April to March."),
         # 17
         h2("Benchmark: which configuration to deploy"),
         chart("fig_benchmark"),
@@ -1145,11 +1076,11 @@ def blocks(fig_run: str, preset: str) -> list:
         # 18
         h2("A fine-tuned 27B matches gpt-oss-120b at a quarter of the size"),
         chart("fig_factory_runs"),
-        md("""- **A tie:** 97.7% vs 98.6%. Over the 3 runs, the fine-tuned 27B was right on 5 answers gpt-oss got wrong, and gpt-oss on 8 the 27B got wrong: McNemar p = 0.58
+        md("""- **A tie:** 97.7% vs 98.6%. Over the 3 runs, the fine-tuned 27B was right on 5 answers gpt-oss got wrong, and gpt-oss on 8 the 27B got wrong: p = 0.58
 - **On databases it never saw:** the fine-tuned 27B is ahead on Spider dev (+6.8 points, p < 0.0001) and level on manufacturing and BIRD dev (+3.0 and +1.6, p = 0.20 and 0.29)
 - **A quarter of the size, not of the cost:** 27B vs 117B parameters, but a dense 27B computes with all 27B for every token, where gpt-oss-120b uses 5.1B: 10× the price per question at W&B Inference rates (Part 3)
 - **What fine-tuning added:** the same 27B untrained scores 86.0% and can't automate at the 1% limit; fine-tuned, 97.7% and 88.0%. Thinking on doesn't help the untrained 27B: 81.2% in one run, so the LoRA is trained and served without it"""),
-        note("Paired McNemar test on the same questions, runs pooled (src/ja_sql/stats.py). Unseen databases: lenient "
+        note("p: a paired test on the same questions, runs pooled (src/ja_sql/stats.py). Unseen databases: lenient "
              "scoring, one run each."),
         # 19
         h2("Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on Spider dev, level on the other two"),
@@ -1161,7 +1092,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Why lenient scoring:** strict scoring counts extra columns as wrong. The fine-tuned 27B learned the benchmarks' answer format; gpt-oss and the untrained 27B didn't. Strict, on manufacturing, gpt-oss scores 30.4% and the fine-tuned 27B 52.9%; lenient (the gold rows appear in the answer), 50.7% and 53.8%. Lenient is the fair comparison, so the results above use it"""),
         callout("Fine-tuned on Spider and BIRD in Japanese, the 27B gains 7 to 19 points on every database it never saw, "
                 "and beats gpt-oss-120b, 4× its size, on Spider dev; on the other two they're level."),
-        note("One run per model per database (t0). Paired test = McNemar on the same questions (src/ja_sql/stats.py). "
+        note("One run per model per database (t0). p: a paired test on the same questions (src/ja_sql/stats.py). "
              "Lenient = the answer's columns, in some order, reproduce the gold rows exactly (scripts/rescore_lenient.py). "
              "BIRD is machine-translated."),
         # added: comparing evaluations in Weave, only on the same test (compare_table()), and the comparison page's
@@ -1236,8 +1167,8 @@ def blocks(fig_run: str, preset: str) -> list:
              "effort medium, its default temperature (the open models sample at 0.7); Claude Code adds a few lines of "
              "its own to our system prompt. Answer contained: scripts/rescore_lenient.py; the stated SQL (the SQL block "
              "the prompt asks for in each answer), re-scored from the Weave traces: scripts/rescore_stated.py. Cost: every "
-             "token at the list price ($0.10 / $0.50 per 1M input / output), as for the open models. Paired test: "
-             "McNemar on the same questions, runs pooled."),
+             "token at the list price ($0.10 / $0.50 per 1M input / output), as for the open models. p: a paired "
+             "test on the same questions, runs pooled."),
 
         # 23
         # Part 3: the AI cost per question (26), why choose the fine-tuned 27B anyway, and where the money is: analyst
@@ -1271,16 +1202,18 @@ def blocks(fig_run: str, preset: str) -> list:
         # added: the two models on their own GPUs, CoreWeave or on-prem (prices_gpu.json; every number checked in
         # check())
         h2("Running it on your own GPUs: CoreWeave or on-prem"),
-        row_table(GPU_TABLE, 3),
-        md("""- **The fine-tuned 27B needs half the memory:** in 8 bits its weights are 31 GB, so a 48 GB GPU holds them with room for its context; gpt-oss-120b's are 65 GB and need an 80 GB GPU, or a 96 GB card on-prem. In 16 bits (56 GB) the 27B would need the same class of GPU: the saving rests on 8-bit weights, which this project didn't evaluate
+        md("""- **On CoreWeave, the fine-tuned 27B is 1.6× cheaper:** a GPU all month (730 h) costs $1,935 (an L40 48 GB, $2.65 an hour) against $3,095 for gpt-oss-120b (an A100 80 GB, $4.24 an hour)
+- **On-prem, 1.8× cheaper:** the card that holds it costs ¥1,388,000 in Japan (an RTX PRO 5000 48 GB) against ¥2,498,000 for gpt-oss-120b's (an RTX PRO 6000 Max-Q 96 GB), tax included
+- **Why: half the memory:** in 8 bits the 27B's weights are 31 GB, so a 48 GB GPU holds them with room for its context; gpt-oss-120b's are 65 GB. In 16 bits (56 GB) the 27B would need the same class of GPU: the saving rests on 8-bit weights, which this project didn't evaluate
 - **What a company can buy:** RTX PRO workstation cards sell in ordinary shops in Japan and the US; server cards such as the L40S and H100 are sold by quote. The memory shortage has raised prices (the RTX PRO 6000's list price is up 87% since launch) and pushed lead times past 26 weeks. A gaming RTX 5090 is no shortcut: its 32 GB is too small, and NVIDIA's GeForce license excludes datacenter use. A DGX Spark desktop (128 GB, ¥1.55M) holds either model, but its slower memory suits gpt-oss-120b, which reads 5.1B parameters a token, better than the dense 27B
-- **At this volume, pay per token:** 1,000 questions a month is one every 44 minutes, so either model's GPU would sit idle almost all the time, and W&B Inference costs less than any GPU, rented or bought. Own GPUs pay off when data can't leave the company or the GPU stays busy, and a busy GPU favors gpt-oss-120b, whose 5.1B active parameters serve more questions an hour"""),
+- **At this volume, pay per token:** 1,000 questions a month is one every 44 minutes, so either model's GPU would sit idle almost all the time; on W&B Inference the month costs $0.82 with gpt-oss-120b and $8.12 with the fine-tuned 27B, less than any GPU, rented or bought. Own GPUs pay off when data can't leave the company or the GPU stays busy, and a busy GPU favors gpt-oss-120b, whose 5.1B active parameters serve more questions an hour"""),
         note("CoreWeave: single-GPU inference prices from coreweave.com/pricing (offered to its inference platform's "
              "customers), checked Dec 14, 2026; a month is 730 h. On-prem: the lowest prices on kakaku.com, tax "
              "included, checked Dec 14, 2026: the card alone, without the server, power or upkeep. The 72 GB RTX PRO "
              "5000 (¥1.80M, out of stock) would also hold gpt-oss-120b, more tightly (1.3×); US street prices give 1.8 "
              "to 2.5×. Weights: Hugging Face file sizes (Qwen's own 8-bit release of Qwen3.8-27B; gpt-oss-120b as "
-             "released, in 4 bits). W&B Inference: the factory test's measured cost (prices_gpu.json)."),
+             "released, in 4 bits). GPU prices and sizes: prices_gpu.json. W&B Inference: the factory test's measured "
+             "cost, as in the AI cost section."),
         # 27
         h2("Cost analysis: all the money is analyst time"),
         callout("Monthly saving = today − (escalated work + wrong answers + AI cost). Today: 1,000 × 30 min × ¥6,000/h = "
@@ -1398,7 +1331,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **SQL:** sqlite3 from Python's standard library (the databases and every query); sqlglot 30.39.0 (parsing SQL to build the training mix)
 - **Data:** datasets 5.2.0, huggingface-hub 2.6.0 and pyarrow 26.0.1 (Hugging Face downloads and the BIRD-SQL-Japanese dataset); gdown 6.5.2 (the Spider databases from Google Drive)
 - **Translation bake-off:** unbabel-comet (COMET) and sacrebleu (chrF), in an environment of their own
-- **Statistics:** McNemar's test and the Wilson intervals are this project's own code (src/ja_sql/stats.py, on Python's math and random)
+- **Statistics:** the paired tests and the Wilson intervals are this project's own code (src/ja_sql/stats.py, on Python's math and random)
 - **Tooling:** Python 3.12, uv 0.9.7 (environments), ruff (lint), python-dotenv 1.2.4 (settings from .env), GitHub Actions (the offline tests)"""),
         note("Every package with its exact version, dependencies included: requirements.lock in the repository."),
     ]
@@ -1462,11 +1395,9 @@ def main() -> None:
         F.dump(figs, args.dump)
     preset = ensure_preset(api)
     print("preset:", preset)
-    fig_run = log_figures(figs, factory_schema(), closed_table(), compare_table(), signals_table(), gpu_table(),
-                          resume=args.figures_run)
+    fig_run = log_figures(figs, closed_table(), compare_table(), signals_table(), resume=args.figures_run)
     # every table the report shows must be on the server before the report points at it
-    wait_for_tables(fig_run, sorted(figs) + [SCHEMA_TABLE, CLOSED_TABLE, COMPARE_TABLE, SIGNALS_TABLE, GPU_TABLE,
-                                             SCORING_TABLE])
+    wait_for_tables(fig_run, sorted(figs) + [CLOSED_TABLE, COMPARE_TABLE, SIGNALS_TABLE, SCORING_TABLE])
     print("report:", save(blocks(fig_run, preset)))
 
 

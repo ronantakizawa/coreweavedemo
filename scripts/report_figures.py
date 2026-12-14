@@ -516,7 +516,7 @@ def fig_safe_runs(d: dict) -> Fig:
 
 def fig_glossary(d: dict) -> Fig:
     """The glossary's effect on gpt-oss-120b, first run without and with it: accuracy per question category (left), two
-    tiles for overall accuracy (with the paired McNemar p) and safe automation, and where the gain comes from."""
+    tiles for overall accuracy (with the paired test's p) and safe automation, and where the gain comes from."""
     f = Fig(1000, 320)
     g = d["glossary"]
     cats = ["年度\n(fiscal yr)", "四半期\n(quarter)", "上期/下期\n(half yr)", "令和\n(era)", "calendar\nyear", "rate",
@@ -529,7 +529,7 @@ def fig_glossary(d: dict) -> Fig:
     p = f"{g['p']:.0e}".replace("e-0", "e-")  # one significant digit, short exponent: 3e-05 → 3e-5
     # the tiles and the note right of the bars (x = 724, 276 wide)
     tile(f, 724, 16, 276, 110, f"{g['acc'][0]:.1f}% → {g['acc'][1]:.1f}%",
-         f"overall accuracy (+{g['acc'][1] - g['acc'][0]:.1f} points)\nMcNemar p = {p}", NAVY, SKY)
+         f"overall accuracy (+{g['acc'][1] - g['acc'][0]:.1f} points)\np = {p}", NAVY, SKY)
     tile(f, 724, 138, 276, 110, f"{g['safe'][0]:.1f}% → {g['safe'][1]:.1f}%", "safe automation (guardrail on)",
          HILITE, WHITE)
     f.text(724, 268, "Most of the gain is 年度 and 四半期:\nwithout the glossary, 「2024年度」\nreads as the calendar year.",

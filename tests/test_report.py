@@ -100,11 +100,11 @@ def test_deck_report_follows_the_deck():
     grids = [g for g in blocks if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
-    # the factory schema, the two ways to compare evaluations, the signals on live traffic, the open-vs-closed
-    # comparison, the GPU costs, then the scoring rules, as W&B tables (not markdown tables) over the figures run
+    # the two ways to compare evaluations, the signals on live traffic, the open-vs-closed comparison, then the
+    # scoring rules, as W&B tables (not markdown tables) over the figures run; none on the factory database or GPU slides
     tables = [g for g in grids if isinstance(g.panels[0], wr.WeavePanelSummaryTable)]
     assert ([g.panels[0].table_name for g in tables]
-            == [D.SCHEMA_TABLE, D.COMPARE_TABLE, D.SIGNALS_TABLE, D.CLOSED_TABLE, D.GPU_TABLE, D.SCORING_TABLE])
+            == [D.COMPARE_TABLE, D.SIGNALS_TABLE, D.CLOSED_TABLE, D.SCORING_TABLE])
     assert all(len(g.panels) == 1 and g.hide_run_sets and g.runsets[0].filters == "Metric('ID') == 'abc123'"
                for g in tables)
     # the training row, when the dataset Artifact is downloaded: a conversation in bullets, not a table or raw JSON
@@ -123,21 +123,9 @@ def test_deck_report_follows_the_deck():
     assert all(3 <= g.panels[0].layout.h <= 14 for g in charts)  # each figure fits on one screen
     text = "\n".join(str(b.text) for b in blocks if hasattr(b, "text"))
     assert "|---" not in text and not self_hosted_words(text), self_hosted_words(text)
+    assert "mcnemar" not in text.lower()  # p values, without naming the test
     md = "\n".join(b.text for b in blocks if isinstance(b, wr.MarkdownBlock))
     assert "\\$0.00082" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
-
-
-def test_factory_schema():
-    """The factory database's table in the report, read from data/factory.db (make data; make test builds it)."""
-    if not (ROOT / "data" / "factory.db").exists():
-        print("skip: no data/factory.db (make data)")
-        return
-    schema = D.factory_schema()
-    assert all(len(r) == len(D.SCHEMA_COLUMNS) for r in schema)
-    assert [(r[0], r[1]) for r in schema] == [("工場 (plants)", 5), ("製品 (products)", 8), ("生産実績 (production)", 3288),
-                                         ("設備 (equipment)", 20), ("停止記録 (downtime)", 665)], schema
-    assert schema[4][2] == "記録ID, 設備ID, 停止日, 停止分, 原因"
-    assert "2023-04-01 to 2026-03-31 (fiscal 2023 to 2025)" in schema[2][3] and "3 categories" in schema[1][3]
 
 
 def test_figures():
@@ -178,14 +166,10 @@ def test_deck_numbers():
     signals = D.signals_table()
     assert len(signals) == 5 and all(len(r) == len(D.SIGNALS_COLUMNS) for r in signals), signals
     assert not self_hosted_words(" ".join(map(str, sum(signals, []))))
-    # the GPU costs: one line a way to run the two models, a cell for every column, nothing self-hosted
-    gpu = D.gpu_table()
-    assert len(gpu) == 3 and all(len(r) == len(D.GPU_COLUMNS) for r in gpu), gpu
-    assert not self_hosted_words(" ".join(map(str, sum(gpu, []))))
     import report_figures as F
     figs = F.draw_all(F.numbers())
     assert sorted(figs) == sorted(F.SIZES)
-    assert not any(self_hosted_words(r["text"]) for f in figs.values() for r in f.rows)
+    assert not any(self_hosted_words(r["text"]) or "mcnemar" in r["text"].lower() for f in figs.values() for r in f.rows)
     assert {r["fill"] for f in figs.values() for r in f.rows} | {r["stroke"] for f in figs.values() for r in f.rows} \
         <= set(F.PALETTE)
     assert no_version_story("\n".join(r["text"] for f in figs.values() for r in f.rows))
