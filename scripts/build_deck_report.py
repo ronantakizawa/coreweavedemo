@@ -1031,7 +1031,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Cost per question:** the AI cost of the 3 samples
 - **Monthly saving:** today − (escalated + wrong + AI)
 
-**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 5 scorers (execution accuracy, grounded numbers, efficiency, guardrail, LLM judge), the open models served by W&B Inference and Claude Haiku 5.5 through Claude Code, each sample a session limited to the same 3 tools. Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with a paired test on the same questions. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the harness asks again (up to twice)."""),
+**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 4 scorers (execution accuracy, grounded numbers, efficiency, guardrail), the open models served by W&B Inference and Claude Haiku 5.5 through Claude Code, each sample a session limited to the same 3 tools. Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with a paired test on the same questions. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the harness asks again (up to twice)."""),
         # 11
         h2("年度 guardrail: agreeing on the wrong period escalates"),
         p("The failure confidence can't stop: when all 3 samples read 「2025年度」 (fiscal 2025: April 2025 to March "
@@ -1162,13 +1162,13 @@ def blocks(fig_run: str, preset: str) -> list:
              "wasn't a period error."),
         # added: the signals on live traffic, and what the traffic of Dec 14 showed against the truth (every number
         # checked in check()); the signals table (signals_table()) is logged with the figures but not shown: the user
-        # took it and its intro out in W&B's editor (Dec 14)
+        # took it and its intro out in W&B's editor (Dec 14), and the "What no judge caught" bullet (Dec 15; its smoke-run
+        # numbers stay checked for the logged table)
         h2("Signals on live traffic: what's scored, and when someone looks"),
         p(["Live in Weave: ", wr.Link("the Signals tab", SIGNALS_URL), " (Agents → Signals; pick a time range that "
            "includes Dec 14, 2026)."]),
         md("""- **Every turn scored:** 32 questions, the 30 traffic questions and 2 planted ones whose answer isn't in the data, each its own turn; all 3 signals scored all 32. The signals are made in code (setup_monitors.py), and signals_check.py checks every verdict against the truth: the answer key and the agent's own escalation flag
-- **A hand-off rate needs its policy:** the traffic answered only when all 3 samples agreed, so 9 of the 30 traffic questions went to an analyst, under that policy's gate (30.8%, from the factory test's 17.1%). Replayed at the 2-of-3 majority gpt-oss-120b answers on in the benchmark, the same answers hand off 1 of 30, and all 8 extra hand-offs had the right answer
-- **What no judge caught:** in the 4-question smoke run before the batch, a planted question about a period before the data starts (2021年度) came back as zeros for every plant, all 3 samples agreeing. No judge flagged it, not even the Traces monitor that sees the rows, and response-quality rated it 1.0. In the batch its samples split and it went to an analyst. Next: the guardrail also checks that the period is inside the data"""),
+- **A hand-off rate needs its policy:** the traffic answered only when all 3 samples agreed, so 9 of the 30 traffic questions went to an analyst, under that policy's gate (30.8%, from the factory test's 17.1%). Replayed at the 2-of-3 majority gpt-oss-120b answers on in the benchmark, the same answers hand off 1 of 30, and all 8 extra hand-offs had the right answer"""),
         note("Traffic: scripts/simulate_traffic.py, gpt-oss-120b + glossary + guardrail on W&B Inference, Dec 14, 2026; "
              "the truth: scripts/signals_check.py (results/signals_check.json). Gates: 2 standard errors above the "
              "factory test's rate at the same policy, as for the Automations. A signal scores only turns that end "
@@ -1229,7 +1229,7 @@ def blocks(fig_run: str, preset: str) -> list:
         # state, checked in check())
         *part("Design decisions", "The bets this project made, and what each one bought"),
         h2("The bets: what we decided, and what each one bought"),
-        md("""- **Score by running the SQL, not by asking a model:** text-to-SQL has an answer key, so every evaluation re-runs the answer's SQL and the gold SQL and compares the rows. LLM judges only watch live traffic, where there is no key, and only after a check against the key
+        md("""- **Score by running the SQL, not by asking a model:** text-to-SQL has an answer key, so every evaluation re-runs the answer's SQL and the gold SQL and compares the rows
 - **Fix the cheapest thing first:** six lines of business-calendar rules in the prompt took gpt-oss-120b from 57% to 100% on 年度 questions, and from 82.1% to 99.1% overall: the project's biggest lever. Claude Haiku 5.5 too: 43% to 100% on 年度, 65.8% to 84.6% overall
 - **Escalate instead of guessing:** an answer goes out only when its 3 samples agree; otherwise an analyst gets the question. With the glossary and the guardrail, gpt-oss-120b goes from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351. It keeps a weaker model safe too: Claude Haiku 5.5, right on 80.1% of the questions, also sends 1 wrong answer in 351, as it escalates three quarters of them
 - **A rule where a rule will do:** the 年度 guardrail is code, not a model, so it costs nothing per call. It blocked the 2 wrong answers gpt-oss-120b's 2-of-3 majorities would have sent, which is what lets it answer on a majority: 91.7% → 98.6%
@@ -1243,7 +1243,8 @@ def blocks(fig_run: str, preset: str) -> list:
         # 28
         # Part 4: the CoreWeave tools used and where, then Forge's benefits here (30)
         *part("Part 4: Benefits of CoreWeave Forge"),
-        # added: every CoreWeave tool this project used, how, and where in the code and the report
+        # added: every CoreWeave tool this project used, how, and where in the code and the report (the user took the
+        # Automations line out in W&B's editor, Dec 15; setup_alerts.py still makes them)
         h2("CoreWeave tools we used, and where"),
         md("""- **Serverless Inference (W&B Inference):** every open-model call in this report: the agent's 3 samples a question from gpt-oss-120b and Qwen3.8-27B, the fine-tuned LoRA called by its W&B Artifact name, and the LLM judges. *Where:* `src/ja_sql/models.py` (the models), `src/ja_sql/agent.py` (the client), `scripts/run_eval.py`; Parts 2 and 3
 - **Serverless SFT, through OpenPipe ART:** the LoRA fine-tune of Qwen3.8-27B on sft-mix-v3.1, one job. *Where:* `scripts/train_sft_serverless.py`; Part 1
@@ -1252,12 +1253,13 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Registry:** the fine-tuned LoRA in the organization's Model registry as `candidate` (for customers with limited compute, once it automates as much as gpt-oss-120b), and its training data, the unseen-database tests and the probe in the Dataset registry; each entry links to the project's version, lineage included. *Where:* `link_registry.py`
 - **Reports and custom charts:** this report, built in code; every figure is a Vega-Lite custom chart over a table logged to a W&B run. *Where:* `build_deck_report.py`, `report_figures.py`
 - **Saved workspace views:** the benchmark and the training run. *Where:* `setup_workspaces.py`; the training run's view is linked in Part 1
-- **Automations that prompt ARIA:** 7 regression gates on the evaluation runs (accuracy, escalations, guardrail blocks, latency, API errors, judge precision, failed runs). *Where:* `setup_alerts.py`
 - **W&B MCP server:** Claude Code reads the runs and traces through the hosted server. *Where:* `.mcp.json`; `mcp_loop.py` replays the questions, with the answers in `docs/mcp_loop_output.txt`
 - **Weave:** traces of every agent step (the Agents view) and the agent as a weave.Model (`agent.py`); evaluations with custom scorers (`run_eval.py`, `scorers.py`), Claude Haiku 5.5's included (`claude_code_agent.py`); the 年度 guardrail as a scorer (`calendar_guard.py`); three Signals and a Monitor, LLM judges on live traffic (`setup_monitors.py`, `simulate_traffic.py`, `signals_check.py`); the test questions as a Weave Dataset (`log_data.py`); analysts' feedback on answers (`app/console.py`)"""),
-        # 30
+        # 30: Forge's own claims (product page, launch blog) with this project's evidence; the loop first, as Forge
+        # leads with it
         h2("How this project captured the benefits of CoreWeave Forge"),
-        md("""- **Confidence on your own workload:** evaluate before shipping and keep checking while it runs. *Here:* the factory test, a probe of new phrasings and 3 unseen databases; paired tests decide; 7 Automations watch for regressions and prompt ARIA.
+        md("""- **One connected loop:** run, observe, curate, improve and evaluate on one platform, under one account, instead of a hand-off between tools at every stage. *Here:* all five ran on Forge under one API key: run on Serverless Inference, observe every agent step in Weave, curate the training data and test sets as versioned Artifacts, improve Qwen3.8-27B on Serverless SFT, evaluate every model in Weave Evaluations; the lineage links the training data to the LoRA and the evaluations that loaded it.
+- **Confidence on your own workload:** evaluate before shipping and keep checking while it runs. *Here:* before shipping, the factory test, a probe of new phrasings and 3 unseen databases, with paired tests to decide and 7 Automations watching new evaluation runs for regressions; while it runs, three Signals score every live turn in Weave (all 32 on Dec 14), a Monitor reviews every answer with the rows behind it, and the 年度 guardrail checks the dates of every 年度 answer before it goes out.
 - **Production behavior feeds the next version:** flagged traces become training data and release-gate evaluations. *Here:* a repeated mistake seen in the evaluation rows (summing downtime for defects) became 42 targeted training examples and a probe of 27 new phrasings that checks it.
 - **Open to any model, framework and cloud:** connect workloads wherever they run, keep assets portable. *Here:* open-weight models (Qwen3.8-27B, gpt-oss-120b), trained on Serverless SFT and served on W&B Inference, all tracked in Forge; the LoRA is a plain PEFT file in a W&B Artifact, so it isn't tied to one server. A closed model, Claude Haiku 5.5, ran through Claude Code on the same harness, traced in the same Weave project.
 - **GPU management isn't required:** managed fine-tuning and inference leave no GPUs to choose, no drivers and no training or serving stack to run, so any AI engineer, or a developer moving into AI, can train and serve a model with Python and an API key. *Here:* one script (train_sft_serverless.py) submitted the training data and got back a W&B run and a LoRA Artifact; the LoRA was then called by its name through the same API as every other model, with no deployment step."""),
@@ -1269,13 +1271,10 @@ def blocks(fig_run: str, preset: str) -> list:
         # Final remarks: next steps (34), then the closing slide (35)
         *part("Final Remarks", "Next steps"),
         # 34
+        # the user cut it to these four in W&B's editor (Dec 15)
         h2("What we'd do next"),
-        md("""- **More evaluation:** even with no wrong answers, 117 questions only bound the wrong rate at ~3%; showing 1% needs ~380 with no errors; start with 50–100 questions the customer's staff write
-- **Choose thresholds on other questions:** choose on run 1, report on runs 2 and 3
-- **Start on the customer's questions:** draft-for-analyst mode on a new database until an evaluation on their own questions meets the limit
+        md("""- **Choose thresholds on other questions:** choose on run 1, report on runs 2 and 3
 - **A cheaper fine-tuned model:** the same data on a 3B-active model (Qwen3.6-35B-A3B, also on Serverless SFT), to bring the cost per question near gpt-oss-120b's
-- **Fewer split answers:** training examples for the questions where the 27B's samples disagree (Weave shows them)
-- **A fair closed-model baseline:** Claude Haiku 5.5 with a prompt of its own (only the columns asked for, the answer last), scored on the SQL its answer states (right in 95.1% of its samples here)
 - **Production:** for a customer with limited compute, the fine-tuned 27B on one L40 (an RTX PRO 5000 on-prem), once its 8-bit weights pass the same evaluation; billed per token, gpt-oss-120b on Serverless Inference. Either way, the harness on every answer, Agent Lens scoring live traffic, corrected escalations back into training data
 - **Scale:** Serverless SFT for the next models; on a customer's own GPUs, the same training multi-node on SUNK"""),
         # 35

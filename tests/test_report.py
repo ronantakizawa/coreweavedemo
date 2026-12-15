@@ -171,7 +171,8 @@ def test_deck_report_follows_the_deck():
     assert not [t for t, body in sections(blocks, "Part 2: Evaluations and results", "Design decisions")
                 if "gpt-oss-120b" in body and "Claude Haiku 5.5" not in body and t != signals]
     md = "\n".join(b.text for b in flat if isinstance(b, wr.MarkdownBlock))
-    assert "\\$0.00082" in md and "\\~380" in md and "$" not in md.replace("\\$", "")  # no inline math
+    # no inline math, no strikethrough: every $ and ~ escaped (md())
+    assert "\\$0.00082" in md and "$" not in md.replace("\\$", "") and "~" not in md.replace("\\~", "")
 
 
 
