@@ -105,6 +105,16 @@ def tw(s: str, size: float) -> float:
     return w * size
 
 
+# The labels' language: None draws every label as written; build_deck_report.py --lang ja sets a report_i18n.Translator,
+# so the Japanese report's figures are the same shapes with Japanese labels (report_ja.json, "figures")
+LABELS = None
+
+
+def L(s: str) -> str:
+    """A label in the report's language (LABELS); as written in English."""
+    return LABELS(s) if LABELS else s
+
+
 class Fig:
     """One figure: a w × h canvas in design units and its shapes, one table row each (COLUMNS).
 
@@ -158,7 +168,7 @@ class Fig:
 
         A row per line lets the layout set the line spacing exactly. The text's color goes in the fill column."""
         lh = lh or round(size * 1.32, 1)  # default line height: 1.32 × the font size
-        for i, line in enumerate(str(s).split("\n")):
+        for i, line in enumerate(L(str(s)).split("\n")):  # L(): the label in the report's language
             self._add("text", x, y + i * lh, fill=color, text=line, size=size, align=align, weight=weight)
 
     def arrow(self, pts, color=INK2, width=1.4):
@@ -181,6 +191,7 @@ class Fig:
 def legend(f: Fig, x, y, items, size=12.5):
     """A row of 12-unit color swatches with their labels, left to right from (x, y)."""
     for label, color in items:
+        label = L(label)  # translated before it is measured
         f.seg(x, y - 6, x + 12, y + 6, color)
         f.text(x + 18, y, label, size=size, color=INK2)
         x += 18 + tw(label, size) + 22  # past the swatch and its gap (18), the label, then 22 units to the next item
@@ -213,7 +224,7 @@ def vbars(f: Fig, x, y, w, h, cats, series, val, fmt, *, title=None, vmax=None, 
                 continue
             bx, bh = x0 + j * (bw + 2), (base - top) * v / vmax
             # chr(10) is a newline: a backslash can't appear inside an f-string expression before Python 3.12
-            f.bar(bx, base - bh, bx + bw, base, color, tip=f"{name} · {c.replace(chr(10), ' ')}: {fmt(v)}")
+            f.bar(bx, base - bh, bx + bw, base, color, tip=f"{L(name)} · {L(c).replace(chr(10), ' ')}: {L(fmt(v))}")
             f.text(bx + bw / 2, base - bh - 9, fmt(v), size=12 if n < 4 else 11, align="center")  # 4+ bars: smaller
         f.text(cx, base + 13, c, size=12.5, color=INK2, align="center")
     f.line(x, base, x + w, base, RULE, 1)
@@ -235,7 +246,7 @@ def hbars(f: Fig, x, y, w, labels, values, colors, fmt, *, title=None, label_w=0
         bx = x + label_w  # bars start after the label column
         bl = (w - label_w) * v / vmax
         # the bar is 64% of the row's height, and at least 1.5 units long so a zero still shows
-        f.seg(bx, cy - row_h * 0.32, bx + max(bl, 1.5), cy + row_h * 0.32, c, tip=f"{lab}: {t}")
+        f.seg(bx, cy - row_h * 0.32, bx + max(bl, 1.5), cy + row_h * 0.32, c, tip=f"{L(lab)}: {L(t)}")
         f.text(bx + bl + 6, cy, t, size=12, align="left")
     f.line(x + label_w, top, x + label_w, top + len(labels) * row_h, RULE, 1)  # the axis the bars start from
 
@@ -339,7 +350,7 @@ def fig_agreement() -> Fig:
             f.box(x, y, x + 80, y + 44, ODD if odd else WHITE, WRONG if odd else EDGE, 1.4)
             f.text(x + 40, y + 22, v, size=16, weight="bold", align="center", color=WRONG if odd else INK)
         f.arrow([(434, y + 22), (488, y + 22)])  # from the samples to the outcome
-        f.box(494, y, 494 + 22 + 1.2 * tw(outcome, 14), y + 44, fill)  # tw() underestimates bold text
+        f.box(494, y, 494 + 22 + 1.2 * tw(L(outcome), 14), y + 44, fill)  # tw() underestimates bold text
         f.text(505, y + 22, outcome, size=14, weight="bold", color=ink)
     return f
 
@@ -427,7 +438,7 @@ def fig_benchmark(d: dict) -> Fig:
             sw = (1000 - label_w) * v / 100  # the segment's width: its share of the 764-unit track
             if sw > 0:
                 # 2 units short of the next segment, for a gap; at least 1 unit wide
-                f.seg(x, y + 6, x + max(sw - 2, 1), y + rh - 18, color, tip=f"{name} · {seg}: {pct(v)}")
+                f.seg(x, y + 6, x + max(sw - 2, 1), y + rh - 18, color, tip=f"{L(name)} · {L(seg)}: {pct(v)}")
                 if sw > 60:  # a value label only where it fits inside the segment
                     f.text(x + 10, y + rh / 2 - 6, pct(v), size=13, weight="bold",
                            color=WHITE if color == V31 else INK)

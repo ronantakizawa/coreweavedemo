@@ -327,6 +327,45 @@ def no_version_story(text: str) -> bool:
     return re.search(r"\bv\d", re.sub(r"/v\d+/|nw=\w+", "/", text)) is None
 
 
+def test_japanese_report():
+    # the Japanese report (--lang ja) is the English one translated: the same blocks, panels and links in the same
+    # order; every text, table cell and figure label translated (report_ja.json), keeping its English's numbers, URLs
+    # and link placeholders; figure labels no taller than the English and fitting their boxes. Then back to English.
+    import report_figures as F
+    import report_i18n as I
+    en = D.outline(D.blocks("abc123", "ent/report-figure-x"))
+    try:
+        D.use_language("ja")
+        assert D.TITLE and D.SNAPSHOT.name == "report_outline.ja.local.json" and D.OLD_TITLES == ()
+        ja = D.outline(D.blocks("abc123", "ent/report-figure-x"))
+        if (D.RESULTS / f"{D.S31}_t0.jsonl").exists():  # the charts and tables need results/
+            figs = F.draw_all(F.numbers())
+            D.report_tables(D.signals_table())
+        else:  # without results/: the diagrams only
+            figs = {k: build() for k, (build, needs) in F.FIGURES.items() if not needs}
+        width = label_width()
+        if width is not None:
+            bad = {k: F.label_overflows(f, width) for k, f in figs.items()}
+            assert not any(bad.values()), {k: v for k, v in bad.items() if v}
+        found = I.problems(D.TR) + I.problems(F.LABELS) + I.extra_lines(F.LABELS)
+        assert not found, found[:20]
+    finally:
+        D.use_language("en")
+    assert D.TR is None and F.LABELS is None and D.SNAPSHOT.name == "report_outline.local.json"
+
+    def shape(lines):  # each block: its type (indented when a collapsed heading holds it), its links' URLs (in any
+        # order: Japanese word order moves them) and a panel grid's panels, in order, with their tables
+        out = []
+        for line in lines:
+            kind, _, rest = line.partition(": ")
+            grid = r"\b(?:CustomChart|WeavePanelSummaryTable)\(\w*\)|\bLinePlot\b"  # a line plot's title is translated
+            out.append((kind, sorted(re.findall(r"\]\((https?://[^)\s]+)\)", rest)),
+                        re.findall(grid, rest) if kind.strip() == "PanelGrid" else []))
+        return out
+
+    assert len(ja) == len(en) and shape(ja) == shape(en)
+
+
 def test_rescore_finds_any_test_set():
     """A result file's test set comes from its name; a fixed list once sent bird_dev_ja_flagged to the factory test."""
     import rescore_lenient as R

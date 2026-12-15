@@ -24,7 +24,8 @@ Every file in the repository, one line each. The [README](README.md) says how to
   - `rescore_lenient.py` re-scores the results, `rescore_stated.py` scores the SQL Haiku's answers state, and
     `compare.py` tests one configuration against another.
   - `log_results.py` versions `results/` as a W&B Artifact.
-- **Report:** `build_deck_report.py` and `report_figures.py` publish the W&B Report from those results.
+- **Report:** `build_deck_report.py` and `report_figures.py` publish the W&B Report from those results (and its
+  Japanese version, `--lang ja`, translated by `report_i18n.py` from `report_ja.json`).
 - **In production:**
   - The demo is `app/console.py`, with simulated traffic from `simulate_traffic.py`; `signals_check.py` checks the
     signals' verdicts on that traffic against the truth.
@@ -44,6 +45,7 @@ Every file in the repository, one line each. The [README](README.md) says how to
 | [.mcp.json](.mcp.json) | The W&B MCP server for Claude Code; the key comes from `WANDB_API_KEY` in the environment |
 | [prices.json](prices.json) | W&B Inference list prices (USD per 1M tokens) for the report's models and the Monitor's judge |
 | [prices_gpu.json](prices_gpu.json) | GPU prices with their sources and dates (CoreWeave's single-GPU inference prices, cards on sale in Japan and the US) and the two models' weight sizes, for the report's own-GPU comparison |
+| [report_ja.json](report_ja.json) | The Japanese report's title, text and figure labels, each keyed by the English the code writes (`build_deck_report.py --lang ja`) |
 | [business_assumptions.json](business_assumptions.json) | The business case's defaults: questions a month, analyst time and pay, the cost of a wrong answer, the wrong-answer limit, yen per dollar |
 | [LICENSE](LICENSE) | MIT, for the code; the data keeps its own licenses (see `docs/DATA_SOURCES.md`) |
 | [.gitignore](.gitignore) | Keeps keys, data, results and W&B's local files out of git |
@@ -118,6 +120,7 @@ Every file in the repository, one line each. The [README](README.md) says how to
 |---|---|
 | [build_deck_report.py](scripts/build_deck_report.py) | Builds and publishes the W&B Report the demo is presented from; `--dry-run` only checks its numbers; a publish stops if the live report was edited in W&B since the last one from here (`--overwrite-live-edits` to override) |
 | [report_figures.py](scripts/report_figures.py) | The report's figures, drawn by W&B as custom charts over logged tables |
+| [report_i18n.py](scripts/report_i18n.py) | The Japanese report's translations: looks each text and figure label up in report_ja.json and holds it to its English (numbers, URLs, link places, bold that renders) |
 
 **Translation and the Hugging Face dataset**
 

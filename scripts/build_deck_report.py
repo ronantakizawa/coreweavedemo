@@ -26,6 +26,8 @@ Usage:
   python scripts/build_deck_report.py                      # fetch the training run, log the figures, publish
   python scripts/build_deck_report.py --figures-run ID     # the same, updating that figures run instead of a new one
   python scripts/build_deck_report.py --overwrite-live-edits  # publish over edits made in W&B's editor (look first)
+  python scripts/build_deck_report.py --lang ja ...         # the Japanese report: the same, translated (report_i18n.py)
+  python scripts/build_deck_report.py --lang ja --strings   # write the English texts to translate into report_ja.json
 Preview a dump: report_figures.py --render F --out DIR (needs vl-convert-python; see report_figures.preview).
 Publishing updates the project's report in place (same report ID).
 """
@@ -33,6 +35,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import statistics
 import sys
 from pathlib import Path
@@ -41,6 +44,7 @@ from _common import ENTITY, PROJECT, RESULTS, ROOT, read_jsonl, require_entity
 
 sys.path.insert(0, str(ROOT / "src"))  # the project's package, ja_sql (check() imports it)
 import report_figures as F  # noqa: E402 - the figures, and the names of the run and results the report shows
+import report_i18n as I  # noqa: E402 - the Japanese report's translations (report_ja.json)
 
 # The report's identity: save() updates the report titled TITLE or one of OLD_TITLES (its earlier titles), so a rename
 # keeps the same report and URL. WIDTH "fixed" is the fixed-width layout (not full width) that the figures' sizes and
@@ -79,6 +83,10 @@ EXAMPLE_SQL = """SELECT SUM(z."返品数") … BETWEEN '2025-04-01' AND '2026-03
 # per rule, each accepting more than the one before. check() tests each claim on small results.
 SCORING_TABLE, SCORING_COLUMNS = "scoring_rules", ["Rule", "Accepts", "Used for"]
 SNAPSHOT = ROOT / "report_outline.local.json"  # the report as last published from here (outline()), for stop_if_edited()
+# The report's language (use_language()): "en" as written, or "ja", the Japanese report: a report of its own, built from
+# the same blocks and figures with every text through TR (a report_i18n.Translator over report_ja.json)
+LANG, TR = "en", None
+ENGLISH = (TITLE, OLD_TITLES, DESCRIPTION, SNAPSHOT)  # the English report's identity, which use_language("en") restores
 SCORING_RULES = [
     ["same_result", "same rows, same columns, same column order", "the building block of same_result_lenient"],
     ["same_result_lenient",
@@ -128,7 +136,8 @@ def conversation_md(ex: dict) -> str:
     them: the tool definitions and the system prompt (the same in all 15,933 rows) summarized in English, then the
     question, every tool call and result, and the answer. A tool call is written name(argument), the SQL as it ran; a
     tool result is cut at CUT characters; the answer leaves out the SQL block that repeats its last query. Japanese text
-    gets its English gloss from GLOSS: a line without one stops the build with a KeyError."""
+    gets its English gloss from GLOSS: a line without one stops the build with a KeyError. The Japanese report (TR)
+    translates the labels and needs no gloss."""
     def code(t: str) -> str:  # inline code on one line, cut at CUT characters
         t = " ".join(t.split())
         return f"`{t if len(t) <= CUT else t[:CUT].rstrip() + ' …'}`"
@@ -137,26 +146,31 @@ def conversation_md(ex: dict) -> str:
         args = json.loads(fn["arguments"] or "{}")
         return f"`{fn['name']}({', '.join(str(v) for v in args.values())})`"
 
-    def said(t: str) -> str:  # Japanese text, then its gloss
-        return f"{t} ({GLOSS[t]})"
+    def said(t: str) -> str:  # Japanese text, then its gloss (none in the Japanese report)
+        return t if TR else f"{t} ({GLOSS[t]})"
 
-    tools = ", ".join(f"{t['function']['name']} ({GLOSS[t['function']['description']]})" for t in ex["tools"])
-    out = [f"- **Tools:** {tools}",
-           "- **System prompt:** a data analyst answering in Japanese: check the real tables and columns with the tools "
-           "and run the SQL before answering, then give the number and the SQL that produced it; and the business "
-           "calendar's rules: 年度 runs April to March, its halves and quarters, Reiwa years, rates as decimals"]
+    # punctuation: Japanese uses full-width colons, commas and parentheses
+    colon, comma, (op, cp) = ("：", "、", "（）") if TR else (":", ", ", (" (", ")"))
+    tools = comma.join(f"{t['function']['name']}{op}{T(t['function']['description']) if TR else GLOSS[t['function']['description']]}{cp}"
+                       for t in ex["tools"])
+    out = [f"- **{T('Tools')}{colon}** {tools}",
+           f"- **{T('System prompt')}{colon}** "
+           + T("a data analyst answering in Japanese: check the real tables and columns with the tools and run the SQL "
+               "before answering, then give the number and the SQL that produced it; and the business calendar's "
+               "rules: 年度 runs April to March, its halves and quarters, Reiwa years, rates as decimals")]
     for m in ex["messages"]:
         role, text = m["role"], m.get("content") or ""
         if role == "system":
             continue  # summarized above
         if role == "user":
-            out.append(f"- **User:** {said(text)}")
+            out.append(f"- **{T('User')}{colon}** {said(text)}")
         elif role == "tool":
-            out.append(f"- **Tool result:** {code(text)}")
+            out.append(f"- **{T('Tool result')}{colon}** {code(text)}")
         else:  # the assistant: its words (the answer without the SQL block it repeats), then its tool calls
             words = text.split("```")[0].strip()
             parts = ([said(words)] if words else []) + [call(tc["function"]) for tc in m.get("tool_calls") or []]
-            out.append(f"- **Assistant:** {', then '.join(parts)}" + (", and the SQL it ran" if "```" in text else ""))
+            out.append(f"- **{T('Assistant')}{colon}** {T(', then ').join(parts)}"
+                       + (T(", and the SQL it ran") if "```" in text else ""))
     return "\n".join(out)
 
 
@@ -749,13 +763,14 @@ def log_figures(figs: dict, signals: list[list], resume: str | None = None) -> s
     # A new run, or with resume that run again (resume="must": fail rather than start a new run if the ID doesn't
     # exist). entity None: the account's default entity. The config records the figures, the script that drew them
     # and the preset that draws them in the report.
-    run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="report-figures", name="report-figures",
+    run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="report-figures",
+                     name="report-figures" if LANG == "en" else f"report-figures-{LANG}",
                      id=resume, resume="must" if resume else None,
                      config={"figures": sorted(figs), "drawn_by": "scripts/report_figures.py", "preset": preset_name()})
     # each figure's shapes under its key (the panel's tableKey)
     run.summary.update({k: wandb.Table(columns=COLUMNS, data=f.table()) for k, f in figs.items()})
-    run.summary[SIGNALS_TABLE] = wandb.Table(columns=SIGNALS_COLUMNS, data=signals)
-    run.summary[SCORING_TABLE] = wandb.Table(columns=SCORING_COLUMNS, data=SCORING_RULES)
+    for key, (columns, rows) in report_tables(signals).items():
+        run.summary[key] = wandb.Table(columns=columns, data=rows)
     run.finish()  # uploads everything; the server's copy of the summary catches up later (wait_for_tables())
     return run.id
 
@@ -843,13 +858,45 @@ def blocks(fig_run: str, preset: str) -> list:
     import wandb_workspaces.reports.v2 as wr
     from report_figures import COLUMNS, SIZES
     E, P = ENTITY, PROJECT
-    h1, h2, p, callout = wr.H1, wr.H2, wr.P, wr.CalloutBlock  # the block types, by short names
+    # The block types by short names, their text in the report's language (T(): as written in English)
+    def h1(text: str):
+        return wr.H1(T(text))
 
-    def md(text: str):  # escape $ and ~ so they print as written (no inline math, no strikethrough)
+    def h2(text: str, **kw):
+        return wr.H2(T(text), **kw)
+
+    def callout(text: str):
+        return wr.CalloutBlock(T(text))
+
+    def p(x):  # text, or a list of text and links (localized())
+        return wr.P(T(x) if isinstance(x, str) else localized(x))
+
+    def localized(parts: list) -> list:
+        """A paragraph of text and links (wr.Link) in the report's language. Japanese translates it whole, as a
+        template with {0}, {1} where the links go (its word order moves them), then splits it back into text and
+        links with translated labels."""
+        if not TR:
+            return parts
+        links = [x for x in parts if not isinstance(x, str)]
+        n = iter(range(len(links)))
+        template = "".join(x if isinstance(x, str) else f"{{{next(n)}}}" for x in parts)
+        out = []
+        for piece in re.split(r"(\{\d+\})", TR(template)):
+            if re.fullmatch(r"\{\d+\}", piece):
+                link = links[int(piece[1:-1])]
+                out.append(wr.Link(TR(link.text), link.url))
+            elif piece:
+                out.append(piece)
+        return out
+
+    def raw_md(text: str):  # escape $ and ~ so they print as written (no inline math, no strikethrough)
         return wr.MarkdownBlock(text.replace("$", "\\$").replace("~", "\\~"))
 
+    def md(text: str):
+        return raw_md(T(text))
+
     def note(text: str):  # the slide's footnote
-        return md(f"*{text}*")
+        return raw_md(f"*{T(text)}*")
 
     def chart(key: str):
         """One figure as a full-width custom-chart panel: the preset draws the table logged under key in the figures
@@ -885,13 +932,13 @@ def blocks(fig_run: str, preset: str) -> list:
                  ("Tokens per second", "sft/throughput/train_logical_tok_per_s", smooth),
                  ("Peak GPU memory (bytes)", "sft/pipeline/peak_memory_bytes", {})]
         # by training step, in a 3 × 2 grid: each panel 8 of the grid's 24 columns wide and 6 rows tall
-        panels = [wr.LinePlot(title=t, x="sft/gradient_step", y=[k], **kw,
+        panels = [wr.LinePlot(title=T(t), x="sft/gradient_step", y=[k], **kw,
                               layout=wr.Layout(x=8 * (i % 3), y=6 * (i // 3), w=8, h=6))
                   for i, (t, k, kw) in enumerate(plots)]
         # The sixth slot: GPU utilization by wall-clock time (system metrics are sampled over time, not per step). The
         # trailing / keeps only series keyed by a worker (system.gpu.0.gpu/l:<worker>): unkeyed ones come from the Mac
         # that submitted the job (setup_workspaces.worker_gpu).
-        panels.append(wr.LinePlot(title="GPU utilization (%)", x="WallTime", metric_regex=r"^system[./]gpu\.0\.gpu/",
+        panels.append(wr.LinePlot(title=T("GPU utilization (%)"), x="WallTime", metric_regex=r"^system[./]gpu\.0\.gpu/",
                                   layout=wr.Layout(x=16, y=6, w=8, h=6)))
         # a run set of the training run alone (its run ID is its name)
         return wr.PanelGrid(runsets=[wr.Runset(E, P, "Training run", filters=f"ID == '{F.TRAINING_RUN}'")],
@@ -926,7 +973,7 @@ def blocks(fig_run: str, preset: str) -> list:
             raise SystemExit("Part 1's fine-tuning example (EXAMPLE_Q, EXAMPLE_SQL) no longer matches the training row")
         return [md(f"**One row of sft-mix-v3.1, as the model saw it** ([all 15,933 rows]({DATA_FILES})): a "
                    f"fiscal-calendar example on the `{ex['db']}` database, every turn in order."),
-                md(conversation_md(ex)),
+                raw_md(conversation_md(ex)),  # translated as it is written (conversation_md())
                 md("**What it teaches:** 2025年度 means April 2025 to March 2026 (the query's BETWEEN '2025-04-01' AND "
                    "'2026-03-31'), and a failed query is read, fixed and run again: the habits the agent needs on a "
                    "database it has never seen.")]
@@ -1411,6 +1458,74 @@ def outline(blocks: list) -> list[str]:
     return lines
 
 
+def T(s):
+    """s in the report's language: as written in English, through TR in Japanese."""
+    return TR(s) if TR else s
+
+
+def use_language(lang: str) -> None:
+    """Build the English report (as written) or the Japanese one ("ja"): a report of its own, with its title and
+    description from report_ja.json, its own snapshot, and every text and figure label through a report_i18n.Translator
+    (the figures' through report_figures.LABELS)."""
+    global LANG, TR, TITLE, OLD_TITLES, DESCRIPTION, SNAPSHOT
+    LANG = lang
+    if lang == "en":
+        TR = F.LABELS = None
+        TITLE, OLD_TITLES, DESCRIPTION, SNAPSHOT = ENGLISH
+        return
+    ja = I.load()
+    TR, F.LABELS = I.Translator(ja["text"]), I.Translator(ja["figures"])
+    TITLE, OLD_TITLES, DESCRIPTION = ja["title"], (), ja["description"]
+    SNAPSHOT = ROOT / f"report_outline.{lang}.local.json"
+
+
+def report_tables(signals: list[list]) -> dict:
+    """The report's two table panels as {table key: (columns, rows)} in the report's language: the signals on live
+    traffic (signals_table()) and the scoring rules."""
+    def rows(table):
+        return [[T(x) for x in r] for r in table]
+    return {SIGNALS_TABLE: ([T(c) for c in SIGNALS_COLUMNS], rows(signals)),
+            SCORING_TABLE: ([T(c) for c in SCORING_COLUMNS], rows(SCORING_RULES))}
+
+
+def look_up_all() -> bool:
+    """Build everything the report shows, so the translators record every text it looks up: the blocks, and with
+    results/, the figures and the tables. False without results/."""
+    blocks("dry-run", "entity/preset")
+    if not (RESULTS / f"{S31}_t0.jsonl").exists():
+        return False
+    F.draw_all(F.numbers())
+    report_tables(signals_table())
+    return True
+
+
+def check_translation() -> None:
+    """The Japanese report: build it (look_up_all()), then stop on any problem (report_i18n.problems()) in its texts,
+    figure labels and table cells."""
+    look_up_all()
+    bad = ([] if TITLE else ["no title in report_ja.json"]) + I.problems(TR) + I.problems(F.LABELS)
+    bad += I.extra_lines(F.LABELS)
+    if bad:
+        raise SystemExit(f"{len(bad)} translation problems (report_ja.json; --strings adds the missing keys):\n"
+                         + "\n".join(bad[:80]))
+
+
+def write_strings() -> None:
+    """Write every English text the Japanese report shows into report_ja.json, in the order the report shows them, each
+    with its translation if the file has one ("" if not); keys the report no longer uses are dropped. Needs results/
+    and the training data's local copy (publishing downloads it): without them, their texts would count as unused."""
+    if F.training_example() is None or not look_up_all():
+        raise SystemExit("--strings needs results/ (make results) and the training data's copy (publish once)")
+    ja = I.load()
+    for part, tr in (("text", TR), ("figures", F.LABELS)):
+        dropped = sorted(set(ja[part]) - set(tr.used))
+        ja[part] = {k: ja[part].get(k, "") for k in tr.used}
+        todo = sum(not v for v in ja[part].values())
+        print(f"{part}: {len(ja[part])} keys, {todo} to translate, {len(dropped)} dropped (no longer in the report)")
+    I.FILE.write_text(json.dumps(ja, ensure_ascii=False, indent=1) + "\n")
+    print("wrote", I.FILE)
+
+
 def published():
     """The project's report loaded as an editable report (the latest with this title or an earlier one), or None before
     the first publish."""
@@ -1461,7 +1576,17 @@ def main() -> None:
     ap.add_argument("--figures-run", metavar="RUN_ID", help="update this report-figures run instead of starting one")
     ap.add_argument("--overwrite-live-edits", action="store_true",
                     help="publish even if the live report was edited in W&B since the last publish from here")
+    ap.add_argument("--lang", choices=("en", "ja"), default="en",
+                    help="ja: the Japanese report, a report of its own (translations: report_ja.json, report_i18n.py)")
+    ap.add_argument("--strings", action="store_true",
+                    help="with --lang ja: write every English text the report shows into report_ja.json, then stop")
     args = ap.parse_args()
+    use_language(args.lang)
+    if args.strings:
+        if not TR:
+            raise SystemExit("--strings is for --lang ja")
+        write_strings()
+        return
     have_results = (RESULTS / f"{S31}_t0.jsonl").exists()  # the fine-tuned 27B's first factory run stands for results/
     if have_results:
         check()
@@ -1472,6 +1597,9 @@ def main() -> None:
     if args.dry_run:
         # placeholder run and preset IDs: building the blocks calls no W&B API
         print(f"dry run: {len(blocks('dry-run', 'entity/preset'))} blocks built; nothing saved")
+        if TR:  # the Japanese report: every text, figure label and table cell translated, and well
+            check_translation()
+            print("translations: ok")
         if args.dump and have_results:
             F.dump(F.draw_all(F.numbers()), args.dump)
             print("wrote", args.dump)
@@ -1493,11 +1621,14 @@ def main() -> None:
     if report is not None and not args.overwrite_live_edits:
         stop_if_edited(report, blocks("dry-run", "entity/preset"))
     figs = F.draw_all(F.numbers())
+    signals = signals_table()
+    if TR:  # before anything is written to W&B
+        check_translation()
     if args.dump:
         F.dump(figs, args.dump)
     preset = ensure_preset(api)
     print("preset:", preset)
-    fig_run = log_figures(figs, signals_table(), resume=args.figures_run)
+    fig_run = log_figures(figs, signals, resume=args.figures_run)
     # every table the report shows must be on the server before the report points at it
     wait_for_tables(fig_run, sorted(figs) + [SIGNALS_TABLE, SCORING_TABLE])
     print("report:", save(report, blocks(fig_run, preset)))
