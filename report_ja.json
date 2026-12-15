@@ -202,7 +202,8 @@
   "the score run_eval.py records on every test set (\"strict\" and \"exact columns\" in this report), and the vote: whether two samples agree (row order ignored)": "run_eval.pyが全テストセットで記録するスコア（このレポートの「厳密な採点」「列の完全一致」）と多数決：2つのサンプルが一致するか（行の順序は無視）",
   "result_contains": "result_contains",
   "also extra columns, as long as some of the answer's columns reproduce the gold result exactly": "余分な列も（回答の列の一部が正解の結果を正確に再現していれば）",
-  "rescore_lenient.py's \"answer contained\" score (\"lenient\" in this report): Spider, BIRD with its flagged questions, manufacturing, and Claude Haiku 5.5 on the factory test": "rescore_lenient.pyの「正解を含む」スコア（このレポートの「緩やかな採点」）：Spider、問題ありとされた質問を含むBIRD、製造業、工場テストでのClaude Haiku 5.5"
+  "rescore_lenient.py's \"answer contained\" score (\"lenient\" in this report): Spider, BIRD with its flagged questions, manufacturing, and Claude Haiku 5.5 on the factory test": "rescore_lenient.pyの「正解を含む」スコア（このレポートの「緩やかな採点」）：Spider、問題ありとされた質問を含むBIRD、製造業、工場テストでのClaude Haiku 5.5",
+  "*A row of the training data appears here when the dataset Artifact is downloaded (publishing does).*": "*学習データの1行は、データセットのArtifactをダウンロードするとここに表示される（公開時にダウンロードされる）。*"
  },
  "figures": {
   "Our side": "こちら側",

@@ -87,6 +87,8 @@ SNAPSHOT = ROOT / "report_outline.local.json"  # the report as last published fr
 # the same blocks and figures with every text through TR (a report_i18n.Translator over report_ja.json)
 LANG, TR = "en", None
 ENGLISH = (TITLE, OLD_TITLES, DESCRIPTION, SNAPSHOT)  # the English report's identity, which use_language("en") restores
+# Shown in the training example's place before the dataset Artifact is downloaded (a fresh clone, CI); never published
+NO_EXAMPLE = "*A row of the training data appears here when the dataset Artifact is downloaded (publishing does).*"
 SCORING_RULES = [
     ["same_result", "same rows, same columns, same column order", "the building block of same_result_lenient"],
     ["same_result_lenient",
@@ -961,8 +963,7 @@ def blocks(fig_run: str, preset: str) -> list:
         (conversation_md()), then what it teaches. The closing line's claims are checked against the row."""
         ex = F.training_example()  # None until the dataset Artifact is downloaded (main() does it when publishing)
         if ex is None:
-            return [md("*A row of the training data appears here when the dataset Artifact is downloaded "
-                       "(publishing does).*")]
+            return [md(NO_EXAMPLE)]
         calls = [tc["function"] for m in ex["messages"] if m["role"] == "assistant" for tc in m.get("tool_calls") or []]
         final = json.loads([c for c in calls if c["name"] == "run_sql"][-1]["arguments"])["sql"]
         if not ("2025-04-01" in final and "2026-03-31" in final
@@ -1492,6 +1493,7 @@ def look_up_all() -> bool:
     """Build everything the report shows, so the translators record every text it looks up: the blocks, and with
     results/, the figures and the tables. False without results/."""
     blocks("dry-run", "entity/preset")
+    T(NO_EXAMPLE)  # shown only without the training data (CI): looked up here, so it's translated and checked too
     if not (RESULTS / f"{S31}_t0.jsonl").exists():
         return False
     F.draw_all(F.numbers())
