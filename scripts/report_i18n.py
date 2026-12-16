@@ -27,7 +27,7 @@ URL = re.compile(r"https?://[^\s)\]>\"']+")
 PLACEHOLDER = re.compile(r"\{\d+\}")  # where a paragraph's links go
 # Terms the English report never uses (tests/test_report.py), and their Japanese: a translation must not add them
 BANNED = ("nebius", "h200", "vllm", "mcnemar", "wilson", "bootstrap", "マクネマー", "ウィルソン", "ブートストラップ",
-          "デプロイ済", "本番稼働中")
+          "デプロイ済", "本番稼働中", "harness", "ハーネス")
 
 
 def load(path: Path = FILE) -> dict:

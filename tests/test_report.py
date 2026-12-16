@@ -103,7 +103,7 @@ def test_deck_report_follows_the_deck():
     groups = overview.text.split("\n\n")
     assert groups[0] == "**The project in detail:**" and len(groups) == 2, groups
     assert [line.split(":**")[0] for line in groups[1].splitlines()] == [
-        f"- **{x}" for x in ("Build", "Train", "Evaluate", "Guard", "Result", "Harness")]
+        f"- **{x}" for x in ("Build", "Train", "Evaluate", "Guard", "Result", "Glossary and guardrail")]
     # Claude Haiku 5.5 is named wherever gpt-oss-120b's results are: among the models evaluated, and in the result
     assert all("Claude Haiku 5.5" in line for line in groups[1].splitlines()
                if line.startswith(("- **Evaluate", "- **Result")))
@@ -174,6 +174,12 @@ def test_deck_report_follows_the_deck():
     assert all(3 <= g.panels[0].layout.h <= 14 for g in charts)  # each figure fits on one screen
     text = "\n".join(str(b.text) for b in flat if hasattr(b, "text"))
     assert "|---" not in text and not self_hosted_words(text), self_hosted_words(text)
+    # no "harness" (the user: name the glossary, the vote and the guardrail); why gpt-oss-120b costs less (a mixture
+    # of experts); Spider and BIRD explained where the report first names them, and the three unseen tests described
+    assert "harness" not in text.lower(), "harness"
+    assert "mixture-of-experts (MoE) model. Most of its 117B parameters" in text
+    assert text.index("Spider") == text.index("Spider and BIRD (two public benchmarks for turning questions into SQL")
+    assert text.index("Spider and BIRD (two public") < text.index("- **The three tests:** Spider (981 questions")
     assert not [w for w in METHOD_NAMES if w in text.lower()]  # p values, without naming the method
     assert not split_jargon(text) and not split_jargon(json.dumps(D.SCORING_RULES)), split_jargon(text)
     # the message: the fine-tuned 27B has potential for customers with limited compute, not "deploy gpt-oss-120b"

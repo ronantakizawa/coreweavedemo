@@ -393,6 +393,7 @@ def check() -> None:
     g = json.loads((ROOT / "prices_gpu.json").read_text())
     cw, jp, on, wt, hours = g["coreweave"], g["onprem_jpy"], g["runs_on"], g["weights_gb"], g["hours_per_month"]
     us = g["onprem_usd_street"]
+    moe, dense = g["params_b"]["openai/gpt-oss-120b"], g["params_b"]["Qwen/Qwen3.8-27B"]
     month = {k: cw[on[k]["coreweave"]] * hours for k in ("v31", "big")}
     card = {k: jp[on[k]["onprem"]] for k in ("v31", "big")}
     q = a["questions_per_month"]
@@ -414,6 +415,14 @@ def check() -> None:
                  max(us[on["big"]["onprem"]]) / min(us[on["v31"]["onprem"]])], 0.05),
                ("GPU: weights, GB: the 27B in 8 bits, in 16 bits; gpt-oss-120b", [31, 56, 65],
                 [wt["Qwen/Qwen3.8-27B-FP8"], wt["Qwen/Qwen3.8-27B"], wt["openai/gpt-oss-120b"]], 0.5),
+               # why gpt-oss-120b costs less (the AI cost slide): a mixture of experts, 4 of 128 experts a layer for each
+               # token, 5.1B of its 117B parameters, against the dense 27B's 27B; W&B Inference's price per token
+               ("MoE: gpt-oss-120b's parameters (B), active a token (B), experts a layer, active a token; the dense "
+                "27B's (B); a token's compute against the 27B's", [117, 5.1, 128, 4, 27, 0.2],
+                [moe["total"], moe["active"], moe["experts_per_layer"], moe["experts_per_token"], dense["active"],
+                 moe["active"] / dense["active"]], 0.02),
+               ("MoE: W&B Inference per token, Qwen3.8-27B over gpt-oss-120b: input, output", [13, 18],
+                [listed["Qwen/Qwen3.8-27B"][i] / listed["openai/gpt-oss-120b"][i] for i in (0, 1)], 0.5),
                ("GPU: W&B Inference a month at this volume, $: fine-tuned 27B, gpt-oss", [8.12, 0.82],
                 [cost[S31] * q, cost[BIG] * q], 0.005),
                ("GPU: minutes between questions at this volume; the RTX PRO 6000 over its launch price, % more", [44, 87],
@@ -1039,8 +1048,8 @@ def blocks(fig_run: str, preset: str) -> list:
         p(["The code: ", wr.Link("github.com/ronantakizawa/coreweavedemo", REPO)]),
         # 2
         *section("Agenda", p(""), md("""1. **Project overview:** the assistant and what it showed, the data it analyzes, why this project, and how it's measured
-2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
-3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b and Claude Haiku 5.5, unseen databases, comparing evaluations in Weave, what the harness adds, signals on live traffic
+2. **Part 1: The agent and the fine-tuned model:** the training architecture; the glossary, the 3-sample vote and the 年度 guardrail; the training run on CoreWeave Serverless SFT
+3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b and Claude Haiku 5.5, unseen databases, comparing evaluations in Weave, what the glossary and the guardrail add, signals on live traffic
 4. **Part 3: Business and cost:** the AI cost per question at list prices, why the fine-tuned 27B has potential for customers with limited compute, running either model on its own GPUs (CoreWeave or on-prem)
 5. **Design decisions:** the bets this project made and what each bought
 6. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, and how this project captured Forge's benefits
@@ -1059,8 +1068,8 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Train:** a LoRA on Qwen3.8-27B with CoreWeave Serverless SFT, nothing to provision; the run's loss, throughput and GPU metrics in W&B Models, the data and the LoRA as Artifacts
 - **Evaluate:** Weave evaluations of 117 held-out questions, 3 runs each, scored by executing the SQL, the open models served by W&B Inference and Claude Haiku 5.5 through Claude Code; measured as safe automation and monthly saving
 - **Guard:** escalate (hand the question to an analyst instead of answering) when the 3 samples disagree, or when they agree on the wrong 年度 period (the 年度 guardrail)
-- **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions (97.7% vs 98.6%, p = 0.58) and beats Claude Haiku 5.5 on this harness (80.1%); fine-tuning takes the same 27B from 86.0% and no safe automation to 88.0% answered automatically and correctly.
-- **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%); Claude Haiku 5.5, from 0.0% to 24.5%"""),
+- **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions (97.7% vs 98.6%, p = 0.58) and beats Claude Haiku 5.5 with the same glossary and guardrail (80.1%); fine-tuning takes the same 27B from 86.0% and no safe automation to 88.0% answered automatically and correctly.
+- **Glossary and guardrail:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%); Claude Haiku 5.5, from 0.0% to 24.5%"""),
         # added: what the database holds, so the agent's domain is plain before why and how it's measured
         h2("The data: a manufacturer's database"),
         chart("fig_factory_data"),
@@ -1095,8 +1104,8 @@ def blocks(fig_run: str, preset: str) -> list:
              "Artifact (adapter_config.json)."),
         # added: the glossary
         h2("The glossary: what 年度 means, in six lines"),
-        p("The harness is everything around the model that isn't the model: the system prompt with this glossary, the "
-          "read-only SQL tools, the 3-sample vote and the 年度 guardrail. The glossary is its simplest part: six lines "
+        p("Besides the model, the agent has four parts: the system prompt with this glossary, the "
+          "read-only SQL tools, the 3-sample vote and the 年度 guardrail. The glossary is the simplest: six lines "
           "of business-calendar rules added to the system prompt of every request, and of every training example, so "
           "the fine-tuned model learned with it."),
         md("""- **年度 (nendo), the fiscal year:** 「YYYY年度」 runs from April 1 of YYYY to March 31 of the next year. Japanese companies and the government plan and report by 年度, so 「2025年度」 is April 2025 to March 2026, not calendar 2025
@@ -1135,7 +1144,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Cost per question:** the AI cost of the 3 samples
 - **Monthly saving:** today − (escalated + wrong + AI)
 
-**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 4 scorers (execution accuracy, grounded numbers, efficiency, guardrail), the open models served by W&B Inference and Claude Haiku 5.5 through Claude Code, each sample a session limited to the same 3 tools. Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with a paired test on the same questions. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the harness asks again (up to twice)."""),
+**How it's measured:** 117 factory questions in 7 categories, 3 runs per configuration, 4 scorers (execution accuracy, grounded numbers, efficiency, guardrail), the open models served by W&B Inference and Claude Haiku 5.5 through Claude Code, each sample a session limited to the same 3 tools. Same questions, tools, step limit, concurrency and scorer for every model; API errors counted separately; differences checked with a paired test on the same questions. When gpt-oss-120b replies with neither text nor a tool call, which happens on W&B Inference, the agent asks again (up to twice)."""),
         # 11
         h2("年度 guardrail: agreeing on the wrong period escalates"),
         p("The failure confidence can't stop: when all 3 samples read 「2025年度」 (fiscal 2025: April 2025 to March "
@@ -1183,7 +1192,7 @@ def blocks(fig_run: str, preset: str) -> list:
         # added: what the test questions ask about
         h2("The factory database behind the test"),
         md("""- **What the questions ask about:** a synthetic SQLite database of a manufacturer, generated for this project with fixed seeds: plants, products, machines, daily production and machine downtime. The 117 test questions and the 27 probe phrasings ask about it
-- **Never in training:** besides Spider and BIRD, the training data uses a logistics database of the same shape (warehouses, goods, shipments, delivery vehicles, delays); the factory database stays out, so the test measures what carries over to a database the model was never trained on
+- **Never in training:** besides Spider and BIRD (two public benchmarks for turning questions into SQL: public databases, with questions and SQL written by people), the training data uses a logistics database of the same shape (warehouses, goods, shipments, delivery vehicles, delays); the factory database stays out, so the test measures what carries over to a database the model was never trained on
 - **How the agent reads it:** through its three tools only: list_tables, get_schema (the CREATE statement and 3 sample rows) and run_sql (read-only, at most 20 rows). Table and column names are Japanese, as in a Japanese company's own database"""),
         note("The database: data/factory.db, built by scripts/make_data.py (make data). The fiscal year (年度) runs "
              "April to March."),
@@ -1206,9 +1215,9 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("A fine-tuned 27B matches gpt-oss-120b at a quarter of the size; Claude Haiku 5.5 trails both"),
         chart("fig_factory_runs"),
         md("""- **A tie:** 97.7% vs 98.6%. Over the 3 runs, the fine-tuned 27B was right on 5 answers gpt-oss got wrong, and gpt-oss on 8 the 27B got wrong: p = 0.58
-- **Claude Haiku 5.5 trails both:** 80.1% (84.6%, 80.3% and 75.2% by run), p < 0.0001 against each. With exact columns it scores 2.8%: it adds columns to most answers (row counts, first and last dates, IDs). Part of the gap is how the harness reads it: the harness scores a sample's last query, and Haiku checks its work after answering, so in 18.2% of its samples a right answer was followed by a check, and the check was scored. The SQL its answers state is right in 95.1% of samples
+- **Claude Haiku 5.5 trails both:** 80.1% (84.6%, 80.3% and 75.2% by run), p < 0.0001 against each. With exact columns it scores 2.8%: it adds columns to most answers (row counts, first and last dates, IDs). Part of the gap is how its samples are scored: by each one's last query, and Haiku checks its work after answering, so in 18.2% of its samples a right answer was followed by a check, and the check was scored. The SQL its answers state is right in 95.1% of samples
 - **On databases it never saw:** the fine-tuned 27B is ahead on Spider (+6.8 points, p < 0.0001) and level on manufacturing and BIRD (+3.0 and +1.6, p = 0.20 and 0.29)
-- **A quarter of the size, not of the cost:** 27B vs 117B parameters, but a dense 27B computes with all 27B for every token, where gpt-oss-120b uses 5.1B: 10× the price per question at W&B Inference rates (Part 3)
+- **A quarter of the size, not of the cost:** 27B vs 117B parameters, but a dense 27B computes with all 27B for every token, where gpt-oss-120b, a mixture-of-experts (MoE) model, uses only 5.1B of its 117B: 10× the price per question at W&B Inference rates (Part 3)
 - **What fine-tuning added:** the same 27B untrained scores 86.0% and can't automate at the 1% limit; fine-tuned, 97.7% and 88.0%. Thinking on doesn't help the untrained 27B: 81.2% in one run, so the LoRA is trained and served without it"""),
         note("p: a paired test on the same questions, runs pooled (src/ja_sql/stats.py). Unseen databases: lenient "
              "scoring, one run each. Claude Haiku 5.5: the answer contained (scripts/rescore_lenient.py); the SQL its "
@@ -1217,7 +1226,8 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("Unseen real databases: the fine-tuned 27B beats gpt-oss-120b on Spider, level on the other two; "
            "Claude Haiku 5.5 trails both"),
         chart("fig_unseen"),
-        md("""- **The fine-tuned 27B vs gpt-oss-120b (paired, lenient):** manufacturing +3.0 points (p = 0.20): a tie · Spider +6.8 points (p < 0.0001): the 27B ahead · BIRD +1.6 points (p = 0.29): a tie
+        md("""- **The three tests:** Spider (981 questions, in Japanese written by people: MultiSpider), BIRD (1,480 questions in our machine translation; larger databases with messier values than Spider's) and manufacturing (560 questions on two BIRD databases kept out of training)
+- **The fine-tuned 27B vs gpt-oss-120b (paired, lenient):** manufacturing +3.0 points (p = 0.20): a tie · Spider +6.8 points (p < 0.0001): the 27B ahead · BIRD +1.6 points (p = 0.29): a tie
 - **What fine-tuning added:** against the same 27B untrained, +12.7, +19.2 and +7.0 points (p < 0.0001 on each)
 - **Claude Haiku 5.5 (lenient):** 39.6% on manufacturing, 49.3% on Spider, 41.1% on BIRD: behind gpt-oss-120b and the fine-tuned 27B on each (paired, p < 0.0001), and behind even the untrained 27B on Spider and BIRD (p < 0.0001). The same habits as on the factory test: more than asked (the top 5 for "the most", a breakdown for a total), and checks after answering
 - **BIRD's 43 flagged translations,** scored on their own (the questions the translation checks flag, left out of BIRD above): every model scores lower than on the clean questions. Fine-tuned 27B 27.9%, gpt-oss-120b 32.6%, Claude Haiku 5.5 32.6%, untrained 27B 44.2%; fine-tuned vs gpt-oss p = 0.77, too few questions to tell them apart
@@ -1298,8 +1308,9 @@ def blocks(fig_run: str, preset: str) -> list:
         # 26
         h2("AI cost: per token, at list prices"),
         chart("fig_cost"),
-        md("""- **gpt-oss-120b + harness:** $0.00082 a question, $0.82 a month for this customer's 1,000 questions: **the cheapest**
-- **The fine-tuned 27B:** $0.0081 a question, 10× gpt-oss-120b: a LoRA is billed at its base model's price, and a dense 27B reads all 27B parameters for every token, where gpt-oss-120b reads 5.1B
+        md("""- **gpt-oss-120b with the glossary and guardrail:** $0.00082 a question (all 3 samples), $0.82 a month for this customer's 1,000 questions: **the cheapest**
+- **The fine-tuned 27B:** $0.0081 a question, 10× gpt-oss-120b: a LoRA is billed at its base model's price (Qwen3.8-27B's)
+- **Why gpt-oss-120b costs less:** it's a mixture-of-experts (MoE) model. Most of its 117B parameters sit in 128 experts in each layer, and each token runs through only 4 of them: 5.1B parameters a token, where the dense 27B runs all 27B for every token. So a token takes about a fifth of the compute, and W&B Inference prices its input tokens 13× lower and its output tokens 18× lower
 - **Claude Haiku 5.5:** $0.0041 a question at Anthropic's list price, 5× gpt-oss-120b and half the fine-tuned 27B: it reads 28.0k tokens a question, more than either open model
 - **Whichever model, the AI is a rounding error:** under $10 a month, against ¥3,000,000 of analyst time (the cost analysis, in the appendix)"""),
         note("W&B Inference list prices (prices.json, from the Forge pricing page): gpt-oss-120b $0.03 / $0.17 per 1M "
@@ -1350,8 +1361,8 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Fix the cheapest thing first:** six lines of business-calendar rules in the prompt took gpt-oss-120b from 57% to 100% on 年度 questions, and from 82.1% to 99.1% overall: the project's biggest lever. Claude Haiku 5.5 too: 43% to 100% on 年度, 65.8% to 84.6% overall
 - **Escalate instead of guessing:** an answer goes out only when its 3 samples agree; otherwise an analyst gets the question. With the glossary and the guardrail, gpt-oss-120b goes from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351. It keeps a weaker model safe too: Claude Haiku 5.5, right on 80.1% of the questions, also sends 1 wrong answer in 351, as it escalates three quarters of them
 - **A rule where a rule will do:** the 年度 guardrail is code, not a model, so it costs nothing per call. It blocked the 2 wrong answers gpt-oss-120b's 2-of-3 majorities would have sent, which is what lets it answer on a majority: 91.7% → 98.6%
-- **Tools, not a schema in the prompt:** three read-only tools (list_tables, get_schema, run_sql), so the same harness serves any database and any model; Claude Haiku 5.5 got the same three over MCP
-- **Hold a closed model to the same harness:** Claude Haiku 5.5 ran with the same prompt, tools, vote and scorers, so the comparison is like for like. It trails both open models here (80.1% on the factory test, answer contained), mostly from habits the harness wasn't built for: extra columns, and checks after answering. A closed model needs a prompt of its own, and it can't run on-prem
+- **Tools, not a schema in the prompt:** three read-only tools (list_tables, get_schema, run_sql), so the same agent serves any database and any model; Claude Haiku 5.5 got the same three over MCP
+- **Hold a closed model to the same setup:** Claude Haiku 5.5 ran with the same prompt, tools, vote and scorers, so the comparison is like for like. It trails both open models here (80.1% on the factory test, answer contained), mostly from habits our agent wasn't built for: extra columns, and checks after answering. A closed model needs a prompt of its own, and it can't run on-prem
 - **Fine-tune a quarter-size model for customers with limited compute:** the fine-tuned 27B ties gpt-oss-120b on the factory test (97.7% vs 98.6%, p = 0.58) and leads on the Spider test (76.0% vs 69.2%), on one 48 GB GPU instead of an 80 GB one; Claude Haiku 5.5 trails it on both (80.1% and 49.3%). It automates less (88.0% vs 98.6%), so it is in the registry as `candidate` until it closes that gap
 - **Decide in yen:** the threshold is the most automation that keeps wrong answers under the customer's 1% limit, because a wrong number in a report (assumed ¥50,000) costs far more than an analyst's 30 minutes (¥3,000): when unsure, escalate. ¥2.82M a month saved"""),
         callout("The pattern: an answer key for everything that can have one, the cheapest fix first, and an analyst "
@@ -1378,7 +1389,7 @@ def blocks(fig_run: str, preset: str) -> list:
         md("""- **One connected loop:** run, observe, curate, improve and evaluate on one platform, under one account, instead of a hand-off between tools at every stage. *Here:* all five ran on Forge under one API key: run on Serverless Inference, observe every agent step in Weave, curate the training data and test sets as versioned Artifacts, improve Qwen3.8-27B on Serverless SFT, evaluate every model in Weave Evaluations; the lineage links the training data to the LoRA and the evaluations that loaded it.
 - **Confidence on your own workload:** evaluate before shipping and keep checking while it runs. *Here:* before shipping, the factory test, a probe of new phrasings and 3 unseen databases, with paired tests to decide and 7 Automations watching new evaluation runs for regressions; while it runs, three Signals score every live turn in Weave (all 32 on Dec 14), a Monitor reviews every answer with the rows behind it, and the 年度 guardrail checks the dates of every 年度 answer before it goes out.
 - **Production behavior feeds the next version:** flagged traces become training data and release-gate evaluations. *Here:* a repeated mistake seen in the evaluation rows (summing downtime for defects) became 42 targeted training examples and a probe of 27 new phrasings that checks it.
-- **Open to any model, framework and cloud:** connect workloads wherever they run, keep assets portable. *Here:* open-weight models (Qwen3.8-27B, gpt-oss-120b), trained on Serverless SFT and served on W&B Inference, all tracked in Forge; the LoRA is a plain PEFT file in a W&B Artifact, so it isn't tied to one server. A closed model, Claude Haiku 5.5, ran through Claude Code on the same harness, traced in the same Weave project.
+- **Open to any model, framework and cloud:** connect workloads wherever they run, keep assets portable. *Here:* open-weight models (Qwen3.8-27B, gpt-oss-120b), trained on Serverless SFT and served on W&B Inference, all tracked in Forge; the LoRA is a plain PEFT file in a W&B Artifact, so it isn't tied to one server. A closed model, Claude Haiku 5.5, ran through Claude Code with the same prompt and tools, traced in the same Weave project.
 - **GPU management isn't required:** managed fine-tuning and inference leave no GPUs to choose, no drivers and no training or serving stack to run, so any AI engineer, or a developer moving into AI, can train and serve a model with Python and an API key. *Here:* one script (train_sft_serverless.py) submitted the training data and got back a W&B run and a LoRA Artifact; the LoRA was then called by its name through the same API as every other model, with no deployment step."""),
         note("Benefits paraphrased from coreweave.com/products/coreweave-forge, the launch blog and press release (Sept 30, "
              "2026); the last one is this project's experience. My first W&B project, built and benchmarked for this demo "
@@ -1392,7 +1403,7 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("What we'd do next"),
         md("""- **Choose thresholds on other questions:** choose on run 1, report on runs 2 and 3
 - **A cheaper fine-tuned model:** the same data on a 3B-active model (Qwen3.6-35B-A3B, also on Serverless SFT), to bring the cost per question near gpt-oss-120b's
-- **Production:** for a customer with limited compute, the fine-tuned 27B on one L40 (an RTX PRO 5000 on-prem), once its 8-bit weights pass the same evaluation; billed per token, gpt-oss-120b on Serverless Inference. Either way, the harness on every answer, Agent Lens scoring live traffic, corrected escalations back into training data
+- **Production:** for a customer with limited compute, the fine-tuned 27B on one L40 (an RTX PRO 5000 on-prem), once its 8-bit weights pass the same evaluation; billed per token, gpt-oss-120b on Serverless Inference. Either way, the glossary and the guardrail on every answer, Agent Lens scoring live traffic, corrected escalations back into training data
 - **Scale:** Serverless SFT for the next models; on a customer's own GPUs, the same training multi-node on SUNK"""),
         # 35
         *part("Thank you!"),
