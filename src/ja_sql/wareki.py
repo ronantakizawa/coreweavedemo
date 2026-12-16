@@ -2,8 +2,9 @@
 
 Japanese dates often count years by imperial era: 令和7年 is 2025, 平成31年 is 2019, and 令和元年 (元年, the first
 year) is 2019. The glossary's rule for 令和 isn't enough: in a test on Dec 16, 2026 (28 questions, 3 samples each),
-the fine-tuned 27B read every era year standing alone (令和6年, 令和七年, 平成30年) as a fiscal year, and fiscal Q4 with
-an era year as October to December; gpt-oss-120b read the year alone as a fiscal year in 4 of 12 samples. Both get
+the fine-tuned 27B read every era year standing alone (令和6年, 令和七年, 平成30年) as a fiscal year or part of one, and
+fiscal Q4 with an era year as October to December; gpt-oss-120b read the year alone as a fiscal year in 4 of 12
+samples. Both get
 these periods right with Western years. So the agent rewrites era years before the model sees the question
 (agent.run_episode), and the guardrail reads the question through the same function (calendar_guard.expected_range).
 

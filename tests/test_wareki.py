@@ -65,7 +65,7 @@ def sql(lo: str, hi: str) -> str:
 
 def test_guard_reads_era_years():
     """(question, the period it names, a wrong period a model could write). The wrong ones are the Dec 16 test's
-    misreadings: an era year alone read as the fiscal year, fiscal Q4 read as October to December."""
+    misreadings: an era year alone read as a fiscal year (or part of one), fiscal Q4 read as October to December."""
     cases = [
         ("令和7年度の生産数は？", ("2025-04-01", "2026-03-31"), ("2025-01-01", "2025-12-31")),
         ("令和6年度上期の不良数は？", ("2024-04-01", "2024-09-30"), ("2024-01-01", "2024-06-30")),
