@@ -74,6 +74,9 @@ def test_deck_report_follows_the_deck():
                      "Final Remarks", "Thank you!", "Appendix"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
     assert len(slides) == 36, slides
+    # under the closing part's title, the project in three sentences
+    close = blocks[next(i for i, b in enumerate(blocks) if isinstance(b, wr.H1) and b.text == "Final Remarks") + 1]
+    assert isinstance(close, wr.P) and close.text.startswith("This report builds") and close.text.count(". ") == 2
     # the appendix in the report's own order: the agent (its three tools, the factory database's tables, one question's
     # trace in Weave), the fine-tune (where the data comes from, what the training run records, how fine-tuning learns
     # on one example, how the loss changes the model), the evaluations (how an answer is scored), the cost analysis,
@@ -155,11 +158,11 @@ def test_deck_report_follows_the_deck():
     assert blocks[data + 1] in charts and blocks[data + 1].panels[0].query["summaryTable"]["tableKey"] == "fig_factory_data"
     assert set(D.report_tables([])) == {D.FACTORY_TABLE, D.SIGNALS_TABLE, D.SCORING_TABLE}
     assert all(len(r) == len(D.FACTORY_COLUMNS) for r in D.FACTORY_ROWS) and len(D.FACTORY_ROWS) == 5
-    # the training charts' guide follows their note: each chart's average, top row then bottom row
+    # the training charts' guide follows their note: each chart's average, in the grid's order
     note = next(i for i, b in enumerate(blocks) if isinstance(b, wr.MarkdownBlock)
                 and b.text.startswith("*The charts are the run's own logged data"))
     guide = blocks[note + 1].text
-    assert guide.startswith("**Reading the charts**") and guide.count("\n- **") == 6 and guide.count(", average ") == 6
+    assert guide.startswith("**Reading the charts**") and guide.count("\n- **") == 7 and guide.count(", average ") == 7
     # the training row, when the dataset Artifact is downloaded: a conversation in bullets, not a table or raw JSON
     if F.training_example() is not None:
         convo = next(b.text for b in flat if isinstance(b, wr.MarkdownBlock) and b.text.startswith("- **Tools:**"))
@@ -169,7 +172,12 @@ def test_deck_report_follows_the_deck():
     # the one native chart grid: the training run's own curves, over the training run
     native = [g for g in grids if g not in charts]
     assert len(native) == 1 and all(isinstance(x, wr.LinePlot) for x in native[0].panels), native
-    assert native[0].runsets[0].filters == f"ID == '{F.TRAINING_RUN}'" and len(native[0].panels) == 6
+    assert native[0].runsets[0].filters == f"ID == '{F.TRAINING_RUN}'" and len(native[0].panels) == 7
+    # the last row: GPU utilization and tensor cores active, side by side, each the training worker's series by time
+    gpu, tensor = native[0].panels[-2:]
+    assert [gpu.title, tensor.title] == ["GPU utilization (%)", "Tensor cores active (%)"]
+    assert gpu.metric_regex == r"^system[./]gpu\.0\.gpu/" and tensor.metric_regex == r"^system[./]gpu\.0\.pipeTensorActive/"
+    assert [(x.layout.x, x.layout.y, x.layout.w) for x in (gpu, tensor)] == [(0, 12, 12), (12, 12, 12)]
     assert sorted(drawn) == sorted([*F.SIZES, *D.TABLE_FIGURES])
     assert all(g.panels[0].chart_name == "ent/report-figure-x" and g.hide_run_sets
                and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in charts)
@@ -456,6 +464,9 @@ def test_japanese_report():
     assert len(ja) == len(expected) and shape(ja) == shape(expected)
     # the Japanese report never says アシスタント (the user's rule): the agent is エージェント, the chat role モデル
     assert "アシスタント" not in json.dumps(d, ensure_ascii=False)
+    # the closing summary: the user's 「本記事では」, three sentences
+    summary = next(v for k, v in d["text"].items() if k.startswith("This report builds"))
+    assert summary.startswith("本記事では") and summary.count("。") == 3
     # nor 工場 (the user's rule: 製造 or 製造業), but in the database's names: the plants', 工場名 / 工場ID and the table
     # 工場, which the figures show as it is and the text only as code (`工場`). The unseen manufacturing set is
     # BIRD製造業, apart from 製造業テスト
@@ -466,7 +477,7 @@ def test_japanese_report():
     # each of the training run's chart titles: the Japanese, then its English in brackets (勾配ノルム (Gradient norm)), a
     # unit inside them after a comma (ピークGPUメモリ (Peak GPU memory, bytes))
     titles = [t for line in en for t in re.findall(r"LinePlot\(([^()]*(?:\([^()]*\))?)\)", line)]
-    assert len(titles) == 6, titles
+    assert len(titles) == 7, titles
     for t in titles:
         english = re.sub(r" \((.*)\)$", r", \1", t)
         ja_title = d["text"][t]

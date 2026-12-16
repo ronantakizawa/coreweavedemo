@@ -474,6 +474,14 @@ def check() -> None:
                     "the warm-up's steps", [4050, 100, 60.0, 64, 400],
                     [run["tokens_s"], run.get("gpu_util", -1), run["peak_mem_gib"], run["peak_mem_gib"] * 2**30 / 1e9,
                      lr.get("peak_step", -1)], 2)]
+        # the tensor-core chart's guide: its mean; the job's pauses (steps logged more than 10 s after the one before,
+        # [step, seconds]) come every 500 steps, the first right after step 500, and last about 12 s
+        pauses = run.get("pauses", [])
+        every = {b[0] - a[0] for a, b in zip(pauses, pauses[1:])}
+        checks += [("training charts, tensor cores active: mean %; the pauses: every N steps, about S seconds",
+                    [47, 500, 12], [m.get("tensor_active", -1),
+                                    every.pop() if len(every) == 1 and pauses[0][0] - 1 == pauses[1][0] - pauses[0][0]
+                                    else -1, statistics.mean(p[1] for p in pauses) if pauses else -1], 0.5)]
 
     # The last group: the 3-sample vote (how often agreed and split answers are wrong), the glossary, the cost of an
     # escalation and the training data's make-up
@@ -1034,7 +1042,8 @@ def blocks(fig_run: str, preset: str) -> list:
 
     def training_charts():
         """The training run's own curves, drawn live by W&B from the run's per-step history (sft/*). GPU utilization
-        is a system metric keyed by the training worker's name, so it is matched by a pattern."""
+        and tensor-core activity are system metrics keyed by the training worker's name, so they are matched by a
+        pattern."""
         # exponential smoothing (factor 0.8) for the noisy per-step curves; the raw values stay visible, faint
         smooth = {"smoothing_factor": 0.8, "smoothing_type": "exponential", "smoothing_show_original": True}
         # (title, metric, smoothing); the learning rate and peak memory need none
@@ -1042,15 +1051,18 @@ def blocks(fig_run: str, preset: str) -> list:
                  ("Gradient norm", "sft/loss/grad_norm", smooth),
                  ("Tokens per second", "sft/throughput/train_logical_tok_per_s", smooth),
                  ("Peak GPU memory (bytes)", "sft/pipeline/peak_memory_bytes", {})]
-        # by training step, in a 3 × 2 grid: each panel 8 of the grid's 24 columns wide and 6 rows tall
-        panels = [wr.LinePlot(title=T(t), x="sft/gradient_step", y=[k], **kw,
-                              layout=wr.Layout(x=8 * (i % 3), y=6 * (i // 3), w=8, h=6))
-                  for i, (t, k, kw) in enumerate(plots)]
-        # The sixth slot: GPU utilization by wall-clock time (system metrics are sampled over time, not per step). The
-        # trailing / keeps only series keyed by a worker (system.gpu.0.gpu/l:<worker>): unkeyed ones come from the Mac
-        # that submitted the job (setup_workspaces.worker_gpu).
-        panels.append(wr.LinePlot(title=T("GPU utilization (%)"), x="WallTime", metric_regex=r"^system[./]gpu\.0\.gpu/",
-                                  layout=wr.Layout(x=16, y=6, w=8, h=6)))
+        # by training step: 3 panels in the first row, each 8 of the grid's 24 columns wide, then 2 of 12; 6 rows tall
+        spots = [(0, 0, 8), (8, 0, 8), (16, 0, 8), (0, 6, 12), (12, 6, 12)]  # (x, y, width)
+        panels = [wr.LinePlot(title=T(t), x="sft/gradient_step", y=[k], **kw, layout=wr.Layout(x=x, y=y, w=w, h=6))
+                  for (t, k, kw), (x, y, w) in zip(plots, spots, strict=True)]
+        # The third row, side by side: GPU utilization and the share of time the tensor cores were active
+        # (pipeTensorActive, which W&B's own system panel shows as GPU Tensor HMMA Active), by wall-clock time: system
+        # metrics are sampled over time, not per step. The trailing / keeps only series keyed by a worker
+        # (system.gpu.0.gpu/l:<worker>): unkeyed ones come from the Mac that submitted the job
+        # (setup_workspaces.worker_gpu).
+        for i, (t, m) in enumerate([("GPU utilization (%)", "gpu"), ("Tensor cores active (%)", "pipeTensorActive")]):
+            panels.append(wr.LinePlot(title=T(t), x="WallTime", metric_regex=rf"^system[./]gpu\.0\.{m}/",
+                                      layout=wr.Layout(x=12 * i, y=12, w=12, h=6)))
         # a run set of the training run alone (its run ID is its name)
         return wr.PanelGrid(runsets=[wr.Runset(E, P, "Training run", filters=f"ID == '{F.TRAINING_RUN}'")],
                             panels=panels, hide_run_sets=True)
@@ -1196,12 +1208,15 @@ def blocks(fig_run: str, preset: str) -> list:
         p(""),
         training_charts(),
         note(f"The charts are the run's own logged data ({F.TRAINING_RUN}), drawn live by W&B: the training job on "
-             "CoreWeave logged one row per step; smoothed curves show the raw values faint. GPU utilization comes from the "
-             "run's system metrics. Tiles: report_figures.training_run() over the 3,984 steps; loss = mean of the first "
-             "10 and the last 100 steps. The job started its first step 1 h 30 min after it was submitted (the queue and "
-             "the start-up). Settings (the run's config): a rank-8 LoRA, peak learning rate 2e-4 with cosine decay, batch 4, "
-             "1 epoch. No validation curve: the job was submitted with --no-validate (the config's val_set went "
-             "unused); the held-out evaluations in Part 2 are its validation."),
+             "CoreWeave logged one row per step; smoothed curves show the raw values faint. GPU utilization and "
+             "tensor-core activity come from the run's system metrics; tensor cores active is the training worker's "
+             "pipeTensorActive, which W&B's own system panel shows as GPU Tensor HMMA Active (the same values: the "
+             "training's matrix math is all half precision, bf16). Tiles: report_figures.training_run() over the "
+             "3,984 steps; loss = mean of the first 10 and the last 100 steps. The job started its first step 1 h 30 "
+             "min after it was submitted (the queue and the start-up). Settings (the run's config): a rank-8 LoRA, "
+             "peak learning rate 2e-4 with cosine decay, batch 4, 1 epoch. No validation curve: the job was submitted "
+             "with --no-validate (the config's val_set went unused); the held-out evaluations in Part 2 are its "
+             "validation."),
         md("""**Reading the charts**, each with its average over the run.
 
 *Top row, left to right:*
@@ -1214,7 +1229,8 @@ def blocks(fig_run: str, preset: str) -> list:
 
 - **Tokens per second**, average 4,015 (the tile shows the median, 4,050): training throughput. It should be flat; dips mean the job was waiting on something, such as loading data or saving a checkpoint
 - **Peak GPU memory (bytes)**, average 59 GB: the most GPU memory in use at each step. The frozen 27B base in bf16 takes about 56 GB; activations and the LoRA's training state come on top, and long examples make the peaks. The axis is in bytes, so 6e10 means 60 GB; the tile's 60.0 GiB is the highest step, 64 GB
-- **GPU utilization (%)**, average 92% (the tile shows the median, 100%): how busy the training worker's GPU was. It is idle while the job starts up and in short pauses, which pulls the average below the median. The chart leaves out the Mac that submitted the job"""),
+- **GPU utilization (%)**, average 92% (the tile shows the median, 100%): how busy the training worker's GPU was. It is idle while the job starts up and in short pauses, which pulls the average below the median. The chart leaves out the Mac that submitted the job
+- **Tensor cores active (%)**, average 47%: the share of time the GPU's tensor cores, the units that do the training's matrix math, were busy. GPU utilization only says the GPU was running something (92%); this says how much of its math capacity the training used: about half. The rest of the time it moves data in and out of memory or runs work that isn't matrix math. It drops to 0 when the job pauses: every 500 steps it stops for about 12 s to save a checkpoint, and now and then it waits a second or two between steps"""),
         p(["Live in W&B: ", wr.Link("the training run", TRAINING_URL), " and ",
            wr.Link("its workspace view (every logged metric, GPU system metrics)", VIEWS["training"]), "."]),
 
@@ -1432,7 +1448,15 @@ def blocks(fig_run: str, preset: str) -> list:
 
         # 32
         # Final remarks: next steps (34), then the closing slide (35)
-        *part("Final Remarks", "Next steps"),
+        # the project in three sentences, under the part's title (its numbers are checked where the report states them)
+        *part("Final Remarks",
+              "This report builds a text-to-SQL agent that answers Japanese questions about a manufacturer's database, "
+              "and runs, fine-tunes and evaluates it on CoreWeave Forge: W&B Inference, Serverless SFT and Weave. With "
+              "the glossary, a 3-sample vote and the 年度 guardrail, gpt-oss-120b answers 98.6% of the factory test "
+              "automatically and correctly, with 1 wrong answer in 351, and Qwen3.8-27B fine-tuned with Serverless SFT "
+              "ties it on accuracy at a quarter of the size (97.7% vs 98.6%). The AI costs under $10 a month against "
+              "¥3,000,000 of analyst time, and Weave's Signals score every live turn, so the answers they flag can "
+              "become the next round of training data and tests."),
         # 34
         # the user cut it to these four in W&B's editor (Dec 15)
         h2("What we'd do next"),

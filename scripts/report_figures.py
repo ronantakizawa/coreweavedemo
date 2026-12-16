@@ -897,8 +897,9 @@ def training_run(api, entity: str, project: str) -> dict:
     """The fine-tuned model's training run (TRAINING_RUN, CoreWeave Serverless SFT) from its per-step history: steps,
     time from submission to the first step and from the first step to the last, the loss at the start and at the end,
     tokens, median tokens/s and peak memory, the learning rate's path (first step, peak and its step, last step); the
-    GPU's median utilization and power from the run's system metrics; the LoRA's rank and alpha from its Artifact; the
-    training settings from the run's config; and the mean of each metric the report charts (mean).
+    GPU's median utilization and power from the run's system metrics; the pauses between steps (pauses); the LoRA's
+    rank and alpha from its Artifact; the training settings from the run's config; and the mean of each metric the
+    report charts (mean), tensor-core activity among them.
 
     api is a wandb.Api (the public, read-only API). build_deck_report.py saves the result as results/training_run.json,
     which its check() and fig_training_run read."""
@@ -925,7 +926,7 @@ def training_run(api, entity: str, project: str) -> dict:
     series: dict[str, list[float]] = {}
     for row in r.history(stream="system", pandas=False, samples=100_000):
         for k, v in row.items():
-            if v is not None and re.match(r"system[./]gpu\.0\.(gpu|powerWatts)\b", k):
+            if v is not None and re.match(r"system[./]gpu\.0\.(gpu|powerWatts|pipeTensorActive)\b", k):
                 series.setdefault(k, []).append(v)
 
     def gpu_median(metric: str) -> float | None:
@@ -941,6 +942,13 @@ def training_run(api, entity: str, project: str) -> dict:
     grad = [h["sft/loss/grad_norm"] for h in r.scan_history(keys=["sft/gradient_step", "sft/loss/grad_norm"])
             if h.get("sft/gradient_step") is not None and h.get("sft/loss/grad_norm") is not None]
     util = max((v for k, v in series.items() if re.match(r"system[./]gpu\.0\.gpu\b", k)), key=len, default=[])
+    # the share of time the GPU's tensor cores were busy (DCGM's tensor pipe; the training worker's series)
+    tensor = max((v for k, v in series.items() if re.match(r"system[./]gpu\.0\.pipeTensorActive\b", k)), key=len,
+                 default=[])
+    # the pauses: [step, seconds] for each step logged more than 10 s after the one before (a step takes about 1.4 s),
+    # where the job stopped, as it does to save a checkpoint
+    pauses = [[b["sft/gradient_step"], round(b["_timestamp"] - a["_timestamp"], 1)] for a, b in zip(steps, steps[1:])
+              if b["_timestamp"] - a["_timestamp"] > 10]
 
     # the LoRA's PEFT config (rank r, lora_alpha): one file of the Artifact, downloaded without the weights
     entry = api.artifact(f"{entity}/{project}/{TRAINING_LORA}", type="lora").get_entry("adapter_config.json")
@@ -959,14 +967,15 @@ def training_run(api, entity: str, project: str) -> dict:
             "peak_mem_gib": max(h["sft/pipeline/peak_memory_bytes"] for h in steps) / 2**30,
             "lr": {"first": steps[0]["sft/loss/learning_rate"], "peak": peak["sft/loss/learning_rate"],
                    "peak_step": peak["sft/gradient_step"], "last": steps[-1]["sft/loss/learning_rate"]},
-            "gpu_util": gpu_median("gpu"), "gpu_power_w": gpu_median("powerWatts"),
+            "gpu_util": gpu_median("gpu"), "gpu_power_w": gpu_median("powerWatts"), "pauses": pauses,
             # the mean of each charted metric: over every step for the five per-step charts, over the training
-            # worker's system samples for GPU utilization; grad_steps counts the steps with a norm
+            # worker's system samples for GPU utilization and tensor-core activity; grad_steps counts the steps with a
+            # norm
             "mean": {"loss": mean(loss), "lr": mean([h["sft/loss/learning_rate"] for h in steps]),
                      "grad_norm": mean(grad), "grad_steps": len(grad),
                      "tokens_s": mean([h["sft/throughput/train_logical_tok_per_s"] for h in steps]),
                      "peak_mem_bytes": mean([h["sft/pipeline/peak_memory_bytes"] for h in steps]),
-                     "gpu_util": mean(util), "gpu_samples": len(util)},
+                     "gpu_util": mean(util), "gpu_samples": len(util), "tensor_active": mean(tensor)},
             # the settings train_sft_serverless.py submitted (the run's config): peak learning rate, examples a step,
             # passes over the data, learning-rate schedule, the share of steps that warm the learning rate up
             "config": {k: r.config.get(k) for k in ("peak_lr", "batch_size", "epochs", "schedule", "warmup_ratio")}}

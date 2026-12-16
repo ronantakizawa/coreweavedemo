@@ -37,9 +37,9 @@ from pathlib import Path
 
 from _common import DATA, ENTITY, PROJECT, RESULTS, ROOT, require_entity
 
-RELEASE = "https://github.com/ronantakizawa/coreweavedemo/releases/download/results-2026-12-16"
+RELEASE = "https://github.com/ronantakizawa/coreweavedemo/releases/download/results-2026-12-16b"
 # release file -> (bytes, SHA-256), as uploaded
-RELEASE_FILES = {"results.zip": (3490112, "094dc95d4ad1e7d67229617e8e4543def0c239ae03ea5cded76d1cddfe24db8a"),
+RELEASE_FILES = {"results.zip": (3490196, "58b99e818437bd11881a7dc98bc94fc418d5b29aa8300f8df953feed7bf7b8d2"),
                  "bird_ja.zip": (1156161, "19ee64c4f06b6156d835e209bee7e6c9a3fd37edfc78bf9bb795e2528e8237a0")}
 # (Hugging Face dataset, revision, file in it, local name, bytes, SHA-256): build_mix.py's question files
 HF_SOURCES = [
