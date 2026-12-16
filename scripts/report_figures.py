@@ -961,7 +961,7 @@ def training_run(api, entity: str, project: str) -> dict:
                    "peak_step": peak["sft/gradient_step"], "last": steps[-1]["sft/loss/learning_rate"]},
             "gpu_util": gpu_median("gpu"), "gpu_power_w": gpu_median("powerWatts"),
             # the mean of each charted metric: over every step for the five per-step charts, over the training
-            # worker's samples (every few seconds) for GPU utilization; grad_steps counts the steps with a norm
+            # worker's system samples for GPU utilization; grad_steps counts the steps with a norm
             "mean": {"loss": mean(loss), "lr": mean([h["sft/loss/learning_rate"] for h in steps]),
                      "grad_norm": mean(grad), "grad_steps": len(grad),
                      "tokens_s": mean([h["sft/throughput/train_logical_tok_per_s"] for h in steps]),
