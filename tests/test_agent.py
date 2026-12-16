@@ -6,7 +6,8 @@ A fake OpenAI client replays a fixed tool-calling episode (list_tables -> run_sq
 we choose, so the agent, voting and guardrail code run exactly as they do against a real model.
 
 What it protects, the safety logic the demo rests on: how the guardrail reads dates (and no false alarms on gold
-queries), a confident but wrong answer escalated by the guardrail alone, voting when samples fail or order columns
+queries), a confident but wrong answer escalated by the guardrail alone, era years (令和) reaching the model as Western
+years and checked by the guardrail, voting when samples fail or order columns
 differently, empty replies asked again, unfinished runs escalated, the Weave guardrail pattern, tool calls recovered
 from text, prices, and the spans Agent Lens reads; and the Claude Code runner (claude_code_agent.py), with a fake
 claude CLI. Tests that go through make_client swap A.make_client for a fake and put it back in finally.
@@ -15,6 +16,7 @@ Needs the question splits and databases in data/ (make data).
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -142,6 +144,26 @@ async def test_confident_but_wrong():
               f"escalated={res['escalated']} reason={res['escalation_reason']} correct_if_answered={correct}")
         assert res["confidence"] == 1.0 and res["guard_verdict"] == "mismatch" and not correct
         assert res["escalated"] == (mode == "mismatch")
+
+
+async def test_era_years_reach_the_model_as_western():
+    """The same question with its year as 令和: the model reads the Western year (wareki.to_western), and the
+    guardrail checks the period the era year names (right SQL ok, the calendar-year misreading escalated)."""
+    era_q = re.sub(r"(\d{4})年度", lambda m: f"令和{int(m[1]) - 2018}年度", ROW["question"], count=1)
+    assert era_q != ROW["question"] and "令和" in era_q
+    seen = []
+
+    class Recording(FakeClient):
+        async def create(self, **kw):
+            seen.append(next(m["content"] for m in kw["messages"] if m["role"] == "user"))
+            return await super().create(**kw)
+
+    res = await A.answer_with_policy(Recording(ROW["gold_sql"]), "m", era_q, ROW["db"], n=3)
+    assert seen and set(seen) == {ROW["question"]}, set(seen)  # every model call: the Western question
+    assert res["guard_verdict"] == "ok" and not res["escalated"], res
+    res = await A.answer_with_policy(FakeClient(WRONG_SQL), "m", era_q, ROW["db"], n=3)
+    assert res["guard_verdict"] == "mismatch" and res["escalated"], res
+    print(f"era years: the model read {ROW['question']!r} for {era_q!r}; the guardrail checked its period")
 
 
 class MixedClient(FakeClient):
@@ -414,6 +436,7 @@ async def main():
     test_prices()
     test_span_messages_and_provider()
     await test_confident_but_wrong()
+    await test_era_years_reach_the_model_as_western()
     await test_voting_robustness()
     await test_empty_reply_retry()
     test_unfinished_and_ties()

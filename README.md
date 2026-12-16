@@ -148,7 +148,7 @@ The main paths. [INDEX.md](INDEX.md) lists every file, one line each.
 |---|---|
 | `src/ja_sql/domains.py`, `db.py`, `questions.py` | The two synthetic Japanese databases (factory: tested only; logistics: training only) and the question templates with gold SQL |
 | `src/ja_sql/agent.py` | The tool-calling agent (`list_tables`, `get_schema`, `run_sql`): 3-sample confidence, escalation, Agents-view spans, a `weave.Model` |
-| `src/ja_sql/calendar_guard.py` | The 年度 guardrail: the period the question names vs the date range the SQL covers; also a Weave scorer |
+| `src/ja_sql/calendar_guard.py`, `wareki.py` | The 年度 guardrail: the period the question names vs the date range the SQL covers; also a Weave scorer. Era years (令和7年, 平成31年, R7年度) become Western years before the model and the guardrail read them |
 | `src/ja_sql/scorers.py`, `stats.py`, `business.py` | Execution accuracy and the other scorers; Wilson intervals and McNemar's test; safe automation, wrong answers and the monthly saving |
 | `src/ja_sql/sqlcheck.py` | Read-only SQL execution: an authorizer, a timeout, result comparison |
 | `src/ja_sql/models.py`, `prices.json` | Model presets (W&B Inference, and Claude Haiku 5.5 through Claude Code) and their list prices |

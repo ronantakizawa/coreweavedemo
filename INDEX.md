@@ -63,6 +63,7 @@ Every file in the repository, one line each. The [README](README.md) says how to
 | [claude_code_agent.py](src/ja_sql/claude_code_agent.py) | The same agent episode for Claude Haiku 5.5: a headless Claude Code session (`claude -p`) with our prompt, and our 3 tools served over MCP by this module |
 | [sqlcheck.py](src/ja_sql/sqlcheck.py) | Runs SQL read-only with a timeout, and compares result sets (execution accuracy) |
 | [calendar_guard.py](src/ja_sql/calendar_guard.py) | The 年度 guardrail: the SQL's date range against the period the question names; also a Weave scorer |
+| [wareki.py](src/ja_sql/wareki.py) | Era years (和暦: 令和7年, 平成31年, R7年度, 令和元年) to Western years, before the model and in the guardrail |
 | [scorers.py](src/ja_sql/scorers.py) | Weave scorers: execution accuracy with failure types, grounding, efficiency, an LLM judge |
 | [models.py](src/ja_sql/models.py) | Model presets (W&B Inference, and Claude Haiku 5.5 through Claude Code) and their per-token prices; edit model IDs here when the catalogue changes |
 | [business.py](src/ja_sql/business.py) | Per-question records to business measures: safe automation, wrong answers, escalation, monthly value in yen |
@@ -148,6 +149,7 @@ Every file in the repository, one line each. The [README](README.md) says how to
 | File | What it checks |
 |---|---|
 | [test_agent.py](tests/test_agent.py) | The 年度 guardrail, voting, retries, Weave paths and pricing |
+| [test_wareki.py](tests/test_wareki.py) | Era years to Western years, and the guardrail on era questions |
 | [test_console.py](tests/test_console.py) | The Streamlit console, with a fake model |
 | [test_business_page.py](tests/test_business_page.py) | The business-case page, on the evaluations in `results/` |
 | [test_report.py](tests/test_report.py) | The W&B Report and the evidence behind its numbers |

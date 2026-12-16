@@ -8,15 +8,16 @@ What it understands in the question, tried in this order. The first form found i
   YYYY年度第N四半期      Q1 = Apr-Jun ... Q4 = Jan-Mar of the next year
   YYYY年度上期 / 下期     Apr-Sep / Oct-Mar
   YYYY年度               Apr 1 - Mar 31
-  令和N年M月             one month of year 2018+N
   YYYY年M月D日           one day
   YYYY年M月              one month
   YYYY年 (not 年度)       calendar year, Jan 1 - Dec 31
+Era years are rewritten as Western years first (wareki.to_western: 令和7年度 -> 2025年度, 平成31年4月 -> 2019年4月,
+R7年 -> 2025年, 令和元年 -> 2019年), so every form reads them too. A quarter's digit may be full-width (第４四半期).
 A question with a hint that defines the terms (「（参考: ...）」, as in BIRD) gets n/a. For the three plain forms (a day,
 a month, a calendar year), so does a question with a range (から, まで, 〜, の間, ...), an open bound (以降, 以前, ...),
 more than one year or a second date in another format (1991/6/13): n/a rather than a wrong expectation (「（1月〜12月）」
-after a year is not a range). The 年度, 上期/下期, 四半期 and 令和 forms are matched before that check, so it doesn't
-apply to them: the first one found is the period. 「2024年度から2025年度まで」 is checked against FY2024 alone, so SQL
+after a year is not a range). The 年度, 上期/下期 and 四半期 forms are matched before that check, so it doesn't apply
+to them: the first one found is the period. 「2024年度から2025年度まで」 is checked against FY2024 alone, so SQL
 that covers both years gets mismatch, as does SQL for 「2024年度以降」 that has no end bound or ends after FY2024.
 
 What it reads in the SQL: quoted date literals ('YYYY-MM-DD', optionally with a time, 'YYYY-MM', 'YYYY'), the
@@ -45,11 +46,13 @@ from datetime import date, timedelta
 
 import weave
 
-# Question patterns; expected_range tries them in this order.
-_Q = re.compile(r"(\d{4})年度第([1-4])四半期")  # 2025年度第3四半期: a fiscal quarter
+from .wareki import to_western
+
+# Question patterns, read after to_western; expected_range tries them in this order. \d also matches full-width
+# digits, and int() reads them.
+_Q = re.compile(r"(\d{4})年度第([1-4１-４])四半期")  # 2025年度第3四半期: a fiscal quarter
 _H = re.compile(r"(\d{4})年度(上期|下期)")  # 2025年度上期: a fiscal half
 _FY = re.compile(r"(\d{4})年度")  # 2025年度: a fiscal year
-_REIWA = re.compile(r"令和(\d{1,2})年(\d{1,2})月")  # 令和7年4月: a month in the Reiwa era
 _DAY = re.compile(r"(\d{4})年(\d{1,2})月(\d{1,2})日")  # 2025年4月1日: one day
 _MONTH = re.compile(r"(\d{4})年(\d{1,2})月(?!\d)")  # 2025年4月; (?!\d) skips a month followed by a day number
 _CY = re.compile(r"(\d{4})年(?!度)")  # 2025年 but not 2025年度: a calendar year
@@ -82,6 +85,7 @@ def expected_range(question: str) -> tuple[date, date, str] | None:
     """The period the question asks about, as (first day, last day, kind), or None."""
     if _HINT.search(question):
         return None
+    question = to_western(question)  # 令和7年度 -> 2025年度: the forms below read Western years only
     if m := _Q.search(question):
         fy, n = int(m[1]), int(m[2])
         y, mo = (fy, 3 * n + 1) if n < 4 else (fy + 1, 1)  # Q1-Q3 start in Apr / Jul / Oct; Q4 in January of fy+1
@@ -94,10 +98,6 @@ def expected_range(question: str) -> tuple[date, date, str] | None:
     if m := _FY.search(question):
         fy = int(m[1])
         return date(fy, 4, 1), date(fy + 1, 3, 31), "fiscal_year"
-    if m := _REIWA.search(question):
-        y, mo = 2018 + int(m[1]), int(m[2])  # 令和1年 = 2019
-        if 1 <= mo <= 12:
-            return date(y, mo, 1), _month_end(y, mo), "reiwa_month"
     # Before the plain forms below (a year, a month or a day): exactly one year named, no range word, no second date.
     # 「（1月〜12月）」 goes first: its 〜 would read as a range.
     question = _FULL_YEAR.sub("", question)
@@ -192,7 +192,7 @@ def calendar_check(question: str, sql: str | None) -> dict:
     base = {"kind": kind, "expected": [lo.isoformat(), hi.isoformat()]}
     if not lits:
         return base | {"verdict": "unverifiable", "reason": "no date literals in the SQL"}
-    if kind in ("month", "reiwa_month") and _MONTH_PART.search(sql):
+    if kind == "month" and _MONTH_PART.search(sql):
         return base | {"verdict": "unverifiable", "reason": "the month is filtered as its own field"}
     cut = bool(_TRUNC.search(sql))  # one flag for the whole query: then every month or year bound is a whole period
     # lower bounds (>=, >) and upper bounds (<=, <); an equality or an unknown operator counts on both sides

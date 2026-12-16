@@ -33,6 +33,7 @@ from weave.conversation import Message, ToolCallPart
 
 from .calendar_guard import CalendarGuardrail, calendar_check, guard_blocks
 from .sqlcheck import nontrivial, results_agree, run_sql
+from .wareki import to_western
 
 if TYPE_CHECKING:  # make_client's return type; imported only for type checkers (claude_code_agent imports this module)
     from .claude_code_agent import ClaudeCode
@@ -268,9 +269,15 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
     not from the SQL quoted in the answer text: the vote and the scorers judge what actually ran. A recovered tool
     call goes into transcript as its repaired message dict.
 
+    The model reads the question with era years written as Western years (wareki.to_western: 令和7年 -> 2025年,
+    平成31年4月 -> 2019年4月, R7年度 -> 2025年度): a rule does that arithmetic exactly, and models misread era years
+    (the wareki module says how). The rest of the question is passed as written. The guardrail in decide() reads era
+    years through the same function.
+
     provider_name "claude-code" (a Claude Code preset) runs the episode as a headless Claude Code session instead,
     with the same prompt, tools and step limit: claude_code_agent.py.
     """
+    question = to_western(question)
     if provider_name == "claude-code":
         from .claude_code_agent import run_episode as claude_code_episode  # here, not at the top: it imports this module
         return await claude_code_episode(client, model, question, db, glossary=glossary, max_steps=max_steps,
