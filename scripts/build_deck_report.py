@@ -95,6 +95,9 @@ FACTORY_ROWS = [
     ["停止記録", "every machine stop: the day, the minutes and the cause (設備故障, 材料不足, 品質異常, 段取り替え)",
      "停止日 / 停止分 / 原因", "665"],
 ]
+# The report's two tables, drawn as figures (table_figures()): W&B's table panel showed "No rows to display", and the
+# user asked for no report tables
+TABLE_FIGURES = ("fig_factory_data", "fig_scoring_rules")
 # Two factory test questions the slide quotes (check(): both are in data/factory_eval.jsonl)
 FACTORY_EXAMPLES = ("2025年度上期の仙台工場の不良数の合計は？", "名古屋工場について、2024年度第2四半期の設備停止時間（分）を原因ごとに集計して。")
 SNAPSHOT = ROOT / "report_outline.local.json"  # the report as last published from here (outline()), for stop_if_edited()
@@ -449,6 +452,19 @@ def check() -> None:
                                            lr.get("peak", -1), lr.get("last", -1)], 0),
                    ("fine-tuning: steps of 4 conversations, once through the 15,933 examples", [1],
                     [math.ceil(15933 / cfg.get("batch_size", 1)) == run["steps"]], 0)]
+        # the guide to the training charts: each chart's mean over the run (training_run()'s "mean"; the gradient
+        # norm on every step); the tiles' medians it names (tokens/s, GPU %); the highest step's memory in GiB (the
+        # tile) and GB (the chart's axis is in bytes); the warm-up's "about 400" steps
+        m = run.get("mean", {})
+        checks += [("training charts, means: loss", [0.021], [m.get("loss", -1)], 0.0005),
+                   ("training charts, means: learning rate (x 1e-4), gradient norm; the steps with a norm",
+                    [1.0, 0.20, 3984], [m.get("lr", -1) / 1e-4, m.get("grad_norm", -1), m.get("grad_steps", -1)], 0.005),
+                   ("training charts, means: tokens/s, peak memory (GB), GPU utilization (%)", [4015, 59, 92],
+                    [m.get("tokens_s", -1), m.get("peak_mem_bytes", -1) / 1e9, m.get("gpu_util", -1)], 0.5),
+                   ("training charts: the tiles' medians (tokens/s, GPU %); the highest step's memory, GiB and GB; "
+                    "the warm-up's steps", [4050, 100, 60.0, 64, 400],
+                    [run["tokens_s"], run.get("gpu_util", -1), run["peak_mem_gib"], run["peak_mem_gib"] * 2**30 / 1e9,
+                     lr.get("peak_step", -1)], 2)]
 
     # The last group: the 3-sample vote (how often agreed and split answers are wrong), the glossary, the cost of an
     # escalation and the training data's make-up
@@ -901,6 +917,8 @@ def blocks(fig_run: str, preset: str) -> list:
     sources (list prices, the translation and gold-query counts) are not checked."""
     import wandb_workspaces.reports.v2 as wr
     from report_figures import COLUMNS, SIZES
+    # the drawn tables' heights follow their wrapped lines, which depend on the language: sized as built
+    SIZES = {**SIZES, **{k: (f.w, f.h) for k, f in table_figures().items()}}
     E, P = ENTITY, PROJECT
     # The block types by short names, their text in the report's language (T(): as written in English)
     def h1(text: str):
@@ -993,18 +1011,6 @@ def blocks(fig_run: str, preset: str) -> list:
         return wr.PanelGrid(runsets=[wr.Runset(E, P, "Training run", filters=f"ID == '{F.TRAINING_RUN}'")],
                             panels=panels, hide_run_sets=True)
 
-    def row_table(key: str, lines: int):
-        """A table of the figures run (one log_figures() logs: the signals on live traffic, the scoring rules) as a W&B
-        table panel, tall enough for its lines."""
-        # about 34 px a line plus 120 px for the panel's header, in grid rows: at least 8, at most 14 (one screen)
-        h = min(14, max(8, math.ceil((34 * lines + 120) / ROW_PX)))
-        # WeavePanelSummaryTable shows a table from the run's summary ("Weave" names W&B's panel system here, not the
-        # Weave tracing toolkit)
-        return wr.PanelGrid(runsets=[wr.Runset(E, P, "Report figures", query="",
-                                               filters=f"Metric('ID') == '{fig_run}'")],
-                            panels=[wr.WeavePanelSummaryTable(table_name=key, layout=wr.Layout(x=0, y=0, w=24, h=h))],
-                            hide_run_sets=True)
-
     def training_example() -> list:
         """One row of the training data as the model saw it, straight from the dataset Artifact, as bullets
         (conversation_md()), then what it teaches. The closing line's claims are checked against the row."""
@@ -1057,7 +1063,7 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%); Claude Haiku 5.5, from 0.0% to 24.5%"""),
         # added: what the database holds, so the agent's domain is plain before why and how it's measured
         h2("The data: a manufacturer's database"),
-        row_table(FACTORY_TABLE, len(FACTORY_ROWS)),
+        chart("fig_factory_data"),
         md(f"""- **A manufacturer's daily records:** what 5 plants made and how much of it was defective, and when each of their 20 machines stopped and why, over three fiscal years (April 2023 to March 2026). Table names, column names and values are in Japanese, as in a Japanese company's own database
 - **What a plant manager asks of it:** totals by fiscal year, half and quarter (年度, 上期/下期, 四半期), defect rates, downtime by cause, the top products. For example 「{FACTORY_EXAMPLES[0]}」 (the Sendai plant's defects in the first half of fiscal 2025) and 「{FACTORY_EXAMPLES[1]}」 (the Nagoya plant's machine downtime by cause in Q2 of fiscal 2024)"""),
         # 4
@@ -1137,7 +1143,7 @@ def blocks(fig_run: str, preset: str) -> list:
           "with the period the question names, and escalates when they don't match."),
         chart("fig_guardrail"),
         md("""- **Three verdicts:** *ok* (the dates match: no change), *mismatch* (clearly different: escalate), *unverifiable* (no readable dates: counted)
-- **A Weave guardrail:** the draft runs as an op and call.apply_scorer scores it, so the verdict is on every trace; it's a rule, so it costs nothing per call
+- **A Weave guardrail:** a check on every answer before anyone sees it. The agent's draft answer is a traced Weave call, and the 年度 check is a Weave Scorer applied to that call (call.apply_scorer). Its verdict decides whether the answer goes out or to an analyst, and it's saved on the call's trace, so traces can be filtered by it. It's a rule, not a model, so it costs nothing per call
 - **Checked on the gold SQL:** 0 false alarms on all 390 gold queries; calendar misreads, strftime('%Y') and wrong quarters all come out as mismatches"""),
         # 15
         # the run's headline tiles (fig_training_run), then its own curves, drawn live from the run (training_charts())
@@ -1152,6 +1158,19 @@ def blocks(fig_run: str, preset: str) -> list:
              "the start-up). Settings (the run's config): a rank-8 LoRA, peak learning rate 2e-4 with cosine decay, batch 4, "
              "1 epoch. No validation curve: the job was submitted with --no-validate (the config's val_set went "
              "unused); the held-out evaluations in Part 2 are its validation."),
+        md("""**Reading the charts**, each with its average over the run.
+
+*Top row, left to right:*
+
+- **Training loss**, average 0.021: how well the model predicts the reference answers in the training data, computed only on the model's own turns (tool calls, SQL, final answers), not on the question or the tool results. It falls fast in the first few hundred steps, then flattens, so the average sits near the end value (0.014). Each step is only 4 examples, so the faint raw line is noisy; the bold line is smoothed. It shows the model learning, not generalizing: the held-out factory test measures that
+- **Learning rate**, average 1.0e-4: the schedule as it actually ran, warming up over the first 10% of steps (about 400) to a peak of 2e-4, then following a cosine curve down toward zero. A warm-up and a cosine decay average out to about half the peak. It mainly proves the configuration was applied
+- **Gradient norm**, average 0.20: the size of each step's gradient, how strongly that step's examples pushed on the weights. It is highest in the first steps, then stays low and flat: stable training. Its occasional spikes point to examples the model found surprising
+
+*Bottom row:*
+
+- **Tokens per second**, average 4,015 (the tile shows the median, 4,050): training throughput. It should be flat; dips mean the job was waiting on something, such as loading data or saving a checkpoint
+- **Peak GPU memory (bytes)**, average 59 GB: the most GPU memory in use at each step. The frozen 27B base in bf16 takes about 56 GB; activations and the LoRA's training state come on top, and long examples make the peaks. The axis is in bytes, so 6e10 means 60 GB; the tile's 60.0 GiB is the highest step, 64 GB
+- **GPU utilization (%)**, average 92% (the tile shows the median, 100%): how busy the training worker's GPU was. It is idle while the job starts up and in short pauses, which pulls the average below the median. The chart leaves out the Mac that submitted the job"""),
         p(["Live in W&B: ", wr.Link("the training run", TRAINING_URL), " and ",
            wr.Link("its workspace view (every logged metric, GPU system metrics)", VIEWS["training"]), "."]),
 
@@ -1463,7 +1482,7 @@ def blocks(fig_run: str, preset: str) -> list:
         h2("How an answer is scored against the gold SQL"),
         p("Both queries run again on the read-only database, and their results are compared, never the SQL text. "
           "Each rule accepts more than the one before."),
-        row_table(SCORING_TABLE, 3),
+        chart("fig_scoring_rules"),
         md("""- **Under every rule:** an answer without SQL, or whose SQL fails, is wrong; floats compare to 4 decimals, and 1 equals 1.0
 - **Row order** counts only for ordered questions: the factory's top-k questions, and on Spider and BIRD a gold query with ORDER BY"""),
         note("Defined in src/ja_sql/sqlcheck.py. run_eval.py scores with scorers.execution_accuracy; the vote uses "
@@ -1534,13 +1553,27 @@ def use_language(lang: str) -> None:
 
 
 def report_tables(signals: list[list]) -> dict:
-    """The report's table panels as {table key: (columns, rows)} in the report's language: what the factory database
-    holds, the signals on live traffic (signals_table()) and the scoring rules."""
+    """The tables logged to the figures run as {table key: (columns, rows)} in the report's language: what the factory
+    database holds, the signals on live traffic (signals_table()) and the scoring rules. The report shows none as a
+    table panel: the first and the last are drawn as figures (table_figures()); the signals are logged only."""
     def rows(table):
         return [[T(x) for x in r] for r in table]
     return {FACTORY_TABLE: ([T(c) for c in FACTORY_COLUMNS], rows(FACTORY_ROWS)),
             SIGNALS_TABLE: ([T(c) for c in SIGNALS_COLUMNS], rows(signals)),
             SCORING_TABLE: ([T(c) for c in SCORING_COLUMNS], rows(SCORING_RULES))}
+
+
+def table_figures() -> dict:
+    """What the factory database holds and the scoring rules, each a table drawn as a figure
+    (report_figures.fig_table()) from the same cells as report_tables(), in the report's language: logged to the
+    figures run and drawn by the preset like every other figure. Keyed as TABLE_FIGURES."""
+    def cells(table):
+        return [[T(x) for x in r] for r in table]
+    figs = {"fig_factory_data": F.fig_table([T(c) for c in FACTORY_COLUMNS], cells(FACTORY_ROWS), (120, 470, 290, 120),
+                                            right=(3,)),
+            "fig_scoring_rules": F.fig_table([T(c) for c in SCORING_COLUMNS], cells(SCORING_RULES), (210, 370, 420))}
+    assert tuple(figs) == TABLE_FIGURES
+    return figs
 
 
 def look_up_all() -> bool:
@@ -1657,7 +1690,7 @@ def main() -> None:
             check_translation()
             print("translations: ok")
         if args.dump and have_results:
-            F.dump(F.draw_all(F.numbers()), args.dump)
+            F.dump(F.draw_all(F.numbers()) | table_figures(), args.dump)
             print("wrote", args.dump)
         return
     require_entity()  # stops with a message when WANDB_ENTITY isn't set
@@ -1676,7 +1709,7 @@ def main() -> None:
     report = published()
     if report is not None and not args.overwrite_live_edits:
         stop_if_edited(report, blocks("dry-run", "entity/preset"))
-    figs = F.draw_all(F.numbers())
+    figs = F.draw_all(F.numbers()) | table_figures()
     signals = signals_table()
     if TR:  # before anything is written to W&B
         check_translation()

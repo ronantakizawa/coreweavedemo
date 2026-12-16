@@ -143,14 +143,21 @@ def test_deck_report_follows_the_deck():
     grids = [g for g in flat if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
-    # what the factory database holds and the scoring rules, as W&B tables (not markdown tables) over the figures run;
-    # none on the comparison or GPU slides, nor the signals on live traffic (the user took that table out in W&B's editor)
-    tables = [g for g in grids if isinstance(g.panels[0], wr.WeavePanelSummaryTable)]
-    assert [g.panels[0].table_name for g in tables] == [D.FACTORY_TABLE, D.SCORING_TABLE]  # signals: logged, not shown
+    # no W&B table panels (they showed "No rows to display", and the user asked for none): what the factory database
+    # holds and the scoring rules are tables drawn as figures, the first on the data slide, the second where the scoring
+    # rules are explained; the tables stay logged to the figures run (the signals on live traffic: logged, not shown)
+    assert not any(isinstance(x, wr.WeavePanelSummaryTable) for g in grids for x in g.panels)
+    drawn = [g.panels[0].query["summaryTable"]["tableKey"] for g in charts]
+    assert [k for k in drawn if k in D.TABLE_FIGURES] == list(D.TABLE_FIGURES)
+    data = next(i for i, b in enumerate(blocks) if isinstance(b, wr.H2) and b.text == "The data: a manufacturer's database")
+    assert blocks[data + 1] in charts and blocks[data + 1].panels[0].query["summaryTable"]["tableKey"] == "fig_factory_data"
     assert set(D.report_tables([])) == {D.FACTORY_TABLE, D.SIGNALS_TABLE, D.SCORING_TABLE}
     assert all(len(r) == len(D.FACTORY_COLUMNS) for r in D.FACTORY_ROWS) and len(D.FACTORY_ROWS) == 5
-    assert all(len(g.panels) == 1 and g.hide_run_sets and g.runsets[0].filters == "Metric('ID') == 'abc123'"
-               for g in tables)
+    # the training charts' guide follows their note: each chart's average, top row then bottom row
+    note = next(i for i, b in enumerate(blocks) if isinstance(b, wr.MarkdownBlock)
+                and b.text.startswith("*The charts are the run's own logged data"))
+    guide = blocks[note + 1].text
+    assert guide.startswith("**Reading the charts**") and guide.count("\n- **") == 6 and guide.count(", average ") == 6
     # the training row, when the dataset Artifact is downloaded: a conversation in bullets, not a table or raw JSON
     if F.training_example() is not None:
         convo = next(b.text for b in flat if isinstance(b, wr.MarkdownBlock) and b.text.startswith("- **Tools:**"))
@@ -158,10 +165,10 @@ def test_deck_report_follows_the_deck():
         assert "ERROR: OperationalError" in convo and "the result is 2,448" in convo and '"parameters"' not in convo
         assert "```" not in convo and all(len(t) <= D.CUT + 4 for t in re.findall(r"Tool result:\*\* `([^`]*)`", convo))
     # the one native chart grid: the training run's own curves, over the training run
-    native = [g for g in grids if g not in charts and g not in tables]
+    native = [g for g in grids if g not in charts]
     assert len(native) == 1 and all(isinstance(x, wr.LinePlot) for x in native[0].panels), native
     assert native[0].runsets[0].filters == f"ID == '{F.TRAINING_RUN}'" and len(native[0].panels) == 6
-    assert sorted(g.panels[0].query["summaryTable"]["tableKey"] for g in charts) == sorted(F.SIZES)
+    assert sorted(drawn) == sorted([*F.SIZES, *D.TABLE_FIGURES])
     assert all(g.panels[0].chart_name == "ent/report-figure-x" and g.hide_run_sets
                and g.runsets[0].filters == "Metric('ID') == 'abc123'" for g in charts)
     assert all(3 <= g.panels[0].layout.h <= 14 for g in charts)  # each figure fits on one screen
@@ -259,6 +266,27 @@ def test_figures():
     assert all(re.fullmatch(rf'"[^"]+"|{ident}( {ident})*', f.strip()) for f in F.FONT.split(",")), F.FONT
 
 
+def test_table_figures():
+    # the report's tables drawn as figures: every cell's text kept, in order (wrapping only breaks lines at spaces or
+    # between Japanese characters), the header row dark, the report's palette, nothing self-hosted
+    import report_figures as F
+    figs = D.table_figures()
+    assert tuple(figs) == D.TABLE_FIGURES
+    for (key, fig), (columns, rows) in zip(figs.items(), [(D.FACTORY_COLUMNS, D.FACTORY_ROWS),
+                                                          (D.SCORING_COLUMNS, D.SCORING_RULES)]):
+        texts = [r["text"] for r in fig.rows if r["kind"] == "text"]
+        squash = lambda xs: "".join("".join(x.split()) for x in xs)  # noqa: E731
+        assert squash(texts) == squash(c for r in [columns, *rows] for c in r), key
+        assert {r["fill"] for r in fig.rows} <= set(F.PALETTE) and F.NAVY in {r["fill"] for r in fig.rows}, key
+        assert all(0 <= r["x"] <= fig.w and 0 <= r["y"] <= fig.h for r in fig.rows), key
+        assert not any(self_hosted_words(t) for t in texts), key
+    # wrap(): no line wider than asked, Japanese names whole in English text, no line starting with a closing mark
+    stops = D.FACTORY_ROWS[4][1]  # English with Japanese names: the names stay whole, on a line of their own here
+    assert F.wrap(stops, 400, 14.5) == [stops.split(" (")[0], "(" + stops.split(" (")[1]], F.wrap(stops, 400, 14.5)
+    lines = F.wrap("設備の停止ごとの日付、停止時間（分）、原因（設備故障、材料不足、品質異常、段取り替え）", 300, 14.5)
+    assert all(F.tw(x, 14.5) <= 300 for x in lines) and not any(x[0] in F.NO_START for x in lines), lines
+
+
 def test_deck_numbers():
     # the report's numbers (its text and charts) match the logged results; needs results/ (make results)
     if not (D.RESULTS / f"{D.S31}_t0.jsonl").exists():
@@ -295,6 +323,7 @@ def test_figure_labels_fit():
         figs = F.draw_all(F.numbers())
     else:  # without results/: the diagrams only
         figs = {k: build() for k, (build, needs) in F.FIGURES.items() if not needs}
+    figs |= D.table_figures()  # the drawn tables: their cells too
     bad = {k: F.label_overflows(f, width) for k, f in figs.items()}
     assert not any(bad.values()), {k: v for k, v in bad.items() if v}
 
@@ -354,6 +383,7 @@ def test_japanese_report():
             D.report_tables(D.signals_table())
         else:  # without results/: the diagrams only
             figs = {k: build() for k, (build, needs) in F.FIGURES.items() if not needs}
+        figs |= D.table_figures()  # the drawn tables, their cells in Japanese
         width = label_width()
         if width is not None:
             bad = {k: F.label_overflows(f, width) for k, f in figs.items()}
@@ -395,6 +425,12 @@ def test_japanese_report():
     assert len(ja) == len(expected) and shape(ja) == shape(expected)
     # the Japanese report never says アシスタント (the user's rule): the agent is エージェント, the chat role モデル
     assert "アシスタント" not in json.dumps(d, ensure_ascii=False)
+    # nor 工場 (the user's rule: 製造 or 製造業), but in the database's names: the plants', 工場名 / 工場ID and the table
+    # 工場, which the table figure shows as it is. The unseen manufacturing set is BIRD製造業, apart from 製造業テスト
+    names = r"東京第一工場|名古屋工場|大阪工場|福岡工場|仙台工場|工場名|工場ID"
+    texts = [v for sec in ("text", "figures") for v in d[sec].values() if isinstance(v, str)]
+    assert not [v for v in texts if "工場" in re.sub(names, "", v)]
+    assert any("製造業テスト" in v for v in texts) and any("BIRD製造業" in v for v in texts)
     # each of the training run's chart titles: the Japanese, then its English in brackets (勾配ノルム (Gradient norm)), a
     # unit inside them after a comma (ピークGPUメモリ (Peak GPU memory, bytes))
     titles = [t for line in en for t in re.findall(r"LinePlot\(([^()]*(?:\([^()]*\))?)\)", line)]

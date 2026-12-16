@@ -163,12 +163,13 @@ class Fig:
         """Filled circle with a white outline; size is its area in square px."""
         self._add("dot", x, y, fill=color, size=size, tip=tip)
 
-    def text(self, x, y, s, size=13.0, color=INK, align="left", weight="normal", lh=None):
+    def text(self, x, y, s, size=13.0, color=INK, align="left", weight="normal", lh=None, raw=False):
         """Text centered vertically on y; a multi-line string becomes one row per line, lh apart.
 
-        A row per line lets the layout set the line spacing exactly. The text's color goes in the fill column."""
+        A row per line lets the layout set the line spacing exactly. The text's color goes in the fill column. raw:
+        s is already in the report's language (a table's cells, translated by the report), so it is drawn as given."""
         lh = lh or round(size * 1.32, 1)  # default line height: 1.32 × the font size
-        for i, line in enumerate(L(str(s)).split("\n")):  # L(): the label in the report's language
+        for i, line in enumerate((str(s) if raw else L(str(s))).split("\n")):  # L(): the label in the report's language
             self._add("text", x, y + i * lh, fill=color, text=line, size=size, align=align, weight=weight)
 
     def arrow(self, pts, color=INK2, width=1.4):
@@ -187,6 +188,65 @@ class Fig:
 
 # ---------- building blocks ----------
 # Reusable pieces the figures are made of. Each takes the Fig and a position in design units and adds rows to it.
+
+# Japanese line-break rules for wrap(): a line never starts with closing punctuation or a small kana, nor ends with
+# opening punctuation
+NO_START = set("、。，．・：；？！）」』】〕〉》］｝ー〜…ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ%),.:;!?]}")
+NO_END = set("（「『【〔〈《［｛([{")
+
+
+def wrap(s: str, width: float, size: float) -> list[str]:
+    """s as lines no wider than width at this font size (measured with tw()). Breaks at spaces and, in Japanese
+    text, between any two characters; in English text a Japanese name stays in one piece (unless it alone is too wide).
+    Never inside a word or number; closing punctuation stays with what it closes, opening punctuation with what it
+    opens."""
+    english = sum(c.isascii() and c.isalpha() for c in s) > sum(ord(c) >= 0x2E80 for c in s)
+    # a word (a run of narrow characters), a run of wide characters in English text or one in Japanese text, a space
+    tokens = re.findall(r"[^\s\u2e80-\uffff]+|[\u2e80-\uffff]" + ("+" if english else "") + r"|\s+", s)
+    tokens = [c for t in tokens for c in (t if len(t) > 1 and ord(t[0]) >= 0x2E80 and tw(t, size) > width else [t])]
+    glued: list[str] = []
+    for t in tokens:
+        if glued and not t.isspace() and not glued[-1].isspace() and (t[0] in NO_START or glued[-1][-1] in NO_END):
+            glued[-1] += t
+        else:
+            glued.append(t)
+    lines, cur = [], ""
+    for t in glued:
+        if t.isspace():
+            cur += " " if cur else ""
+        elif cur.strip() and tw(cur + t, size) > width:
+            lines.append(cur.rstrip())
+            cur = t
+        else:
+            cur += t
+    return lines + [cur.rstrip()] if cur.strip() else lines
+
+
+def fig_table(columns: list[str], rows: list[list[str]], widths: tuple, *, right: tuple = (), size: float = 14.5) -> Fig:
+    """A table drawn as a figure, for the report's tables (W&B's table panel showed no rows): a dark header row, then
+    one band per row, light and white in turn; each cell is a rectangle of its own with its text wrapped to fit
+    (wrap()). The cells come in the report's language, so they're drawn as given (raw). widths are the columns' design
+    units (1,000 in all); right, the columns aligned right (numbers). The height follows the rows' lines."""
+    assert abs(sum(widths) - 1000) < 0.01 and all(len(r) == len(columns) for r in rows), (widths, columns)
+    pad, vpad, gap = 12, 10, 2  # text inset from the cell's sides; above and below the lines; white between cells
+    lh = round(size * 1.4, 1)
+    # wrapped 12% short of the cell: tw() is an estimate, and the report's font runs wider than it on some labels
+    cells = [[wrap(c, (w - 2 * pad) / 1.12, size) or [""] for c, w in zip(r, widths)] for r in [columns, *rows]]
+    heights = [max(len(c) for c in r) * lh + 2 * vpad for r in cells]
+    f = Fig(1000, math.ceil(sum(heights)))
+    y = 0.0
+    for i, (r, h) in enumerate(zip(cells, heights)):
+        fill, color, weight = (NAVY, WHITE, "bold") if i == 0 else (PANEL if i % 2 else WHITE, INK, "normal")
+        x = 0.0
+        for j, (lines, w) in enumerate(zip(r, widths)):
+            f.seg(x + (gap / 2 if j else 0), y + (gap / 2 if i else 0), x + w - (gap / 2 if j < len(r) - 1 else 0),
+                  y + h - gap / 2, fill)
+            f.text(x + w - pad if j in right else x + pad, y + vpad + lh / 2, "\n".join(lines), size=size,
+                   color=color, align="right" if j in right else "left", weight=weight, lh=lh, raw=True)
+            x += w
+        y += h
+    return f
+
 
 def legend(f: Fig, x, y, items, size=12.5):
     """A row of 12-unit color swatches with their labels, left to right from (x, y)."""
@@ -838,7 +898,7 @@ def training_run(api, entity: str, project: str) -> dict:
     time from submission to the first step and from the first step to the last, the loss at the start and at the end,
     tokens, median tokens/s and peak memory, the learning rate's path (first step, peak and its step, last step); the
     GPU's median utilization and power from the run's system metrics; the LoRA's rank and alpha from its Artifact; the
-    training settings from the run's config.
+    training settings from the run's config; and the mean of each metric the report charts (mean).
 
     api is a wandb.Api (the public, read-only API). build_deck_report.py saves the result as results/training_run.json,
     which its check() and fig_training_run read."""
@@ -873,6 +933,15 @@ def training_run(api, entity: str, project: str) -> dict:
         found = [v for k, v in series.items() if re.match(rf"system[./]gpu\.0\.{metric}\b", k)]
         return sorted(max(found, key=len))[len(max(found, key=len)) // 2] if found else None
 
+    def mean(xs: list[float]) -> float | None:
+        return sum(xs) / len(xs) if xs else None
+
+    # The gradient norm, per step, in a scan of its own: scan_history keeps only rows with every key asked for, so
+    # adding it to keys above could change which steps the other numbers count
+    grad = [h["sft/loss/grad_norm"] for h in r.scan_history(keys=["sft/gradient_step", "sft/loss/grad_norm"])
+            if h.get("sft/gradient_step") is not None and h.get("sft/loss/grad_norm") is not None]
+    util = max((v for k, v in series.items() if re.match(r"system[./]gpu\.0\.gpu\b", k)), key=len, default=[])
+
     # the LoRA's PEFT config (rank r, lora_alpha): one file of the Artifact, downloaded without the weights
     entry = api.artifact(f"{entity}/{project}/{TRAINING_LORA}", type="lora").get_entry("adapter_config.json")
     lora = json.loads(Path(entry.download(root=str(ROOT / "artifacts" / TRAINING_LORA))).read_text())
@@ -891,6 +960,13 @@ def training_run(api, entity: str, project: str) -> dict:
             "lr": {"first": steps[0]["sft/loss/learning_rate"], "peak": peak["sft/loss/learning_rate"],
                    "peak_step": peak["sft/gradient_step"], "last": steps[-1]["sft/loss/learning_rate"]},
             "gpu_util": gpu_median("gpu"), "gpu_power_w": gpu_median("powerWatts"),
+            # the mean of each charted metric: over every step for the five per-step charts, over the training
+            # worker's samples (every few seconds) for GPU utilization; grad_steps counts the steps with a norm
+            "mean": {"loss": mean(loss), "lr": mean([h["sft/loss/learning_rate"] for h in steps]),
+                     "grad_norm": mean(grad), "grad_steps": len(grad),
+                     "tokens_s": mean([h["sft/throughput/train_logical_tok_per_s"] for h in steps]),
+                     "peak_mem_bytes": mean([h["sft/pipeline/peak_memory_bytes"] for h in steps]),
+                     "gpu_util": mean(util), "gpu_samples": len(util)},
             # the settings train_sft_serverless.py submitted (the run's config): peak learning rate, examples a step,
             # passes over the data, learning-rate schedule, the share of steps that warm the learning rate up
             "config": {k: r.config.get(k) for k in ("peak_lr", "batch_size", "epochs", "schedule", "warmup_ratio")}}
