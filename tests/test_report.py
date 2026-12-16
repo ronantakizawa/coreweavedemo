@@ -75,10 +75,9 @@ def test_deck_report_follows_the_deck():
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
     assert len(slides) == 36, slides
     # the appendix in the report's own order: the agent (its three tools, the factory database's tables, one question's
-    # trace in Weave), the fine-tune
-    # (where the data comes from, what the training run records, how fine-tuning learns on one example, how the loss
-    # changes the model), the evaluations (how an answer is scored), the cost analysis, then the libraries; five are
-    # collapsed (the only collapsed sections in the English report)
+    # trace in Weave), the fine-tune (where the data comes from, what the training run records, how fine-tuning learns
+    # on one example, how the loss changes the model), the evaluations (how an answer is scored), the cost analysis,
+    # then the libraries; five are collapsed (the only collapsed sections in the English report)
     assert slides[-10:] == ["The agent's three tools", "The factory database's tables",
                             "Tracing in Weave: one question, end to end",
                            "Where the training and test data come from", "What the training run records",
