@@ -66,7 +66,11 @@ Tested on Dec 16 after the era-year fix: both models right, all 3 samples agreei
 
 | # | Question | What it shows | Expected |
 |---|---|---|---|
-| 10 | 平成30年度の生産数の合計は？ | 平成30年度 is fiscal 2018; the data starts in April 2023, so no sample returns rows and none can vote | Escalated: 「担当者に確認します」 |
+| 10 | 平成30年度の生産数の合計は？ | 平成30年度 is fiscal 2018 and the data starts in April 2023: every sample's query comes back empty (a SUM over no rows is NULL), and an empty result gets no vote | Handed to an analyst |
+
+On screen: the reply 「この質問は自動回答の確信度が低いため、担当者に確認します。」 and the banner **Handed to an analyst** with the reason "the sampled answers disagreed, so confidence is too low".
+The agent counts an answer with no usable SQL as low confidence, so the banner's wording fits disagreement better than
+a question with no data: say so if you show it. Both models escalated it in the Dec 16 test.
 
 ### 1d. The 年度 guardrail catching a confident wrong answer
 
@@ -78,8 +82,9 @@ Model **gpt-oss-120b**, glossary **off**:
 
 In the stored run without the glossary (`results/gpt-oss-120b-n3_t0.jsonl`), all 3 samples read Q4 as October to
 December 2025 and agreed, so the vote alone would have sent the wrong answer. The guardrail saw that the SQL's dates
-don't match the question's period and escalated it. Sampling varies, so it may come out right on the day; the
-console's guardrail panel shows both periods either way.
+don't match the question's period and escalated it. On screen: the reply 「質問の期間（年度・上期・四半期など）と集計した期間が一致しない可能性があるため、担当者に確認します。」 and the banner
+**Handed to an analyst** with the reason "the SQL's date range doesn't match the period the question names (年度 guardrail)". Sampling varies, so it may come out right on
+the day; the console's guardrail panel shows both periods either way.
 
 ## 2. SQL to run on the database directly
 
