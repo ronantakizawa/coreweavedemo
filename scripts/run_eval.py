@@ -30,9 +30,9 @@ each run also logs the business measures with the guard off (biz_noguard/*) and 
 
 Inputs and outputs: the questions are data/<split>.jsonl (make_data.py writes factory_eval, make_measure_examples.py
 factory_probe, build_mix.py and build_flagged_dev.py the v3 test sets; `make results` fetches the logged ones), and
---models takes preset names from src/ja_sql/models.py. compare.py, rescore_lenient.py and the W&B Report
-(build_deck_report.py, report_figures.py) read the results files. pipeline_coreweave.sh runs every evaluation of
-the W&B Report with this script.
+--models takes preset names from src/ja_sql/models.py. compare.py, rescore_lenient.py, the console's business page
+and the W&B Report read the results files. pipeline_coreweave.sh runs every evaluation of the W&B Report with this
+script.
 
 Concurrency: --concurrency questions run at once and each runs its --vote samples at once, so up to
 concurrency x vote requests are in flight (6 x 3 = 18 in pipeline_coreweave.sh, under W&B Inference's limit of 20

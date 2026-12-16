@@ -9,7 +9,7 @@ where the data comes from.
 **What it is and how to run it**
 
 1. [README.md](README.md): what the project is, its results, and the commands with what each costs.
-2. [Makefile](Makefile): the commands (`make setup`, `make test`, `make report`, `make demo`, ...); `make help`
+2. [Makefile](Makefile): the commands (`make setup`, `make test`, `make demo`, ...); `make help`
    describes each.
 
 **The agent**
@@ -35,18 +35,12 @@ where the data comes from.
 8. [src/ja_sql/scorers.py](src/ja_sql/scorers.py): the Weave scorers: execution accuracy with failure types,
    grounded numbers, efficiency, an LLM judge.
 
-**The report**
-
-9. [scripts/build_deck_report.py](scripts/build_deck_report.py): the W&B Report the demo is presented from, in
-   English and in Japanese (`--lang ja`, its text in [report_ja.json](report_ja.json)), and `check()`, which
-   recomputes every number the report states from the logged results.
-
 **The live demo and its monitoring**
 
-10. [app/console.py](app/console.py): the live console (`make demo`): ask a question in Japanese and watch the
+9. [app/console.py](app/console.py): the live console (`make demo`): ask a question in Japanese and watch the
     agent's tool calls, its confidence, the guardrail and the decision; each question is traced in Weave.
-11. [docs/DEMO_QUERIES.md](docs/DEMO_QUERIES.md): questions ready for the demo, with their SQL and right answers.
-12. [scripts/setup_monitors.py](scripts/setup_monitors.py): the Signals on the agent's turns and the Monitor on its
+10. [docs/DEMO_QUERIES.md](docs/DEMO_QUERIES.md): questions ready for the demo, with their SQL and right answers.
+11. [scripts/setup_monitors.py](scripts/setup_monitors.py): the Signals on the agent's turns and the Monitor on its
     answers, each judged by an LLM on W&B Inference; the thresholds and why.
 
 ## Top level
@@ -55,14 +49,12 @@ where the data comes from.
 |---|---|
 | [README.md](README.md) | What the project is, its results, how to run it and what each command costs |
 | [INDEX.md](INDEX.md) | This file |
-| [Makefile](Makefile) | The commands: `setup`, `data`, `test`, `results`, `report`, `demo`, `wandb-data`, `v3-sources`, `test-dbs` (`make help` describes each) |
+| [Makefile](Makefile) | The commands: `setup`, `data`, `test`, `results`, `demo`, `wandb-data`, `v3-sources`, `test-dbs` (`make help` describes each) |
 | [requirements.txt](requirements.txt) | The direct dependencies, with what each is for |
 | [requirements.lock](requirements.lock) | Exact versions of every dependency: `uv pip install -r requirements.lock` |
 | [.env.example](.env.example) | Template for `.env`: your W&B key, entity and project, and the console's default model |
 | [.mcp.json](.mcp.json) | The W&B MCP server for Claude Code; the key comes from `WANDB_API_KEY` in the environment |
 | [prices.json](prices.json) | W&B Inference list prices (USD per 1M tokens) for the report's models and the Monitor's judge |
-| [prices_gpu.json](prices_gpu.json) | GPU prices with their sources and dates (CoreWeave's single-GPU inference prices, cards on sale in Japan and the US) and the two models' weight sizes, for the report's own-GPU comparison |
-| [report_ja.json](report_ja.json) | The Japanese report's title, text and figure labels, each keyed by the English the code writes (`build_deck_report.py --lang ja`) |
 | [business_assumptions.json](business_assumptions.json) | The business case's defaults: questions a month, analyst time and pay, the cost of a wrong answer, the wrong-answer limit, yen per dollar |
 | [LICENSE](LICENSE) | MIT, for the code; the data keeps its own licenses (see `docs/DATA_SOURCES.md`) |
 | [.gitignore](.gitignore) | Keeps keys, data, results and W&B's local files out of git |
@@ -118,7 +110,6 @@ where the data comes from.
 | [rescore_stated.py](scripts/rescore_stated.py) | Scores each of Haiku's samples by the SQL its answer states, against its last query (the one the evaluation scored), from the Weave traces |
 | [rescore_grounded.py](scripts/rescore_grounded.py) | Re-scores whether answers are grounded (every number an answer states is in its query result), with the scorer's date fix, from the evaluations' Weave traces |
 | [compare.py](scripts/compare.py) | Paired comparison of two result files on the same questions: McNemar's exact test and a paired bootstrap |
-| [flagged_dev_report.py](scripts/flagged_dev_report.py) | Accuracy on BIRD-SQL-Japanese dev, clean vs flagged questions, for the report's three models |
 | [log_results.py](scripts/log_results.py) | Logs `results/` as the next version of the Artifact `pipeline-results` (what `make results` downloads) |
 
 **Monitoring and the demo's W&B setup**
@@ -132,22 +123,6 @@ where the data comes from.
 | [setup_workspaces.py](scripts/setup_workspaces.py) | The demo's saved workspace views: the deploy decision, and training the fine-tuned model |
 | [link_registry.py](scripts/link_registry.py) | Links the LoRA (alias `candidate`) and its training and test data into the organization's W&B Registry |
 | [mcp_loop.py](scripts/mcp_loop.py) | The demo's W&B MCP loop, rehearsed: an engineer's questions, answered with the MCP tool calls an agent makes |
-
-**Report**
-
-| File | What it does |
-|---|---|
-| [build_deck_report.py](scripts/build_deck_report.py) | Builds and publishes the W&B Report the demo is presented from; `--dry-run` only checks its numbers; a publish stops if the live report was edited in W&B since the last one from here (`--overwrite-live-edits` to override) |
-| [report_figures.py](scripts/report_figures.py) | The report's figures, drawn by W&B as custom charts over logged tables |
-| [report_i18n.py](scripts/report_i18n.py) | The Japanese report's translations: looks each text and figure label up in report_ja.json and holds it to its English (numbers, URLs, link places, bold that renders) |
-
-**Translation and the Hugging Face dataset**
-
-| File | What it does |
-|---|---|
-| [score_translations.py](scripts/score_translations.py) | Scores the translation bake-off (COMET, chrF) against MultiSpider's human Japanese and picks the winner |
-| [publish_hf_dataset.py](scripts/publish_hf_dataset.py) | Publishes BIRD-SQL-Japanese to Hugging Face, with a dataset card written from the measured numbers |
-| [annotate_bird_ja.py](scripts/annotate_bird_ja.py) | The dataset's v1.1: two columns that say what each question's value and number checks found |
 
 **Shared**
 
@@ -167,13 +142,6 @@ where the data comes from.
 | File | What it checks |
 |---|---|
 | [test_agent.py](tests/test_agent.py) | The 年度 guardrail, voting, retries, Weave paths and pricing |
-| [test_wareki.py](tests/test_wareki.py) | Era years to Western years, and the guardrail on era questions |
-| [test_console.py](tests/test_console.py) | The Streamlit console, with a fake model |
-| [test_business_page.py](tests/test_business_page.py) | The business-case page, on the evaluations in `results/` |
-| [test_scorers.py](tests/test_scorers.py) | The grounding scorer: every number an answer states comes from its query result, and the dates it writes out are not such numbers |
-| [test_monitors.py](tests/test_monitors.py) | The Signals' judge prompts use only the variables Weave fills in for an agent's turn |
-| [test_report.py](tests/test_report.py) | The W&B Report and the evidence behind its numbers |
-| [test_annotate.py](tests/test_annotate.py) | The BIRD-SQL-Japanese v1.1 annotations |
 
 ## `docs/`
 
@@ -181,7 +149,6 @@ where the data comes from.
 |---|---|
 | [DATA_SOURCES.md](docs/DATA_SOURCES.md) | Every data source: where it comes from, its license and size, and how it's fetched |
 | [DEMO_QUERIES.md](docs/DEMO_QUERIES.md) | Where the database runs, and questions and SQL ready for a demo, with their right answers |
-| [hf/BIRD-SQL-Japanese/README.md](docs/hf/BIRD-SQL-Japanese/README.md) | The dataset card published to Hugging Face |
 | [mcp_loop_output.txt](docs/mcp_loop_output.txt) | A recorded run of `scripts/mcp_loop.py` |
 
 ## Not in git: created when you run things
@@ -191,6 +158,6 @@ where the data comes from.
 | `.venv/` | `make setup` |
 | `.env` | You: a copy of `.env.example` with your keys |
 | `data/` | `make data`: the synthetic databases, splits and training data. `make results` adds the test sets |
-| `results/` | `make results`: the evaluation results the report check and the business page read |
+| `results/` | `make results`: the evaluation results the business page reads |
 | `wandb/`, `artifacts/` | W&B's local run files and downloaded Artifacts |
 | `~/v3src`, `~/v3db` (outside the repo) | `make v3-sources` and `make test-dbs`: the training mix's sources and the test databases |

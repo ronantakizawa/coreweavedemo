@@ -17,9 +17,8 @@ workspace panels; the metric names are the keys the evaluation and training runs
 import argparse
 import os
 
-from _common import ENTITY, PROJECT, require_entity
+from _common import ENTITY, PROJECT, TRAINING_RUN, require_entity
 from ja_sql.models import presets
-from report_figures import TRAINING_RUN  # the fine-tuned model's training run (CoreWeave Serverless SFT)
 
 
 def deploy_runs() -> list[str]:

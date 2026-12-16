@@ -32,6 +32,8 @@ ENTITY = os.environ.get("WANDB_ENTITY", "")          # your Forge team
 PROJECT = os.environ.get("WANDB_PROJECT", "ja-text2sql")
 # The name weave.init takes: entity/project, or the project alone (Weave then uses the API key's default entity)
 WEAVE_PROJECT = f"{ENTITY}/{PROJECT}" if ENTITY else PROJECT
+# The fine-tuned model's training run (CoreWeave Serverless SFT, Dec 10, 2026); its run ID is its name
+TRAINING_RUN = "ja-sql-qwen38-27b"
 DATA = ROOT / "data"  # the synthetic databases, question splits and training data (`make data`)
 # JA_SQL_RESULTS keeps a side experiment (e.g. a local-model dry run) out of the demo's results/ folder.
 # A relative path is taken from the repo root, not the current folder, so scripts work from anywhere.

@@ -17,8 +17,8 @@ offline from the same evaluation (guard="off" reproduces the confidence-only pol
 
 A record is one question's row in results/*.jsonl, written by run_eval.py: correct, confidence, sql, finished,
 guard_verdict, cost_usd. Everything here is arithmetic on those rows, with no model calls. run_eval.py logs
-summarize() and guard_effect() with each evaluation; the W&B Report (build_deck_report.py, report_figures.py) and
-the console's business page replay the policy from the same files.
+summarize() and guard_effect() with each evaluation; the console's business page and the W&B Report replay the
+policy from the same files.
 
 One record, with the fields used here (the row has more):
   "correct": true                    its SQL returned the gold result (scorers.execution_accuracy)

@@ -11,9 +11,6 @@ data/*.jsonl
 tasks/
 .env.bak
 presets.local.json
-report_outline.local.json
-report_outline.ja.local.json
 artifacts/
-# local-only folders, not part of this repo
-selfhosted/
-notes/
+# local-only files, not part of this repo
+other/

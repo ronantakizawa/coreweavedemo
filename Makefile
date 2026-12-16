@@ -3,7 +3,7 @@
 # PY: the project venv's interpreter; ?= lets the caller override it (make PY=python3 test).
 PY ?= .venv/bin/python
 # The targets name commands, not files, so make always runs them.
-.PHONY: help setup data test results report demo wandb-data v3-sources test-dbs
+.PHONY: help setup data test results demo wandb-data v3-sources test-dbs
 
 # Prints the "## " text of every target line in this file.
 help:           ## list the targets
@@ -35,11 +35,6 @@ test: data      ## offline tests: no API key, no network, no GPU
 # Artifacts when WANDB_ENTITY is set and readable, otherwise from the GitHub release. Files already present are kept.
 results:        ## the logged results and the v3 test sets (no key needed: the GitHub release)
 	$(PY) scripts/fetch_inputs.py results
-
-# Runs `results` first. build_deck_report.py --dry-run recomputes every number the W&B Report states from those
-# files and checks it against the report's text; it builds the report's blocks and saves nothing.
-report: results ## check every number in the W&B Report against the logged results (no key needed)
-	$(PY) scripts/build_deck_report.py --dry-run
 
 # The Streamlit console (app/console.py), on localhost only; each question calls W&B Inference.
 demo:           ## the live console on W&B Inference (needs .env and inference credits): http://localhost:8501

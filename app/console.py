@@ -101,7 +101,7 @@ def builder() -> tuple[str | None, str]:
     c1, c2, c3 = st.columns(3)
     if kind.startswith("Fiscal year (年度), by plant"):
         # format_func: the widget returns the value (the year) and shows its label. index=2 selects FY2025, so the
-        # default question is FY2025 production by plant (tests/test_console.py asks it)
+        # default question is FY2025 production by plant
         fy = c1.selectbox("Fiscal year", [2023, 2024, 2025], index=2, format_func=fy_label)
         m = c2.radio("Metric", list(METRICS), format_func=METRICS.get)
         return f"fiscal_year|{fy}|{m}|by_site", f"Total {METRICS[m]} per plant in {fy_label(fy)}"

@@ -2,7 +2,7 @@
 translations, the same English evidence hint appended as 「（参考: …）」, and the same gold-SQL checks (it must run,
 return a non-trivial result and take under 5 s). Only the selection differs: the rows whose translation is flagged,
 where bird_dev_ja takes the clean ones. Evaluating both gives execution accuracy on clean vs flagged questions, the
-split the BIRD-SQL-Japanese card recommends. flagged_dev_report.py compares the two, per model and per difficulty.
+split the BIRD-SQL-Japanese card recommends, per model and per difficulty.
 
 Usage (where the test databases are):
   python scripts/build_flagged_dev.py --bird-ja results/translate --bird-dev-json ~/v3src/dev.json \
@@ -68,7 +68,7 @@ def build_split(a: argparse.Namespace) -> None:
         src = dev[int(r["id"].rsplit("-", 1)[1])]  # bird-dev-<index in dev.json>
         assert src["question"] == r["question"], f"{r['id']} does not match dev.json"
         # kind "test": build() returns a test item, not a training conversation. The category is BIRD's difficulty
-        # (simple, moderate, challenging), so flagged_dev_report.py can compare at equal difficulty.
+        # (simple, moderate, challenging), so clean and flagged questions compare at equal difficulty.
         items.append({"kind": "test", "split": "bird_dev_ja_flagged", "category": src["difficulty"],
                       "db_id": r["db_id"], "path": str(a.bird_dev_db / r["db_id"] / f"{r['db_id']}.sqlite"),
                       "question": with_hint(r["ja"], r["evidence"]), "sql": r["sql"], "id": r["id"]})

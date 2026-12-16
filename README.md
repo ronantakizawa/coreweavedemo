@@ -15,11 +15,9 @@ model, Claude Haiku 5.5, ran through Claude Code on the same harness, for an ope
 ## Results
 
 The [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/A-Japanese-analytics-assistant-that-answers-safely-and-runs-cheaply--VmlldzoxODQyMjc4Mw==)
-tells the whole story. Its W&B project is private, so the link opens for project members only; `make report` checks
-every number in it from this repo, with no key. The open-model evaluations ran on W&B Inference on Dec 12, 2026:
-10,560 questions × 3 samples, $87.54 at list prices. A [Japanese version of the report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/%E3%82%B9%E3%83%A2%E3%83%BC%E3%83%AB%E3%83%A2%E3%83%87%E3%83%AB%E3%81%A7%E5%AE%9F%E7%8F%BE%E3%81%97%E3%81%9F%E8%A3%BD%E9%80%A0%E6%A5%AD%E3%83%87%E3%83%BC%E3%82%BF%E5%88%86%E6%9E%90%E3%82%A8%E3%83%BC%E3%82%B8%E3%82%A7%E3%83%B3%E3%83%88--VmlldzoxODQ0NzMxMw==)
-is built by the same code with the same checks, its text and figure labels from `report_ja.json`
-(`build_deck_report.py --lang ja`).
+tells the whole story. Its W&B project is private, so the link opens for project members only. The open-model
+evaluations ran on W&B Inference on Dec 12, 2026: 10,560 questions × 3 samples, $87.54 at list prices. A [Japanese version of the report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/%E3%82%B9%E3%83%A2%E3%83%BC%E3%83%AB%E3%83%A2%E3%83%87%E3%83%AB%E3%81%A7%E5%AE%9F%E7%8F%BE%E3%81%97%E3%81%9F%E8%A3%BD%E9%80%A0%E6%A5%AD%E3%83%87%E3%83%BC%E3%82%BF%E5%88%86%E6%9E%90%E3%82%A8%E3%83%BC%E3%82%B8%E3%82%A7%E3%83%B3%E3%83%88--VmlldzoxODQ0NzMxMw==)
+is also available.
 
 - **Deploy gpt-oss-120b + glossary + 年度 guardrail:** 98.6% of 117 held-out factory questions answered automatically
   and correctly (98.3–99.1% over 3 runs), 1 wrong answer in 351, 1.1% to an analyst, $0.00082 a question.
@@ -40,7 +38,7 @@ is built by the same code with the same checks, its text and figure labels from 
 The Japanese translation of BIRD made for the training data is public:
 [ronantakizawa/BIRD-SQL-Japanese](https://huggingface.co/datasets/ronantakizawa/BIRD-SQL-Japanese).
 
-## Quick start: check the report's numbers (no keys, about 5 minutes)
+## Quick start: the offline tests and the business case (no keys, about 5 minutes)
 
 Needs [uv](https://docs.astral.sh/uv/) and make.
 
@@ -49,7 +47,6 @@ git clone https://github.com/ronantakizawa/coreweavedemo && cd coreweavedemo
 make setup     # .venv with Python 3.12 and the exact package versions (requirements.lock)
 make results   # the logged results and test sets: from the GitHub release, checked against their SHA-256
 make test      # rebuilds the synthetic data (identical to the runs') and runs the offline tests
-make report    # recomputes every number the W&B Report states from those results and checks it against its text
 ```
 
 `make results` downloads from the release
@@ -70,7 +67,6 @@ every configuration's monthly saving updates from the results:
 | `make setup` | `.venv` with the pinned versions | uv | free |
 | `make results` | the logged results into `results/`, the v3 test sets into `data/` | nothing | free |
 | `make test` | the synthetic databases, questions and training data (`make data`), then the offline tests | nothing | free |
-| `make report` | checks every number in the W&B Report against the logged results | nothing | free |
 | `make wandb-data` | logs the datasets to your W&B project (Artifacts, and a Weave Dataset) | `.env` | free |
 | `make demo` | the live console on http://localhost:8501 | `.env`, W&B Inference credit | about $0.0008 a question with gpt-oss-120b |
 | `scripts/run_eval.py` | one evaluation: a model on a test set, logged to W&B and Weave | `.env`, credit | about $0.10 for the factory test with gpt-oss-120b |
@@ -156,13 +152,11 @@ The main paths. [INDEX.md](INDEX.md) lists every file, one line each.
 | `app/` | The live console and its business-case page (Streamlit) |
 | `scripts/make_data.py`, `make_sft_v2.py`, `make_measure_examples.py`, `build_mix.py`, `extend_mix.py`, `build_flagged_dev.py` | The data: synthetic databases and training data, the v3 mix and test sets, v3.1's examples |
 | `scripts/fetch_inputs.py`, `log_data.py`, `log_results.py` | Getting the data and results, and versioning them as W&B Artifacts |
-| `scripts/run_eval.py`, `pipeline_coreweave.sh`, `rescore_lenient.py`, `rescore_grounded.py`, `compare.py`, `flagged_dev_report.py` | Evaluations on W&B Inference, lenient re-scoring, grounding re-scored from the Weave traces, paired tests |
+| `scripts/run_eval.py`, `pipeline_coreweave.sh`, `rescore_lenient.py`, `rescore_grounded.py`, `compare.py` | Evaluations on W&B Inference, lenient re-scoring, grounding re-scored from the Weave traces, paired tests |
 | `src/ja_sql/claude_code_agent.py`, `scripts/pipeline_claude_code.sh`, `rescore_stated.py` | The closed-model comparison: Claude Haiku 5.5 as headless Claude Code sessions with our prompt and tools; its answers' stated SQL re-scored |
 | `scripts/train_sft_serverless.py` | Fine-tuning on Serverless SFT (OpenPipe ART) |
 | `scripts/setup_monitors.py`, `simulate_traffic.py`, `signals_check.py`, `setup_alerts.py`, `setup_workspaces.py`, `link_registry.py` | Signals and the Monitor, production traffic and the signals checked against the truth, Automations, saved views, Registry |
 | `scripts/mcp_loop.py`, `.mcp.json` | The W&B MCP server loop, rehearsed on the report's runs (`docs/mcp_loop_output.txt`) |
-| `scripts/build_deck_report.py`, `report_figures.py` | The W&B Report and its figures (W&B custom charts over logged tables) |
-| `scripts/score_translations.py`, `publish_hf_dataset.py`, `annotate_bird_ja.py` | The translation bake-off's scores, and BIRD-SQL-Japanese on Hugging Face |
 | `tests/` | Offline tests: no key, no network |
 | `docs/DATA_SOURCES.md` | Every data source, its license and size |
 

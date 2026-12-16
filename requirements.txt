@@ -5,10 +5,10 @@ openai>=1.100
 python-dotenv>=1.0
 # SQL parsing for the v3 training mix (build_mix.py)
 sqlglot==30.39.0
-# Data tools: fetch_inputs.py (the official Spider databases, Google Drive), publish_hf_dataset.py
+# Data tools: gdown for fetch_inputs.py (the official Spider databases, Google Drive), and Hugging Face datasets
 gdown==6.5.2
 datasets==5.2.0
-# W&B Report API (build_deck_report.py, setup_workspaces.py; public preview)
+# W&B workspaces API: the saved workspace views (setup_workspaces.py; public preview)
 wandb-workspaces==0.4.14
 # Live demo console (app/console.py)
 streamlit==1.68.0
