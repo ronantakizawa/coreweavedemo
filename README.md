@@ -17,7 +17,7 @@ model, Claude Haiku 5.5, ran through Claude Code on the same harness, for an ope
 The [W&B Report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/A-Japanese-analytics-assistant-that-answers-safely-and-runs-cheaply--VmlldzoxODQyMjc4Mw==)
 tells the whole story. Its W&B project is private, so the link opens for project members only; `make report` checks
 every number in it from this repo, with no key. The open-model evaluations ran on W&B Inference on Dec 12, 2026:
-10,560 questions × 3 samples, $87.54 at list prices. A [Japanese version of the report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/%E5%AE%89%E5%85%A8%E3%81%AB%E7%AD%94%E3%81%88%E3%80%81%E4%BD%8E%E3%82%B3%E3%82%B9%E3%83%88%E3%81%A7%E5%8B%95%E3%81%8F%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%83%87%E3%83%BC%E3%82%BF%E5%88%86%E6%9E%90%E3%82%A2%E3%82%B7%E3%82%B9%E3%82%BF%E3%83%B3%E3%83%88--VmlldzoxODQ0NzMxMw==)
+10,560 questions × 3 samples, $87.54 at list prices. A [Japanese version of the report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/%E3%82%B9%E3%83%A2%E3%83%BC%E3%83%AB%E3%83%A2%E3%83%87%E3%83%AB%E3%81%A7%E5%AE%9F%E7%8F%BE%E3%81%97%E3%81%9F%E8%A3%BD%E9%80%A0%E6%A5%AD%E3%83%87%E3%83%BC%E3%82%BF%E5%88%86%E6%9E%90%E3%82%A8%E3%83%BC%E3%82%B8%E3%82%A7%E3%83%B3%E3%83%88--VmlldzoxODQ0NzMxMw==)
 is built by the same code with the same checks, its text and figure labels from `report_ja.json`
 (`build_deck_report.py --lang ja`).
 
