@@ -53,7 +53,7 @@ make report    # recomputes every number the W&B Report states from those result
 ```
 
 `make results` downloads from the release
-[results-2026-12-12](https://github.com/ronantakizawa/coreweavedemo/releases/tag/results-2026-12-12), or from the W&B
+[results-2026-12-16](https://github.com/ronantakizawa/coreweavedemo/releases/tag/results-2026-12-16), or from the W&B
 project for an account that can read it. CI runs `make test` on every push (`.github/workflows/offline-tests.yml`).
 
 The console's business-case page also runs without a key: move the volume, analyst cost and wrong-answer limit, and
