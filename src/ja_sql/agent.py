@@ -4,7 +4,7 @@ One function, run_episode(), drives the agent. It is shared by:
   - SqlAgent.predict (Weave evaluations; traced as weave.op calls),
   - scripts/simulate_traffic.py (Agents view / Agent Lens: conversation -> turn -> chat/tool spans),
   - scripts/train_sft_serverless.py (validation of each trained checkpoint).
-app/console.py (the live demo) goes through guarded_answer.
+app/console.py (the live demo) goes through answer_question.
 A Claude Code preset (Claude Haiku 5.5, the closed-model comparison) runs each episode as a headless Claude Code
 session with the same prompt and tools (claude_code_agent.py): make_client and run_episode hand it off.
 
@@ -12,9 +12,8 @@ Layers, bottom to top:
   tools      execute_tool runs list_tables / get_schema / run_sql on the database, read-only.
   episode    run_episode: the model calls tools until it writes a text answer, or runs out of steps.
   vote       sample_answers / run_voted: n episodes; the share whose results agree is the confidence.
-  decision   decide: answer, or escalate to an analyst (low confidence, or the 年度 guardrail blocks the SQL).
-  policy     guarded_answer: the draft as a traced call, the 年度 guardrail as its Weave scorer, then decide()
-             (the Weave guardrail pattern).
+  decision   decide: send the answer when the samples agree and it has SQL, or hand the question to a person.
+  policy     answer_question: the draft as a traced Weave call, then decide().
   model      SqlAgent: the configuration as a versioned Weave Model, which evaluations call.
 """
 import asyncio
@@ -31,7 +30,6 @@ import weave
 from openai import AsyncOpenAI
 from weave.conversation import Message, ToolCallPart
 
-from .calendar_guard import CalendarGuardrail, calendar_check, guard_blocks
 from .sqlcheck import nontrivial, results_agree, run_sql
 from .wareki import to_western
 
@@ -271,8 +269,7 @@ async def run_episode(client: AsyncOpenAI, model: str, question: str, db: str, *
 
     The model reads the question with era years written as Western years (wareki.to_western: 令和7年 -> 2025年,
     平成31年4月 -> 2019年4月, R7年度 -> 2025年度): a rule does that arithmetic exactly, and models misread era years
-    (the wareki module says how). The rest of the question is passed as written. The guardrail in decide() reads era
-    years through the same function.
+    (the wareki module says how). The rest of the question is passed as written.
 
     provider_name "claude-code" (a Claude Code preset) runs the episode as a headless Claude Code session instead,
     with the same prompt, tools and step limit: claude_code_agent.py.
@@ -427,11 +424,9 @@ async def run_voted(client: AsyncOpenAI, model: str, question: str, db: str, n: 
                            "failed_samples": n - len(outs), "vote_share": len(top) / n}
 
 
-# What the user sees when a question goes to an analyst. In English: "Confidence in the automatic answer to this
-# question is low, so we will check with the person in charge." / "The period in the question (fiscal year, first
-# half, quarter...) and the period aggregated may not match, so we will check with the person in charge."
+# What the user sees when a question goes to a person. In English: "Confidence in the automatic answer to this
+# question is low, so we will check with the person in charge."
 ESCALATION = "この質問は自動回答の確信度が低いため、担当者に確認します。"
-GUARD_ESCALATION = "質問の期間（年度・上期・四半期など）と集計した期間が一致しない可能性があるため、担当者に確認します。"
 
 
 async def sample_answers(client: AsyncOpenAI, model: str, question: str, db: str, *, n: int = 3, **kw) -> dict:
@@ -451,38 +446,30 @@ async def sample_answers(client: AsyncOpenAI, model: str, question: str, db: str
                      "usage_by_model": {model: [result.get("input_tokens", 0), result.get("output_tokens", 0)]}}
 
 
-def decide(result: dict, question: str, *, threshold: float = 1.0, guard: str = "mismatch",
-           check: dict | None = None) -> dict:
-    """Answer when confident and the 年度 guardrail passes; otherwise hand the question to an analyst.
+def decide(result: dict, *, threshold: float = 1.0) -> dict:
+    """Send the answer when at least the threshold share of the samples agree (1.0: all of them) and it has SQL;
+    otherwise hand the question to a person. The same rule as business.sends.
 
-    The unescalated answer is kept in auto_answer, and the guardrail verdict is kept even when the
-    guardrail is off, so evaluations can score every threshold and guard mode offline.
+    The answer held back is kept in auto_answer, so an evaluation still scores it.
     """
-    check = check or calendar_check(question, result.get("sql"))  # guarded_answer passes its Weave scorer's verdict
-    blocked = guard_blocks(check["verdict"], guard)
     # no SQL, too little agreement, or the run stopped (max_steps) before writing an answer
     # (the 1e-3 tolerance lets a 2/3 vote meet a threshold written as 0.667)
-    low_conf = (result.get("confidence", 0.0) < threshold - 1e-3 or not result.get("sql")
-                or not result.get("finished", True))
-    escalated = low_conf or blocked
-    # auto_answer: the model's own answer (one already there is kept, so a second decide() can't lose it).
-    # When both reasons apply, low confidence is the reason reported.
+    escalated = (result.get("confidence", 0.0) < threshold - 1e-3 or not result.get("sql")
+                 or not result.get("finished", True))
+    # auto_answer: the model's own answer (one already there is kept, so a second decide() can't lose it)
     out = result | {"escalated": escalated, "auto_answer": result.get("auto_answer", result.get("answer", "")),
-                    "guard_verdict": check["verdict"], "guard_blocked": blocked, "guard_mode": guard,
-                    "escalation_reason": "low_confidence" if low_conf else ("calendar_guard" if blocked else None)}
+                    "escalation_reason": "low_confidence" if escalated else None}
     if escalated:  # the user sees a hand-off message instead of the model's answer
-        out["answer"] = ESCALATION if low_conf else GUARD_ESCALATION
+        out["answer"] = ESCALATION
     return out
 
 
 async def answer_with_policy(client: AsyncOpenAI, model: str, question: str, db: str, *, n: int = 3,
-                             threshold: float = 1.0, guard: str = "mismatch", **kw) -> dict:
-    """Selective prediction: sample n answers, then decide() whether to answer or escalate.
-
-    The guardrail runs inside decide() here, with no Weave scorer call (guarded_answer is the traced version).
-    """
+                             threshold: float = 1.0, **kw) -> dict:
+    """Selective prediction: sample n answers, then decide() whether to send the answer or hand the question to a
+    person (answer_question is the traced version)."""
     result = await sample_answers(client, model, question, db, n=n, **kw)
-    return decide(result, question, threshold=threshold, guard=guard)
+    return decide(result, threshold=threshold)
 
 
 @weave.op
@@ -490,10 +477,10 @@ async def draft_answer(question: str, db: str, model_name: str, base_url: str, p
                        api_key_env: str = "WANDB_API_KEY", n: int = 3, glossary: bool = False,
                        max_steps: int = 10, temperature: float = 0.0, agent_spans: bool = False,
                        extra_body: dict | None = None) -> dict:
-    """The model's answer before any escalation decision; the guardrail scores this call.
+    """The model's answer before the decision to send it or hand the question to a person.
 
-    As a Weave op, its call records the inputs and the full result, and apply_scorer attaches the guardrail's verdict
-    to it. The client is made per call, so it belongs to the event loop that runs the call (run_eval.py starts one
+    As a Weave op, its call records the inputs and the full result; the console links to it and writes its feedback
+    on it. The client is made per call, so it belongs to the event loop that runs the call (run_eval.py starts one
     loop per trial), and the tests can swap make_client for a fake.
     """
     client = make_client(base_url, api_key_env, project)
@@ -506,24 +493,15 @@ async def draft_answer(question: str, db: str, model_name: str, base_url: str, p
     return await sample_answers(client, model_name, question, db, n=n, **kw)
 
 
-async def guarded_answer(question: str, db: str, *, threshold: float = 1.0, guard: str = "mismatch",
-                         **draft_kw) -> tuple[dict, object]:
-    """Weave guardrail pattern: run the draft op, apply the 年度 scorer to its call, then decide.
-
-    The scorer result is stored on the draft call (visible and filterable in Weave). Returns
-    (result, draft_call).
-    """
+async def answer_question(question: str, db: str, *, threshold: float = 1.0, **draft_kw) -> tuple[dict, object]:
+    """Run the draft op, then decide() whether to send its answer. Returns (result, draft_call): the call is what a
+    trace link opens and the console's feedback is written on."""
     # op.call returns (result, Call) and never raises: an exception is stored on the Call, so re-raise it here for
     # the caller (run_eval.py records it on the question's row as an API error).
     draft, call = await draft_answer.call(question=question, db=db, **draft_kw)
     if getattr(call, "exception", None):
         raise RuntimeError(call.exception)
-    # apply_scorer runs CalendarGuardrail.score on the call's output and stores the result on the call as feedback.
-    # Pass the question explicitly: without weave.init (offline tests) the call records no inputs.
-    scored = await call.apply_scorer(CalendarGuardrail(mode=guard), additional_scorer_kwargs={"question": question})
-    # a scorer that failed leaves no verdict: decide() then runs the check itself
-    check = scored.result if isinstance(scored.result, dict) and "verdict" in scored.result else None
-    return decide(draft, question, threshold=threshold, guard=guard, check=check), call
+    return decide(draft, threshold=threshold), call
 
 
 class SqlAgent(weave.Model):
@@ -541,15 +519,14 @@ class SqlAgent(weave.Model):
     temperature: float = 0.0
     vote_n: int = 3              # samples per question; their agreement is the confidence signal
     escalate_threshold: float = 1.0  # with 3 samples: 1.0 = all agree, 0.6 = majority
-    guard: str = "mismatch"      # 年度 guardrail: off | mismatch | strict (see calendar_guard.py)
     extra_body: dict | None = None  # extra request fields, e.g. {"chat_template_kwargs": {"enable_thinking": True}}
 
     @weave.op
     async def predict(self, question: str, db: str) -> dict:
-        """Answer one dataset row: the vote, the guardrail and the decision. Weave evaluations call it, and its trace
-        reads predict -> draft_answer -> model and tool calls, with the guardrail verdict on draft_answer."""
-        result, _ = await guarded_answer(
-            question, db, threshold=self.escalate_threshold, guard=self.guard, model_name=self.model_name,
+        """Answer one dataset row: the vote and the decision. Weave evaluations call it, and its trace reads
+        predict -> draft_answer -> model and tool calls."""
+        result, _ = await answer_question(
+            question, db, threshold=self.escalate_threshold, model_name=self.model_name,
             base_url=self.base_url, project=self.project, api_key_env=self.api_key_env, n=self.vote_n,
             glossary=self.glossary, max_steps=self.max_steps, temperature=self.temperature,
             extra_body=self.extra_body)

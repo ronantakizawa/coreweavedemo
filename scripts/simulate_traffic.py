@@ -5,8 +5,8 @@ so Signals and Agent Lens tags (LLM judges) can score completed turns, and Agent
 failures. Create the Signals/tags BEFORE running this: judges only score turns that arrive afterwards.
 Agent Lens clusters twice a day, so run this at least a day before you need Insights.
 
-Each answer also goes through the 年度 guardrail as a Weave op (draft_answer + CalendarGuardrail scorer).
-Those op calls appear in the Weave Traces tab, not in Agent Lens.
+Each answer's draft is also a Weave op call (draft_answer). Those op calls appear in the Weave Traces tab, not in
+Agent Lens.
 
 Every call is tagged with the Weave attribute traffic=production, the filter the Weave monitors use
 (scripts/setup_monitors.py): their LLM judges score this traffic and the console's, never the evaluations.
@@ -34,7 +34,7 @@ import weave
 from weave.conversation import Message
 
 from _common import DATA, RESULTS, WEAVE_PROJECT, read_jsonl, require_entity, write_jsonl
-from ja_sql.agent import SYSTEM, guarded_answer
+from ja_sql.agent import SYSTEM, answer_question
 from ja_sql.models import presets
 
 AGENT = "ja-sql-analyst"  # the agent name the Agents view groups these conversations under
@@ -51,7 +51,6 @@ async def main() -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--vote", type=int, default=3)
     ap.add_argument("--threshold", type=float, default=1.0)
-    ap.add_argument("--guard", default="mismatch", choices=("off", "mismatch", "strict"))
     ap.add_argument("--out", default="traffic_log.jsonl", help="log file name under results/")
     args = ap.parse_args()
 
@@ -87,13 +86,12 @@ async def main() -> None:
             with weave.start_turn(user_message=r["question"], model=cfg["model_name"], agent_name=AGENT,
                                   system_instructions=[SYSTEM]) as turn:
                 try:
-                    result, _ = await guarded_answer(
-                        r["question"], r["db"], threshold=args.threshold, guard=args.guard,
-                        **model_args(cfg), n=args.vote, glossary=args.glossary, agent_spans=True)
+                    result, _ = await answer_question(
+                        r["question"], r["db"], threshold=args.threshold, **model_args(cfg), n=args.vote,
+                        glossary=args.glossary, agent_spans=True)
                     # Visible to Signals / Agent Lens tags and filterable in dashboards.
                     turn.set_attributes({"ja_sql.escalated": result["escalated"],
                                          "ja_sql.confidence": result["confidence"],
-                                         "ja_sql.guard_verdict": result.get("guard_verdict", "n/a"),
                                          "ja_sql.escalation_reason": result.get("escalation_reason") or "none"})
                     # the reply the user sees; "(回答なし)" means "(no answer)"
                     turn.record(output_messages=[Message.assistant(result["answer"] or "(回答なし)")])
@@ -101,7 +99,7 @@ async def main() -> None:
                     turn.record_error(e)  # the turn shows as failed, and the run goes on
                     result = {"answer": "", "sql": None, "rows": None, "error": repr(e)[:300]}
         # key, gold SQL and category: enough to score the answer afterwards
-        # the answer policy too (threshold, guard), so signals_check.py compares each run with the test at that policy
+        # the answer policy too (threshold), so signals_check.py compares each run with the test at that policy
         log.append({"id": r["id"], "conversation_id": conversation_id, "threshold": args.threshold,
                     "key": r["key"], "question": r["question"], "db": r["db"], "gold_sql": r.get("gold_sql"),
                     "ordered": r.get("ordered", False),

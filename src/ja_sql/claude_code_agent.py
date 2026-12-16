@@ -15,7 +15,7 @@ What stays the same:
     database only through the three tools;
   - the step limit (--max-turns) and the output budget, 4,096 tokens a model call with thinking included
     (CLAUDE_CODE_MAX_OUTPUT_TOKENS);
-  - the result dict, so the vote, the guardrail, the scorers and run_eval.py treat it like any other preset.
+  - the result dict, so the vote, the scorers and run_eval.py treat it like any other preset.
 What differs:
   - Claude Code's loop makes the model calls, not ours. It adds an identity line and an environment block (working
     directory, platform, date) to the context, and it caches the prompt;

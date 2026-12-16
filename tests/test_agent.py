@@ -1,16 +1,15 @@
-"""Offline checks for the agent: the 年度 guardrail, voting, retries, Weave paths and pricing. No API key or network
+"""Offline checks for the agent: voting, retries, the answer rule, Weave paths and pricing. No API key or network
 needed.
 
 Run: python tests/test_agent.py
 A fake OpenAI client replays a fixed tool-calling episode (list_tables -> run_sql -> answer) with the SQL
-we choose, so the agent, voting and guardrail code run exactly as they do against a real model.
+we choose, so the agent and voting code run exactly as they do against a real model.
 
-What it protects, the safety logic the demo rests on: how the guardrail reads dates (and no false alarms on gold
-queries), a confident but wrong answer escalated by the guardrail alone, era years (令和) reaching the model as Western
-years and checked by the guardrail, voting when samples fail or order columns
-differently, empty replies asked again, unfinished runs escalated, the Weave guardrail pattern, tool calls recovered
-from text, prices, and the spans Agent Lens reads; and the Claude Code runner (claude_code_agent.py), with a fake
-claude CLI. Tests that go through make_client swap A.make_client for a fake and put it back in finally.
+What it protects, the logic the demo rests on: the answer rule (sent when all 3 samples agree, even when they agree
+on a wrong answer), era years (令和) reaching the model as Western years, voting when samples fail or order columns
+differently, empty replies asked again, unfinished runs escalated, the business measures, the Weave paths, tool calls
+recovered from text, prices, and the spans Agent Lens reads; and the Claude Code runner (claude_code_agent.py), with a
+fake claude CLI. Tests that go through make_client swap A.make_client for a fake and put it back in finally.
 Needs the question splits and databases in data/ (make data).
 """
 import asyncio
@@ -27,7 +26,6 @@ sys.path.insert(0, str(ROOT / "src"))
 from openai.types.chat import ChatCompletion  # noqa: E402
 
 import ja_sql.agent as A  # noqa: E402
-from ja_sql.calendar_guard import calendar_check  # noqa: E402
 from ja_sql.models import load_prices, lora_artifact, price_for  # noqa: E402
 from ja_sql.scorers import execution_accuracy  # noqa: E402
 
@@ -100,55 +98,18 @@ def patch_clients(sql_by_base_url: dict[str, str]):
     A.make_client = lambda base_url, *a, **k: FakeClient(sql_by_base_url[base_url])
 
 
-def test_guard_bounds():
-    """Bound semantics: a month bound on full dates drops that month; ranges, open bounds and several years are
-    n/a; months and days are checked."""
-    fy = "2025年度の不良数の合計は？"
-    # (question, SQL, verdict). Against full dates a month or year upper bound leaves out its own month or year:
-    # BETWEEN '2025-04' AND '2026-03' drops March 2026, and BETWEEN '2025' AND '2026' covers exactly 2025
-    cases = [(fy, "SELECT 1 FROM t WHERE d BETWEEN '2025-04' AND '2026-03'", "mismatch"),
-             (fy, "SELECT 1 FROM t WHERE strftime('%Y-%m', d) BETWEEN '2025-04' AND '2026-03'", "ok"),
-             (fy, "SELECT 1 FROM t WHERE d >= '2025-04-01' AND d < '2026-04-01'", "ok"),
-             (fy, "SELECT 1 FROM t WHERE d >= '2025-04-01' AND d <= '2026-04-01'", "mismatch"),  # takes in April 1
-             (fy, "SELECT 1 FROM t WHERE d >= '2025-04-01'", "mismatch"),  # no end bound
-             ("2025年の生産数は？", "SELECT 1 FROM t WHERE d BETWEEN '2025' AND '2026'", "ok"),
-             ("2019年9月の資金は？", "SELECT 1 FROM t WHERE d BETWEEN '2019-09-01' AND '2019-09-30'", "ok"),
-             ("2019年9月の資金は？", "SELECT 1 FROM t WHERE strftime('%Y', d) = '2019'", "mismatch"),
-             ("2019年8月20日の費用は？", "SELECT 1 FROM t WHERE d = '2019-08-20'", "ok"),
-             ("1995年から2000年までの口座は？", "SELECT 1 FROM t WHERE d >= '1995-01-01'", "n/a"),
-             ("1992年以降の患者は？", "SELECT 1 FROM t WHERE d >= '1993-01-01'", "n/a"),
-             ("2010年と2011年の比率は？", "SELECT 1 FROM t WHERE d = '2010'", "n/a")]
-    for q, sql, want in cases:
-        assert calendar_check(q, sql)["verdict"] == want, (q, sql, calendar_check(q, sql))
-    print(f"guardrail: {len(cases)} bound and question cases right (a month bound on full dates drops the month)")
-
-
-def test_guard_no_false_alarms():
-    """Every gold query of the factory and logistics splits passes the guardrail: a false alarm sends a right answer
-    to an analyst."""
-    n = 0
-    for split in ("factory_eval", "factory_traffic", "logistics_train", "logistics_val"):
-        for r in load(split):
-            assert calendar_check(r["question"], r["gold_sql"])["verdict"] == "ok", r["question"]
-            n += 1
-    print(f"guardrail: 0 false alarms on {n} gold queries")
-
-
 async def test_confident_but_wrong():
-    """All 3 samples agree on the calendar-year range: confidence 1.0, wrong. Only the guard escalates it."""
-    for mode in ("off", "mismatch"):
-        # the fake client passed in directly (no make_client): the same 3 samples, guard off, then on
-        res = await A.answer_with_policy(FakeClient(WRONG_SQL), "m", ROW["question"], ROW["db"], n=3, guard=mode)
-        correct = execution_accuracy(res, ROW["gold_sql"], ROW["ordered"], ROW["db"])["correct"]
-        print(f"guard={mode}: confidence={res['confidence']} verdict={res['guard_verdict']} "
-              f"escalated={res['escalated']} reason={res['escalation_reason']} correct_if_answered={correct}")
-        assert res["confidence"] == 1.0 and res["guard_verdict"] == "mismatch" and not correct
-        assert res["escalated"] == (mode == "mismatch")
+    """All 3 samples agree on the calendar-year range: confidence 1.0, so the answer is sent, and it is wrong. The vote
+    can't catch an answer the samples agree on: the glossary prevents this misreading, and the Signals watch for it."""
+    # the fake client passed in directly (no make_client): 3 samples with the same SQL
+    res = await A.answer_with_policy(FakeClient(WRONG_SQL), "m", ROW["question"], ROW["db"], n=3)
+    correct = execution_accuracy(res, ROW["gold_sql"], ROW["ordered"], ROW["db"])["correct"]
+    print(f"confident but wrong: confidence={res['confidence']} escalated={res['escalated']} correct={correct}")
+    assert res["confidence"] == 1.0 and not res["escalated"] and not correct
 
 
 async def test_era_years_reach_the_model_as_western():
-    """The same question with its year as 令和: the model reads the Western year (wareki.to_western), and the
-    guardrail checks the period the era year names (right SQL ok, the calendar-year misreading escalated)."""
+    """The same question with its year as 令和: the model reads the Western year (wareki.to_western)."""
     era_q = re.sub(r"(\d{4})年度", lambda m: f"令和{int(m[1]) - 2018}年度", ROW["question"], count=1)
     assert era_q != ROW["question"] and "令和" in era_q
     seen = []
@@ -160,10 +121,8 @@ async def test_era_years_reach_the_model_as_western():
 
     res = await A.answer_with_policy(Recording(ROW["gold_sql"]), "m", era_q, ROW["db"], n=3)
     assert seen and set(seen) == {ROW["question"]}, set(seen)  # every model call: the Western question
-    assert res["guard_verdict"] == "ok" and not res["escalated"], res
-    res = await A.answer_with_policy(FakeClient(WRONG_SQL), "m", era_q, ROW["db"], n=3)
-    assert res["guard_verdict"] == "mismatch" and res["escalated"], res
-    print(f"era years: the model read {ROW['question']!r} for {era_q!r}; the guardrail checked its period")
+    assert res["confidence"] == 1.0 and not res["escalated"], res
+    print(f"era years: the model read {ROW['question']!r} for {era_q!r}")
 
 
 class MixedClient(FakeClient):
@@ -242,36 +201,50 @@ async def test_empty_reply_retry():
     print("empty replies: asked again and counted; still empty after the retries -> unfinished")
 
 
-def test_unfinished_and_ties():
-    """A run that stopped without an answer is escalated; threshold ties go to fewer wrong answers."""
-    from ja_sql.business import answers, choose
+def test_answer_rule_and_business():
+    """A run that stopped without an answer is escalated; business.sends applies decide()'s rule; business.py's worked
+    example gives the numbers its docstring states."""
+    from ja_sql.business import monthly_value, outcome, sends, summarize
     done = {"sql": ROW["gold_sql"], "confidence": 1.0, "finished": True, "answer": "ok"}
-    assert not A.decide(done, ROW["question"])["escalated"]
-    out = A.decide(done | {"finished": False, "answer": ""}, ROW["question"])
-    assert out["escalated"] and out["escalation_reason"] == "low_confidence"
-    assert not answers({"sql": "x", "confidence": 1.0, "finished": False, "guard_verdict": "ok"}, 1.0)
-    assert answers({"sql": "x", "confidence": 1.0, "guard_verdict": "ok"}, 1.0)  # older records: no field
-    # two thresholds with the same automation: the one with fewer wrong answers wins
-    curve = [{"threshold": 0.33, "automation_rate": 0.9, "wrong_rate": 0.01, "escalation_rate": 0.09},
-             {"threshold": 0.67, "automation_rate": 0.9, "wrong_rate": 0.0, "escalation_rate": 0.1}]
-    assert choose(curve, 0.01)["threshold"] == 0.67
-    print("decide: unfinished runs escalate; choose(): ties go to fewer wrong answers")
+    assert not A.decide(done)["escalated"]
+    out = A.decide(done | {"finished": False, "answer": ""})
+    assert out["escalated"] and out["escalation_reason"] == "low_confidence" and out["answer"] == A.ESCALATION
+    assert out["auto_answer"] == ""  # the held-back answer: here the run wrote none
+    assert A.decide(done | {"confidence": 2 / 3})["escalated"] and not A.decide(done | {"confidence": 2 / 3},
+                                                                                 threshold=0.6667)["escalated"]
+    assert not sends({"sql": "x", "confidence": 1.0, "finished": False}, 1.0)
+    assert sends({"sql": "x", "confidence": 1.0}, 1.0)  # older records: no finished field
+    assert sends({"sql": "x", "confidence": 2 / 3}, 0.6667) and not sends({"sql": "", "confidence": 1.0}, 0.0)
+    # the module docstring's example: 100 questions, 85 unanimous and right, 10 with 2 of 3 (9 right), 5 split (2 right)
+    recs = ([{"sql": "S", "confidence": 1.0, "correct": True, "cost_usd": 0.001}] * 85
+            + [{"sql": "S", "confidence": 2 / 3, "correct": c, "cost_usd": 0.001} for c in [True] * 9 + [False]]
+            + [{"sql": "S", "confidence": 1 / 3, "correct": c, "cost_usd": 0.001} for c in [True] * 2 + [False] * 3])
+    assert outcome(recs) == {"threshold": 1.0, "accuracy": 0.96, "escalation_rate": 0.15, "wrong_rate": 0.0}
+    assert outcome(recs, 0.6667) | {"threshold": 0} == {"threshold": 0, "accuracy": 0.96, "escalation_rate": 0.05,
+                                                        "wrong_rate": 0.01}
+    a = {"questions_per_month": 1000, "analyst_minutes_per_question": 30, "analyst_yen_per_hour": 6000,
+         "cost_per_wrong_answer_yen": 50000, "yen_per_usd": 155}
+    v = summarize(recs, a)["value"]
+    assert (v["cost_with_ai_yen"], v["monthly_saving_yen"], v["analyst_hours_saved"]) == (450155, 2549845, 425), v
+    assert monthly_value(outcome(recs), None, a)["ai_cost_missing"]  # no price: the saving leaves the AI out, flagged
+    print("answer rule: unfinished runs escalate, 2 of 3 meets 0.6667; business.py's worked example holds")
 
 
 async def test_weave_paths():
-    """The Weave guardrail pattern (op.call + apply_scorer) and SqlAgent.predict, without weave.init."""
+    """The draft op run with .call() (answer_question, as the console calls it) and SqlAgent.predict, without
+    weave.init."""
     orig = A.make_client
     try:
-        # guarded_answer: the draft op run with .call(), the 年度 scorer applied to that call, then decide()
-        patch_clients({"http://x": WRONG_SQL})
-        res, call = await A.guarded_answer(ROW["question"], ROW["db"], model_name="m", base_url="http://x", n=3)
-        print("guarded_answer:", res["guard_verdict"], "escalated", res["escalated"], type(call).__name__)
-        assert res["escalated"] and res["escalation_reason"] == "calendar_guard"
-        # SqlAgent: the weave.Model the evaluations run, on the gold SQL
+        # answer_question: the draft op's (result, Call), then decide(); the console links to the call and writes
+        # its feedback on it
         patch_clients({"http://x": ROW["gold_sql"]})
+        res, call = await A.answer_question(ROW["question"], ROW["db"], model_name="m", base_url="http://x", n=3)
+        print("answer_question:", "confidence", res["confidence"], "escalated", res["escalated"], type(call).__name__)
+        assert res["confidence"] == 1.0 and not res["escalated"] and getattr(call, "exception", None) is None
+        # SqlAgent: the weave.Model the evaluations run, on the gold SQL
         out = await A.SqlAgent(model_name="m", base_url="http://x").predict(question=ROW["question"], db=ROW["db"])
-        print("SqlAgent.predict(gold):", out["guard_verdict"], "escalated", out["escalated"])
-        assert out["guard_verdict"] == "ok" and not out["escalated"]
+        print("SqlAgent.predict(gold): escalated", out["escalated"])
+        assert not out["escalated"] and out["sql"]
     finally:
         A.make_client = orig
 
@@ -430,8 +403,6 @@ async def test_claude_code():
 
 async def main():
     """Every test in one event loop: the async ones are awaited, the others called."""
-    test_guard_no_false_alarms()
-    test_guard_bounds()
     test_recover_tool_calls()
     test_prices()
     test_span_messages_and_provider()
@@ -439,7 +410,7 @@ async def main():
     await test_era_years_reach_the_model_as_western()
     await test_voting_robustness()
     await test_empty_reply_retry()
-    test_unfinished_and_ties()
+    test_answer_rule_and_business()
     await test_weave_paths()
     await test_claude_code()
     print("ALL OFFLINE TESTS PASSED")

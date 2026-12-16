@@ -4,8 +4,8 @@ A demo for an invented Japanese manufacturer. Plant managers ask data questions 
 (「2025年度上期の名古屋工場の不良数は？」). A tool-calling agent answers them with SQL, and hands a question to an
 analyst when it isn't sure.
 
-The business question: **how many questions can it answer automatically while keeping wrong answers under 1%, what does
-that save per month, and what's the cheapest way to run it?**
+The business question: **how many questions does it answer correctly, what does that save per month, and what's the
+cheapest way to run it?**
 
 Everything ran on CoreWeave Forge: every open-model call on W&B Inference, the fine-tuning on Serverless SFT, and the
 runs, Artifacts, Report, Automations, saved views and Weave traces, evaluations, Signals and Monitor on W&B. The one closed
@@ -19,11 +19,12 @@ tells the whole story. Its W&B project is private, so the link opens for project
 evaluations ran on W&B Inference on Dec 12, 2026: 10,560 questions × 3 samples, $87.54 at list prices. A [Japanese version of the report](https://forge.coreweave.com/wandb/ronantakizawa-demo/ja-text2sql/reports/%E3%82%B9%E3%83%A2%E3%83%BC%E3%83%AB%E3%83%A2%E3%83%87%E3%83%AB%E3%81%A7%E5%AE%9F%E7%8F%BE%E3%81%97%E3%81%9F%E8%A3%BD%E9%80%A0%E6%A5%AD%E3%83%87%E3%83%BC%E3%82%BF%E5%88%86%E6%9E%90%E3%82%A8%E3%83%BC%E3%82%B8%E3%82%A7%E3%83%B3%E3%83%88--VmlldzoxODQ0NzMxMw==)
 is also available.
 
-- **Deploy gpt-oss-120b + glossary + 年度 guardrail:** 98.6% of 117 held-out factory questions answered automatically
-  and correctly (98.3–99.1% over 3 runs), 1 wrong answer in 351, 1.1% to an analyst, $0.00082 a question.
-- **The fine-tuned Qwen3.8-27B ties it on accuracy** (97.7% vs 98.6%, p = 0.58) but automates less (88.0%), at 10×
-  the price per question. Fine-tuning takes the untrained 27B from 86.0% and no safe automation to 88.0% answered
-  automatically and correctly.
+- **Deploy gpt-oss-120b + glossary:** 98.6% of 117 held-out factory questions answered correctly (98.3–99.1% over 3
+  runs), $0.00082 a question. It answers when all 3 of its samples agree: 17.1% of the questions go to an analyst,
+  and no wrong answer went out in the 3 runs (351 questions).
+- **The fine-tuned Qwen3.8-27B ties it on accuracy** (97.7% vs 98.6%, p = 0.58), at 10× the price per question on
+  W&B Inference: 16.5% to an analyst, 1 wrong answer out in 351. Fine-tuning takes the untrained 27B from 86.0% to
+  97.7%.
 - **On databases never seen in training** (lenient scoring: an answer also counts as correct when some of its
   columns reproduce the right result exactly, so extra columns pass), the fine-tuned 27B is ahead of gpt-oss-120b
   on Spider (76.0% vs 69.2%) and level on BIRD (53.2% vs 51.6%) and manufacturing (53.8% vs 50.7%). Fine-tuning
@@ -31,8 +32,8 @@ is also available.
 - **The glossary is the biggest lever:** gpt-oss-120b goes from 82.1% to 99.1% accuracy with it, Claude Haiku 5.5
   from 65.8% to 84.6% (lenient scoring); without it both read 「2024年度」 as the calendar year.
 - **A closed model on the same harness,** Claude Haiku 5.5 through Claude Code: 80.1% on the factory test, scored
-  leniently (2.8% with exact columns: it adds columns) and 24.5% automated safely, behind both open
-  configurations on every test set (p < 0.0001). The SQL its answers state is right 95.1% of the time, but it checks
+  leniently (2.8% with exact columns: it adds columns), behind both open configurations on every test set
+  (p < 0.0001). The SQL its answers state is right 95.1% of the time, but it checks
   its work after answering and the harness scores the last query that returned rows. 3,532 questions × 3 samples,
   $19.29 at Anthropic's list prices.
 
@@ -54,8 +55,8 @@ make test      # rebuilds the synthetic data (identical to the runs') and runs t
 [results-2026-12-16b](https://github.com/ronantakizawa/coreweavedemo/releases/tag/results-2026-12-16b), or from the W&B
 project for an account that can read it. CI runs `make test` on every push (`.github/workflows/offline-tests.yml`).
 
-The console's business-case page also runs without a key: move the volume, analyst cost and wrong-answer limit, and
-every configuration's monthly saving updates from the results:
+The console's business-case page also runs without a key: move the volume, the analyst cost and the cost of a wrong
+answer, and every configuration's monthly saving updates from the results:
 
 ```bash
 .venv/bin/python -m streamlit run app/pages/1_Business_case.py --server.address localhost
@@ -93,8 +94,8 @@ Everything is billed to your account. The code's web links default to CoreWeave 
   `src/ja_sql/models.py`.
 - **The console:** `make demo`. It starts on gpt-oss-120b (`CONSOLE_MODEL` in `.env`). The report's fine-tuned LoRA is
   in the author's private project; your own LoRA is the `trained` model once `TRAINED_MODEL` is set (next section).
-  It shows each question's tool calls, the SQL and its result, how many of the 3 samples agreed, the 年度 guardrail's
-  verdict, whether it answered or handed the question to an analyst, cost, latency and a link to the Weave trace.
+  It shows each question's tool calls, the SQL and its result, how many of the 3 samples agreed, whether it answered
+  or handed the question to an analyst, cost, latency and a link to the Weave trace.
   👍/👎 writes feedback onto that trace. Questions and SQL ready for a demo, with their right answers:
   [docs/DEMO_QUERIES.md](docs/DEMO_QUERIES.md).
 - **Signals and the Monitor:** `.venv/bin/python scripts/setup_monitors.py` creates 3 Signals on the agent's turns
@@ -102,7 +103,7 @@ Everything is billed to your account. The code's web links default to CoreWeave 
   each an LLM judge on W&B Inference (about $0.0005 a verdict); its docstring explains each threshold.
   `scripts/simulate_traffic.py` sends production questions, as the console does, and `scripts/signals_check.py`
   checks the signals' verdicts against the truth (results/signals_check.json).
-- **Gates and views:** `scripts/setup_alerts.py` creates the 7 W&B Automations (regression gates on the evaluation
+- **Gates and views:** `scripts/setup_alerts.py` creates the 6 W&B Automations (regression gates on the evaluation
   runs), `scripts/setup_workspaces.py` the 2 saved workspace views.
 - **Registry:** `scripts/link_registry.py` links the LoRA (alias `candidate`) into your organization's Model
   registry, and its training data and test sets into the Dataset registry.
@@ -146,8 +147,8 @@ The main paths. [INDEX.md](INDEX.md) lists every file, one line each.
 |---|---|
 | `src/ja_sql/domains.py`, `db.py`, `questions.py` | The two synthetic Japanese databases (factory: tested only; logistics: training only) and the question templates with gold SQL |
 | `src/ja_sql/agent.py` | The tool-calling agent (`list_tables`, `get_schema`, `run_sql`): 3-sample confidence, escalation, Agents-view spans, a `weave.Model` |
-| `src/ja_sql/calendar_guard.py`, `wareki.py` | The 年度 guardrail: the period the question names vs the date range the SQL covers; also a Weave scorer. Era years (令和7年, 平成31年, R7年度) become Western years before the model and the guardrail read them |
-| `src/ja_sql/scorers.py`, `stats.py`, `business.py` | Execution accuracy and the other scorers; Wilson intervals and McNemar's test; safe automation, wrong answers and the monthly saving |
+| `src/ja_sql/wareki.py` | Era years (令和7年, 平成31年, R7年度) become Western years before the model reads them |
+| `src/ja_sql/scorers.py`, `stats.py`, `business.py` | Execution accuracy and the other scorers; Wilson intervals and McNemar's test; the questions handed to an analyst, the wrong answers sent and the monthly saving |
 | `src/ja_sql/sqlcheck.py` | Read-only SQL execution: an authorizer, a timeout, result comparison |
 | `src/ja_sql/models.py`, `prices.json` | Model presets (W&B Inference, and Claude Haiku 5.5 through Claude Code) and their list prices |
 | `app/` | The live console and its business-case page (Streamlit) |

@@ -7,10 +7,9 @@ the agent escalated it. Next to them, what needs no judge: failed turns, empty-r
 share, against the thresholds in setup_monitors.py. The Traces-side monitor's verdict on the same answer
 (monitor-likely-wrong, which also sees the result rows) is shown for comparison.
 
-Two answer policies: the one the traffic ran with (the log's threshold; simulate_traffic.py defaults to all 3 samples
-agreeing) and the deployed one, a 2-of-3 majority, replayed on the same answers with the agent's own decide(). The
-escalated share is gated against the factory test's at the same policy plus 2 standard errors (setup_alerts.py's
-method), without the planted questions: they exist to be escalated, and are checked on their own.
+The answer policy is the one the traffic ran with (the log's threshold; simulate_traffic.py defaults to all 3 samples
+agreeing). The escalated share is gated against the factory test's at the same policy plus 2 standard errors
+(setup_alerts.py's method), without the planted questions: they exist to be escalated, and are checked on their own.
 
 Reads only: the traffic log, the turn spans (Weave's agent spans, joined by conversation_id) and the feedback the
 signals and the monitor stored. Answers are scored before weave.init, so the scoring logs no calls.
@@ -26,30 +25,23 @@ import math
 import statistics
 from datetime import timedelta
 
-from _common import ROOT, RESULTS, WEAVE_PROJECT, read_jsonl, require_entity
+from _common import RESULTS, WEAVE_PROJECT, read_jsonl, require_entity
 
 import weave  # noqa: E402
 
-from ja_sql.agent import decide  # noqa: E402
-from ja_sql.business import load_assumptions, summarize  # noqa: E402
+from ja_sql.business import outcome  # noqa: E402
 from ja_sql.scorers import execution_accuracy  # noqa: E402
 from setup_monitors import AGENT, SIGNALS  # noqa: E402
 
-# The deployed configuration: gpt-oss-120b + glossary + guardrail answers on a 2-of-3 majority (the threshold the
-# factory test chose in 2 of its 3 runs); its 3 factory runs give the escalation baseline at any threshold.
-DEPLOYED = 2 / 3
-DEPLOYED_RUNS = [f"gpt-oss-120b-glossary-n3_t{t}" for t in range(3)]
+# The traffic's configuration (gpt-oss-120b + glossary) on the factory test: its 3 runs give the escalation baseline
+TEST_RUNS = [f"gpt-oss-120b-glossary-n3_t{t}" for t in range(3)]
 P95_GATE_S, FLAGS_A_DAY = 25.0, 2  # setup_monitors.py's latency gate and likely-wrong flags a day
 
 
 def test_escalation(threshold: float) -> float:
-    """The deployed configuration's escalation rate on the factory test at this threshold, mean of its 3 runs."""
-    a = load_assumptions(ROOT / "business_assumptions.json")
-    rates = []
-    for run in DEPLOYED_RUNS:
-        curve = summarize(read_jsonl(RESULTS / f"{run}.jsonl"), a, guard="mismatch")["curve"]
-        rates.append(min(curve, key=lambda p: abs(p["threshold"] - threshold))["escalation_rate"])
-    return statistics.mean(rates)
+    """The traffic configuration's escalation rate on the factory test at this threshold, mean of its 3 runs."""
+    return statistics.mean(outcome(read_jsonl(RESULTS / f"{run}.jsonl"), threshold)["escalation_rate"]
+                           for run in TEST_RUNS)
 
 
 def spans_for(client, conversations: set[str]) -> dict[str, dict]:
@@ -112,16 +104,12 @@ def main() -> None:
         raise SystemExit(f"{args.log} has no conversation ids: run simulate_traffic.py again")
     ran_at = log[0].get("threshold", 1.0)  # simulate_traffic.py's default before it logged its threshold
 
-    # The truth, before weave.init: is the answer the samples agreed on right (escalated or not), and would the
-    # deployed policy have escalated it?
+    # The truth, before weave.init: is the answer the samples agreed on right (escalated or not)?
     for r in log:
         r["planted"] = r.get("gold_sql") is None
         r["majority_correct"] = (None if not r.get("sql") else False if r["planted"] else
                                  bool(execution_accuracy(r, r["gold_sql"], r.get("ordered", False), r["db"],
                                                          r.get("category", ""))["correct"]))
-        r["escalated_deployed"] = decide(r, r["question"], threshold=DEPLOYED, guard=r.get("guard_mode", "mismatch"),
-                                         check={"verdict": r.get("guard_verdict")})["escalated"]
-    baseline = {"as_run": test_escalation(ran_at), "deployed": test_escalation(DEPLOYED)}
 
     require_entity()
     client = weave.init(WEAVE_PROJECT)
@@ -148,7 +136,7 @@ def main() -> None:
         mon = [x for t, x in monitor.get(r["question"], []) if start <= utc(t) <= end]
         turns.append({"id": r["id"], "trace_id": s["trace_id"], "category": r.get("category"),
                       "planted": r["planted"], "confidence": r.get("confidence"), "escalated": bool(r.get("escalated")),
-                      "escalated_deployed": r["escalated_deployed"], "majority_correct": r["majority_correct"],
+                      "majority_correct": r["majority_correct"],
                       "failed": s["status_code"] == "ERROR" or bool(r.get("error")),
                       "empty_replies": r.get("empty_replies", 0), "latency_s": r.get("latency_s"),
                       "likely_wrong": v.get("likely-wrong"), "escalated_tag": v.get("escalated"),
@@ -161,31 +149,28 @@ def main() -> None:
         xs = [x for x in xs if x is not None]
         return round(statistics.mean(xs), 3) if xs else None
 
-    def policy(key: str, threshold: float, base: float) -> dict:
-        """What one answer policy did: escalations (the planted questions apart), answers and wrong answers, and
+    def policy(threshold: float) -> dict:
+        """What the answer policy did: escalations (the planted questions apart), answers and wrong answers, and
         the escalation gate: the factory test's rate at this policy + 2 binomial standard errors."""
+        base = test_escalation(threshold)
         real = [t for t in turns if not t["planted"]]
-        share = sum(t[key] for t in real) / len(real)
+        share = sum(t["escalated"] for t in real) / len(real)
         gate = base + 2 * math.sqrt(base * (1 - base) / len(real))
-        answered = [t for t in turns if not t[key]]
-        return {"threshold": round(threshold, 4), "escalated": sum(t[key] for t in turns),
-                "planted_escalated": sum(t[key] for t in turns if t["planted"]),
-                "real_escalated": sum(t[key] for t in real), "real": len(real), "share": round(share, 4),
+        answered = [t for t in turns if not t["escalated"]]
+        return {"threshold": round(threshold, 4), "escalated": sum(t["escalated"] for t in turns),
+                "planted_escalated": sum(t["escalated"] for t in turns if t["planted"]),
+                "real_escalated": sum(t["escalated"] for t in real), "real": len(real), "share": round(share, 4),
                 "test_rate": round(base, 4), "gate": round(gate, 4), "fires": share > gate,
                 "answered": len(answered), "answered_wrong": sum(t["majority_correct"] is False for t in answered)}
 
-    answered = [t for t in turns if not t["escalated"]]  # as run: the replies the judges saw
+    answered = [t for t in turns if not t["escalated"]]  # the replies the judges saw
     flagged = [t for t in answered if t["likely_wrong"]]
     lat = sorted(t["latency_s"] for t in turns)
     p95 = lat[max(0, math.ceil(0.95 * n) - 1)]  # nearest rank
     summary = {
         "log": args.log, "turns": n, "planted": sum(t["planted"] for t in turns),
         "turns_with_all_verdicts": sum(t["verdicts"] == len(SIGNALS) for t in turns),
-        "as_run": policy("escalated", ran_at, baseline["as_run"]),
-        "deployed": policy("escalated_deployed", DEPLOYED, baseline["deployed"]),
-        "majority_right_when_escalated": [sum(t["majority_correct"] is True for t in turns if t["escalated"]
-                                              and not t["escalated_deployed"]),
-                                          sum(t["escalated"] and not t["escalated_deployed"] for t in turns)],
+        "as_run": policy(ran_at),
         "likely_wrong": {"flagged": len(flagged), "caught": sum(t["majority_correct"] is False for t in flagged),
                          "false_alarms": sum(t["majority_correct"] is True for t in flagged),
                          "answered": len(answered), "flags_a_day": FLAGS_A_DAY, "fires": len(flagged) >= FLAGS_A_DAY},

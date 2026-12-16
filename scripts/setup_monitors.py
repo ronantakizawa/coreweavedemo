@@ -18,8 +18,8 @@ What runs where:
   trace (zero scorer calls). Each signal is filtered to agent ja-sql-analyst: the judges' own model calls are root
   spans of another agent (Weave Chat Playground), and would otherwise be scored too.
 - Monitor "monitor-likely-wrong" (quality, Traces side): after each production draft_answer call, the same judge
-  definition scores the draft. The verdict is stored on the call as feedback (wandb.runnable.likely-wrong), next to
-  the 年度 guardrail's (wandb.runnable.CalendarGuardrail). This is the judge the calibration below measured.
+  definition scores the draft. The verdict is stored on the call as feedback (wandb.runnable.likely-wrong). This is
+  the judge the calibration below measured.
 - No judge where none is needed: failed turns and turn latency come from the turn spans, empty-reply retries from the
   agent's own counters (signals_check.py), and the W&B Automations gate the evaluation runs (setup_alerts.py).
 
@@ -27,10 +27,10 @@ Thresholds. Signals have no threshold setting, so these are the operating rules;
 - likely-wrong: any flag on an answered question opens its trace for review; 2 or more in a day means something
   changed (new question types, a model or provider change, a data change). The judge raised 0 false alarms on 329
   correct answers (below 1% at 95% confidence), so a flag is rarely noise; it caught 4 of 22 wrong answers, so it is
-  a net under the vote and the guardrail, not a replacement.
+  a net under the vote, not a replacement.
 - escalated: the day's escalated share above the test baseline + 2 standard errors, the Automations' method (deployed
-  configuration: 1.1% on the factory test, gate 3% at 117 questions). Each 1% escalated costs about ¥30,000 a month in
-  analyst time (business_assumptions.json).
+  configuration, answering when all 3 samples agree: 17.1% on the factory test, gate 25% at 117 questions). Each 1%
+  escalated costs about ¥30,000 a month in analyst time (business_assumptions.json).
 - Response Quality: no threshold until it separates correct from wrong answers, which signals_check.py measures.
 - Failed turns: any (0 API errors in 32 evaluation runs). p95 turn latency: above 25 s (evaluation p95 10.5-16.7 s).
 
@@ -40,8 +40,7 @@ what it catches and how often it cries wolf. Calibration on Dec 12, 2026 (result
 - gpt-oss-120b as the judge was unusable: even with the glossary and the full drafts it flagged 27% of the fine-tuned
   27B's correct answers (it misreads fiscal quarters), and 52 of its 351 verdicts came back garbled or empty.
 - DeepSeek-V4.1-Flash (and Qwen3.8-27B, at ~10x the cost): 0 false alarms on 329 correct answers, but it catches few
-  wrong ones: 4 of 22, and 1 of the 5 wrong answers that went out automatically (the vote and the guardrail had
-  already escalated the rest).
+  wrong ones: 4 of 22, and 1 of the 5 wrong answers the agent sent (the vote had already escalated the rest).
 Hence the likely-wrong threshold above. First production check of the monitor (32 simulated questions, Dec 12): one
 flag, on a planted unanswerable question (the answer "0" came from counting rows, not summing defects).
 
@@ -114,8 +113,8 @@ SIGNALS = {
     # the business error rate: a question handed to an analyst (each 1% costs about ¥30,000 a month)
     "escalated": TURN + (
         "Tag the turn 'escalated' if the reply does not answer the question and instead says the assistant will "
-        "check with a person (担当者に確認します), for example because its answers disagreed or the period it "
-        "queried may not match the question.\n\n") + tag_format("escalated"),
+        "check with a person (担当者に確認します), for example because its answers disagreed.\n\n")
+        + tag_format("escalated"),
     # generic quality with no domain rules, like Weave's Response Quality preset: kept to compare with likely-wrong
     "response-quality": TURN + (
         "Rate how well the reply answers the question: 1.0 answers exactly what was asked, clearly; 0.0 is wrong, "

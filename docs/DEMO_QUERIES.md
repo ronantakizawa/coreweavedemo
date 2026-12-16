@@ -32,7 +32,7 @@ on the PATH (Anaconda's 3.41) misaligns Japanese columns.
 
 Console settings for 1a to 1c: model **gpt-oss-120b** (`CONSOLE_MODEL` in `.env` picks the one it starts on) or
 **sft-qwen38-27b** (the fine-tuned 27B); the rest as the console starts: 3 samples, *Answer when* **all samples
-agree**, 年度 guardrail **mismatch**, the glossary **on**.
+agree**, the glossary **on**.
 
 ## 1. Questions for the agent
 
@@ -72,19 +72,19 @@ On screen: the reply 「この質問は自動回答の確信度が低いため�
 The agent counts an answer with no usable SQL as low confidence, so the banner's wording fits disagreement better than
 a question with no data: say so if you show it. Both models escalated it in the Dec 16 test.
 
-### 1d. The 年度 guardrail catching a confident wrong answer
+### 1d. Without the glossary: a confident wrong answer
 
-Model **gpt-oss-120b**, glossary **off**:
+Model **gpt-oss-120b**, glossary **off**, then **on**:
 
 | # | Question | Right answer (January to March 2026) | The misread (October to December 2025) |
 |---|---|---|---|
 | 11 | 2025年度第4四半期の大阪工場の原因別の設備停止時間（分）の合計は？ | 品質異常 160, 段取り替え 246, 設備故障 521 | 材料不足 631, 段取り替え 1,116, 設備故障 246 |
 
 In the stored run without the glossary (`results/gpt-oss-120b-n3_t0.jsonl`), all 3 samples read Q4 as October to
-December 2025 and agreed, so the vote alone would have sent the wrong answer. The guardrail saw that the SQL's dates
-don't match the question's period and escalated it. On screen: the reply 「質問の期間（年度・上期・四半期など）と集計した期間が一致しない可能性があるため、担当者に確認します。」 and the banner
-**Handed to an analyst** with the reason "the SQL's date range doesn't match the period the question names (年度 guardrail)". Sampling varies, so it may come out right on
-the day; the console's guardrail panel shows both periods either way.
+December 2025 and agreed, so the agent answers, and the answer is wrong: the vote can't catch a misreading every
+sample shares. With the glossary on, it read Q4 as January to March 2026, all 3 samples agreeing, in 2 of its 3 stored
+runs (`results/gpt-oss-120b-glossary-n3_t*.jsonl`); in the third the samples split and the question went to an
+analyst. Sampling varies, so it may come out differently on the day.
 
 ## 2. SQL to run on the database directly
 
@@ -117,7 +117,7 @@ WHERE f.工場名 = '福岡工場';
 ```
 
 The 福岡工場 made 50,186 in 2025年度 and 50,087 in 2025年. Reading 年度 as the calendar year gives a number that
-looks right and is wrong, which is why the guardrail checks the SQL's dates rather than the answer.
+looks right and is wrong, which is why the glossary in the agent's prompt spells out what 年度 means.
 
 ### The defect rate by plant, 2025年度
 

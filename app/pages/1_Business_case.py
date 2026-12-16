@@ -1,14 +1,13 @@
 """Business case: the CFO's what-if page.
 
 Move the business assumptions and see, from the factory-test evaluations on W&B Inference in results/ (the ones the
-W&B Report shows): each configuration's monthly saving (repeated runs averaged, the confidence threshold re-chosen for
-the wrong-answer limit you set) and the recommended configuration. Same math as the W&B Report (ja_sql.business), so
-the two always agree.
+W&B Report shows): each configuration's accuracy, the questions handed to an analyst, the wrong answers sent and the
+monthly saving (repeated runs averaged), and the configuration that saves the most. Same math as the W&B Report
+(ja_sql.business), so the two always agree.
 
 How it works: Streamlit runs the page again on every slider move. For each configuration and each of its runs,
-summarize() picks the confidence threshold with the most safe automation under the wrong-answer limit and prices it
-with the sidebar's assumptions; the table shows the mean over the runs. The recommendation is the configuration with
-the highest mean saving among those that meet the limit in every run, as in the report.
+summarize() applies the answer rule (the agent answers when all 3 samples agree, or a majority if you pick it) and
+prices the result with the sidebar's assumptions; the table shows the mean over the runs.
 
 Run with the console: make demo (this page appears in the sidebar).
 (Streamlit lists each file in app/pages/ in the sidebar; the 1_ prefix sets the order.) Needs the evaluation results
@@ -73,54 +72,49 @@ a["analyst_yen_per_hour"] = sb.slider("Analyst cost (¥ per hour)", 2_000, 20_00
 a["cost_per_wrong_answer_yen"] = sb.select_slider(
     "Cost of one wrong number reaching a manager (¥)", options=[0, 10_000, 50_000, 100_000, 500_000, 1_000_000],
     value=base["cost_per_wrong_answer_yen"], format_func=lambda x: f"¥{x:,}")
-a["max_wrong_rate"] = sb.select_slider("Wrong answers the customer accepts", options=[0.0, 0.005, 0.01, 0.02, 0.05],
-                                       value=base["max_wrong_rate"], format_func=lambda x: f"{x:.1%}")
+# the agent's answer rule, as in the console: 1.0 = all 3 samples agree (the report's rule), 0.6 = 2 of 3
+threshold = 1.0 if sb.radio("Answer when", ["all samples agree", "a majority agrees"]) == "all samples agree" else 0.6
 
 evals = evaluations()
 if not evals:
     st.info("No evaluations in results/ yet: run scripts/run_eval.py first.")
     st.stop()  # ends this run of the page here
 
-# One table row per configuration: each run scored with the current assumptions (guardrail on, summarize()'s
-# default), then averaged over the runs
+# One table row per configuration: each run scored with the current assumptions and answer rule, then averaged over
+# the runs
 rows = []
 for cfg, trials in evals.items():
-    s = [summarize(recs, a) for recs in trials]
+    s = [summarize(recs, a, threshold) for recs in trials]
     avg = lambda f: sum(f(x) for x in s) / len(s)  # noqa: E731  (the mean of one measure over the runs)
-    # Safe automation, Wrong, Escalated: shares of all questions (answered and right, answered and wrong, analyst)
+    # Accuracy: correct answers among all questions. Sent to an analyst and Wrong answers sent: shares of all questions
     rows.append({"configuration": cfg, "Configuration": NAMES[cfg], "Runs": len(s),
-                 "Safe automation": avg(lambda x: x["chosen"]["automation_rate"]),
-                 "Wrong": avg(lambda x: x["chosen"]["wrong_rate"]),
-                 "Escalated": avg(lambda x: x["chosen"]["escalation_rate"]),
+                 "Accuracy": avg(lambda x: x["outcome"]["accuracy"]),
+                 "Sent to an analyst": avg(lambda x: x["outcome"]["escalation_rate"]),
+                 "Wrong answers sent": avg(lambda x: x["outcome"]["wrong_rate"]),
                  "AI cost a month": avg(lambda x: x["value"]["ai_cost_yen"] or 0),  # None (no price) counts as 0
                  "Monthly saving": avg(lambda x: x["value"]["monthly_saving_yen"]),
-                 "Analyst hours saved": avg(lambda x: x["value"]["analyst_hours_saved"]),
-                 # deployable only when every run stays under the limit
-                 "Meets the limit": all(x["chosen"]["meets_target"] for x in s)})
-# Highest saving first; the recommendation is the first that meets the limit
+                 "Analyst hours saved": avg(lambda x: x["value"]["analyst_hours_saved"])})
+# Highest saving first: the first is the recommendation
 rows.sort(key=lambda r: -r["Monthly saving"])
-ok = [r for r in rows if r["Meets the limit"]]
-best = ok[0] if ok else None
+best = rows[0]
 
-if best:
-    st.subheader(f"Deploy: {best['Configuration']}")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Monthly saving after AI cost", yen(best["Monthly saving"]))
-    c2.metric("Answered automatically and correctly", f"{best['Safe automation']:.1%}")
-    c3.metric("Sent to an analyst", f"{best['Escalated']:.1%}")
-    c4.metric("Analyst hours saved a month", f"{best['Analyst hours saved']:,.0f}")
-else:
-    st.warning(f"No configuration keeps wrong answers under {a['max_wrong_rate']:.1%}: every question goes to an analyst.")
+st.subheader(f"Deploy: {best['Configuration']}")
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Monthly saving after AI cost", yen(best["Monthly saving"]))
+c2.metric("Accuracy", f"{best['Accuracy']:.1%}")
+c3.metric("Sent to an analyst", f"{best['Sent to an analyst']:.1%}")
+c4.metric("Analyst hours saved a month", f"{best['Analyst hours saved']:,.0f}")
 
 # Every configuration, without the raw configuration name; column_config shows shares as percentages and yen amounts
 # with separators
 st.dataframe(
     [{k: v for k, v in r.items() if k != "configuration"} for r in rows],
     hide_index=True, width="stretch",
-    column_config={"Safe automation": st.column_config.NumberColumn(format="percent"),
-                   "Wrong": st.column_config.NumberColumn(format="percent"),
-                   "Escalated": st.column_config.NumberColumn(format="percent"),
+    column_config={"Accuracy": st.column_config.NumberColumn(format="percent"),
+                   "Sent to an analyst": st.column_config.NumberColumn(format="percent"),
+                   "Wrong answers sent": st.column_config.NumberColumn(format="percent"),
                    "AI cost a month": st.column_config.NumberColumn(format="¥%,.0f"),
                    "Monthly saving": st.column_config.NumberColumn(format="¥%,.0f"),
                    "Analyst hours saved": st.column_config.NumberColumn(format="%,.0f")})
-st.caption("A configuration that misses the limit escalates every question, so its saving is about zero or negative.")
+st.caption("Every question sent to an analyst costs analyst time as today, and every wrong answer sent costs the "
+           "wrong-answer cost: a stricter answer rule trades one for the other.")

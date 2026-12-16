@@ -1,6 +1,6 @@
 """Fine-tune a cheap "student" model with Serverless SFT (OpenPipe ART on CoreWeave's managed GPUs).
 
-Business goal: match a large model's safe automation rate at a fraction of the cost per answer.
+Business goal: match a large model's accuracy at a fraction of the cost per answer.
 The default student is Qwen3.8-27B; Serverless Training fixes its LoRA rank at 8, the rank the local run
 used. Training runs on Forge's Serverless Training API (models.WANDB_TRAINING) and bills to the W&B
 Training allowance.

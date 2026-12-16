@@ -3,8 +3,7 @@
 For each question the viewer sees:
   - the agent's tool calls (list_tables -> get_schema -> run_sql), the final SQL and its result table
   - confidence: how many of the n sampled runs returned the same result
-  - the 年度 guardrail: the period the question names vs the date range the SQL covers, and its verdict
-  - the decision: answered automatically, or 担当者に確認します (handed to an analyst), with the reason
+  - the decision: answered, or 担当者に確認します (handed to an analyst), with the reason
   - ground truth for questions built from the menus (correct or wrong, and the failure type)
   - cost and latency, a link to the exact Weave trace, and 👍/👎 written onto that trace as feedback
 
@@ -13,7 +12,7 @@ and the Agent Lens tags (likely-wrong, escalated) can score it.
 
 Every model runs on W&B Inference, as in the W&B Report: by default the fine-tuned Qwen3.8-27B (its LoRA served by
 its W&B artifact name, thinking off as in the evaluations). The model samples n answers; it answers when enough of
-them agree and the 年度 guardrail passes, otherwise an analyst does. Needs WANDB_API_KEY and WANDB_ENTITY in .env and
+them agree, otherwise an analyst does. Needs WANDB_API_KEY and WANDB_ENTITY in .env and
 W&B Inference credits; a question costs about $0.008 with the 27B and $0.0008 with gpt-oss-120b (3 samples).
 The LoRA lives in the author's W&B project: with another account, pick gpt-oss-120b in the sidebar (or start with
 CONSOLE_MODEL=gpt-oss-120b), or serve your own LoRA as the `trained` preset (TRAINED_MODEL, src/ja_sql/models.py).
@@ -44,7 +43,6 @@ import weave  # noqa: E402
 from weave.conversation import Message  # noqa: E402
 
 import ja_sql.agent as A  # noqa: E402
-from ja_sql.calendar_guard import calendar_check  # noqa: E402
 from ja_sql.models import WANDB_INFERENCE, load_prices, presets, price_for  # noqa: E402
 from ja_sql.questions import enumerate_questions  # noqa: E402
 from ja_sql.scorers import execution_accuracy  # noqa: E402
@@ -60,8 +58,7 @@ METRICS = {"qty": "production volume (生産数)", "bad": "defects (不良数)"}
 QUARTERS = {1: "Q1 (Apr–Jun)", 2: "Q2 (Jul–Sep)", 3: "Q3 (Oct–Dec)", 4: "Q4 (Jan–Mar of the next year)"}
 HALVES = {"上期": "first half (Apr–Sep)", "下期": "second half (Oct–Mar)"}
 # The escalation reasons agent.decide() sets, in English for the "Handed to an analyst" banner
-REASONS = {"low_confidence": "the sampled answers disagreed, so confidence is too low",
-           "calendar_guard": "the SQL's date range doesn't match the period the question names (年度 guardrail)"}
+REASONS = {"low_confidence": "the sampled answers disagreed, so confidence is too low"}
 # The report's models, first in the menus: the fine-tuned 27B, gpt-oss-120b, the same 27B untrained
 FEATURED = ["sft-qwen38-27b", "gpt-oss-120b", "qwen3.8-27b"]
 # The question types of the first menu; builder() picks the branch by how the label starts
@@ -162,8 +159,7 @@ async def ask(question: str, route: dict) -> tuple[dict, object]:
     """One turn of the console's Weave conversation. Returns (result, the draft call): the call is what the trace
     link opens and the feedback buttons write on."""
     # The policy. agent_spans: every model call and tool call becomes a span of this turn.
-    kw = {"threshold": route["threshold"], "guard": route["guard"], "n": route["n"], "glossary": route["glossary"],
-          "agent_spans": True}
+    kw = {"threshold": route["threshold"], "n": route["n"], "glossary": route["glossary"], "agent_spans": True}
     # The same conversation_id all session long: the Agents view shows the session's questions as one conversation.
     # traffic=production on every call of this question: the Weave monitors' filter (scripts/setup_monitors.py).
     with weave.attributes({"traffic": "production"}), \
@@ -173,11 +169,10 @@ async def ask(question: str, route: dict) -> tuple[dict, object]:
         with weave.start_turn(user_message=question, model=route["label"], agent_name=AGENT,
                               system_instructions=[A.SYSTEM]) as turn:
             try:
-                result, call = await A.guarded_answer(question, DB, **kw, **model_args(route["cfg"]))
+                result, call = await A.answer_question(question, DB, **kw, **model_args(route["cfg"]))
                 # Custom attributes on the turn span, as in scripts/simulate_traffic.py: Signals and Agent Lens tags
                 # can read them and dashboards can filter on them; ja_sql.source marks the console's turns
                 turn.set_attributes({"ja_sql.escalated": result["escalated"], "ja_sql.confidence": result["confidence"],
-                                     "ja_sql.guard_verdict": result.get("guard_verdict", "n/a"),
                                      "ja_sql.escalation_reason": result.get("escalation_reason") or "none",
                                      "ja_sql.source": "console"})
                 # the reply the manager gets (the answer or the escalation message) as the turn's output
@@ -210,9 +205,9 @@ def cost_usd(result: dict) -> float | None:
 
 
 def render(entry: dict) -> None:
-    """Draw one answer: the decision, five headline numbers, then what the manager receives (left) and how the agent
+    """Draw one answer: the decision, four headline numbers, then what the manager receives (left) and how the agent
     got there (right)."""
-    r, q, gold = entry["result"], entry["question"], entry["gold"]
+    r, gold = entry["result"], entry["gold"]
     n = entry["route"]["n"]
     # confidence is the share of the n samples in the winning group: back to a count, for "k/n agree"
     agree = round(r.get("confidence", 0.0) * n)
@@ -220,20 +215,17 @@ def render(entry: dict) -> None:
         # no reason at all means no draft produced SQL, hence the default text
         st.warning(f"**Handed to an analyst** (担当者に確認します): {REASONS.get(r.get('escalation_reason'), 'no usable SQL')}.")
     else:
-        st.success("**Answered automatically.**")
+        st.success("**Answered.**")
 
-    # Checked again on the final SQL for the date ranges; the result itself keeps only the verdict
-    check = calendar_check(q, r.get("sql"))
-    m = st.columns(5)
+    m = st.columns(4)
     m[0].metric("Confidence", f"{agree}/{n} agree")
-    m[1].metric("年度 guardrail", check["verdict"])
-    m[2].metric("Latency", f"{entry['latency']:.1f} s")
+    m[1].metric("Latency", f"{entry['latency']:.1f} s")
     usd = entry["cost"]
-    m[3].metric("Cost / question", "-" if usd is None else f"${usd:.4f}")
+    m[2].metric("Cost / question", "-" if usd is None else f"${usd:.4f}")
     if gold:  # only for a menu question asked unchanged (main() scores it)
-        m[4].metric("Ground truth", "✅ correct" if gold["correct"] else f"❌ {gold['failure_type']}")
+        m[3].metric("Ground truth", "✅ correct" if gold["correct"] else f"❌ {gold['failure_type']}")
     else:
-        m[4].metric("Ground truth", "n/a (free text)")
+        m[3].metric("Ground truth", "n/a (free text)")
 
     left, right = st.columns([3, 2])
     with left:
@@ -251,11 +243,6 @@ def render(entry: dict) -> None:
             if not err and rows:
                 st.dataframe([dict(zip(cols, row)) for row in rows[:20]], width="stretch")
     with right:
-        st.markdown("**年度 guardrail**")
-        exp, found = check.get("expected"), check.get("found")
-        st.write(f"Question means: `{exp[0]} → {exp[1]}`" if exp else "Question names no period.")
-        st.write(f"SQL covers: `{found[0]} → {found[1]}`" if found else "SQL has no readable date bounds.")
-        st.caption(f"Verdict: {check['verdict']}" + (f" ({check['reason']})" if check.get("reason") else ""))
         with st.expander(f"Agent steps ({len(r.get('tool_log', []))} tool calls in the chosen sample)", expanded=True):
             # The tool calls of the sample shown (one from the winning group). recovered: a call the model wrote as
             # text, read back by agent.recover_tool_calls
@@ -272,8 +259,8 @@ def render(entry: dict) -> None:
 
 
 def sidebar_route() -> dict:
-    """The sidebar: the model, and the answer policy. Returns the route ask() runs: the preset, n, threshold, guard
-    mode, glossary, and a label for the trace."""
+    """The sidebar: the model, and the answer policy. Returns the route ask() runs: the preset, n, threshold, glossary,
+    and a label for the trace."""
     ps = presets()
     names = menu(ps)
     sb = st.sidebar
@@ -287,20 +274,17 @@ def sidebar_route() -> dict:
     n = sb.select_slider("Samples per question (confidence)", [1, 3, 5], value=3)
     # 0.6 = a majority: 2 of 3, or 3 of 5
     threshold = 1.0 if sb.radio("Answer when", ["all samples agree", "a majority agrees"]) == "all samples agree" else 0.6
-    # mismatch: escalate when the SQL's period differs from the question's; strict: also when the SQL's dates can't
-    # be read; off: never escalate for the period (the verdict still shows)
-    guard = sb.selectbox("年度 guardrail", ["mismatch", "strict", "off"])
     # agent.GLOSSARY: the business-calendar rules (年度, 上期/下期, 四半期, 令和) added to the system prompt
     glossary = sb.checkbox("Business-calendar glossary in the prompt", value=True)
     # cfg is the preset itself: ask() turns it into model arguments
-    return {"cfg": ps[model], "label": model, "n": n, "threshold": threshold, "guard": guard, "glossary": glossary}
+    return {"cfg": ps[model], "label": model, "n": n, "threshold": threshold, "glossary": glossary}
 
 
 def main() -> None:
     """Draw the page; on a click, ask the question and keep the answer in the session's history."""
     st.title("📊 Plant analytics assistant")
-    st.caption("Japanese business questions answered from the factory database: answered automatically when confident "
-               "and the 年度 guardrail passes, otherwise handed to an analyst. Every question is traced in Weave.")
+    st.caption("Japanese business questions answered from the factory database: answered when the sampled answers "
+               "agree, otherwise handed to an analyst. Every question is traced in Weave.")
     # W&B Inference needs the key, and bills a team/project (a bare project name is refused): stop here with what's
     # missing rather than at the first question. Offline (the tests) needs neither.
     missing = [v for v in ("WANDB_API_KEY", "WANDB_ENTITY") if not os.environ.get(v)]
@@ -325,7 +309,7 @@ def main() -> None:
     # True only in the rerun the click starts: the answer goes into history, so later reruns still show it
     if st.button("Ask the assistant", type="primary", disabled=not question.strip()):
         t0 = time.monotonic()
-        with st.spinner(f"{route['label']}: {route['n']} samples, tool calls, guardrail…"):
+        with st.spinner(f"{route['label']}: {route['n']} samples, tool calls…"):
             try:
                 # the agent is async (the samples run in parallel): run it to the end here
                 result, call = asyncio.run(ask(question.strip(), route))
@@ -368,7 +352,6 @@ def main() -> None:
             "question": e["question"][:40], "model": e["route"]["label"],
             "decision": "escalated" if e["result"]["escalated"] else "answered",
             "confidence": f"{round(e['result'].get('confidence', 0) * e['route']['n'])}/{e['route']['n']}",
-            "guardrail": e["result"].get("guard_verdict", "n/a"),
             "ground truth": "-" if not e["gold"] else ("correct" if e["gold"]["correct"] else e["gold"]["failure_type"]),
             "latency_s": round(e["latency"], 1), "cost_usd": None if e["cost"] is None else round(e["cost"], 5),
         } for e in st.session_state.history], width="stretch")

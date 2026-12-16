@@ -5,7 +5,7 @@
 # bill. Each session reports the plan's usage to $TMPDIR/ja-sql-claude-code/plan_usage.json (the share used of the
 # 5-hour and 7-day windows), so a long run can be watched and stopped in time.
 #
-# What it runs (3 samples a question, glossary on, guardrail mismatch: the open models' flags):
+# What it runs (3 samples a question, glossary on: the open models' flags):
 #   factory_eval (117 questions), 3 runs, and 1 run without the glossary (as gpt-oss-120b's: what the glossary adds);
 #   then the lenient rescoring of the factory runs of Haiku and of the open configurations it is compared with, and the
 #   paired tests, strict and lenient.

@@ -5,22 +5,22 @@ about two standard errors from the mean, so normal run-to-run noise doesn't fire
 
   deployed configuration (gpt-oss-120b + glossary), 3 runs of 117 questions:
     accuracy 98.3-99.1% (mean 98.6%, SE 1.1 points)       -> alert below 96%
-    escalation 0.9-1.7% (mean 1.1%, SE 1.0 point)          -> alert above 3% (4 or more of 117)
-    年度 guardrail blocked 0, 0 and 2 answers                -> alert above 2
+    escalation 13.7-22.2% (mean 17.1%, SE 3.5 points)      -> alert above 25% (30 or more of 117)
     p95 answer latency 10.5-16.7 s (6 concurrent requests)  -> alert above 25 s
   every evaluation: 0 API errors in 32 runs                 -> alert on any
   LLM judge (gpt-oss-120b) precision 0.60-0.78 (3 runs)     -> alert below 0.40
   any run that fails                                        -> diagnose it
 
 SE above is the binomial standard error of one 117-question run, sqrt(p(1 - p) / 117): for accuracy
-sqrt(0.986 x 0.014 / 117) = 1.1 points, and 98.6% - 2 x 1.1 = 96.4%; for escalation 1.1% + 2 x 1.0 = 3.1%. From the
-edge of the range: (98.3 - 96) / 1.1 = 2.1 and (3 - 1.7) / 1.0 = 1.3 standard errors. The judge's precision rests on
+sqrt(0.986 x 0.014 / 117) = 1.1 points, and 98.6% - 2 x 1.1 = 96.4%; for escalation (the questions where the 3 samples
+don't all agree) sqrt(0.171 x 0.829 / 117) = 3.5 points, and 17.1% + 2 x 3.5 = 24.1%, rounded up to 25%. From the edge
+of the range: (98.3 - 96) / 1.1 = 2.1 and (25 - 22.2) / 3.5 = 0.8 standard errors. The judge's precision rests on
 9 or 10 flagged answers a run (SE about 0.15), so its gate is set wider.
 
 An automation is an event in this project (a run's metric meets a condition, or a run fails) and an action; the metric
 gates also filter on the run name. The metrics are summary keys run_eval.py logs on every evaluation run (accuracy,
-biz/escalation_rate, guard/blocked, latency_p95_s, api_errors, judge_precision). That makes 7 automations: 6 metric
-gates and the failed-run alert.
+biz/escalation_rate, latency_p95_s, api_errors, judge_precision). That makes 6 automations: 5 metric gates and the
+failed-run alert.
 
 The action is ARIA (W&B's assistant) with a prompt that says what fired, the baseline, and what to compare. Slack
 (SendNotification) needs a Slack integration on the team; add one and switch the action when it exists.
@@ -39,7 +39,7 @@ DEPLOYED = "gpt-oss-120b-glossary-n3-t"
 # the context every ARIA prompt starts with: the project, the test set and the deployed configuration
 BASE = (f"Project {ENTITY}/{PROJECT}: a Japanese text-to-SQL assistant evaluated on 117 held-out factory questions "
         "(3 sampled answers per question, every model served by W&B Inference; the deployed configuration is "
-        "gpt-oss-120b with the business-calendar glossary and the 年度 guardrail). A re-run keeps its run name: "
+        "gpt-oss-120b with the business-calendar glossary). A re-run keeps its run name: "
         "compare with the newest run of each name. ")
 FAILED_RUN = "runs: failed run"  # the one automation on a run's state; alerts() makes the metric gates
 
@@ -64,20 +64,13 @@ def alerts():
          "the config (model, glossary, git). Say which categories dropped, whether the cause looks like the model, "
          "the prompt or the data, and what to check first."),
         ("deploy-gate: escalations",
-         "Deployed configuration sends more than 3% of questions to an analyst (baseline 0.9-1.7%).",
-         deployed & (RunEvent.metric("biz/escalation_rate") > 0.03),
-         BASE + "An evaluation run of the deployed configuration escalated more than 3% of questions to an analyst "
-         "(baseline 1.1%, range 0.9-1.7%: 1 or 2 of 117). Each escalation costs about 30 minutes of analyst time. "
-         "Compare confidence and escalation_reason in the per_question table with the baseline runs: did agreement "
-         "between the 3 samples drop (low_confidence), or did the 年度 guardrail block more (calendar_guard)? Name "
-         "the question categories that newly escalate and suggest the next step."),
-        ("deploy-gate: guardrail blocks",
-         "The 年度 guardrail blocked more than 2 answers of the deployed configuration (baseline 0, 0 and 2).",
-         deployed & (RunEvent.metric("guard/blocked") > 2),
-         BASE + "The 年度 guardrail blocked more than 2 confident answers of the deployed configuration, which had 0, 0 "
-         "and 2 blocked in its 3 baseline runs. List the blocked questions (per_question rows whose guard_verdict is "
-         "mismatch) with the date range of their SQL against the period in the question, and check whether the "
-         "glossary, the model or the code changed (config model, glossary, git)."),
+         "Deployed configuration sends more than 25% of questions to an analyst (baseline 13.7-22.2%).",
+         deployed & (RunEvent.metric("biz/escalation_rate") > 0.25),
+         BASE + "An evaluation run of the deployed configuration escalated more than 25% of questions to an analyst "
+         "(baseline 17.1%, range 13.7-22.2%: 16 to 26 of 117); a question is escalated when its 3 sampled answers "
+         "don't all agree. Each escalation costs about 30 minutes of analyst time. Compare confidence in the "
+         "per_question table with the baseline runs: which question categories newly split, and is it the model, "
+         "the prompt or the data (config model, glossary, git)? Suggest the next step."),
         ("deploy-gate: p95 latency",
          "Deployed configuration's p95 answer latency is above 25 s (baseline 10.5-16.7 s).",
          deployed & (RunEvent.metric("latency_p95_s") > 25),

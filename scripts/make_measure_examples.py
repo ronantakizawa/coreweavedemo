@@ -54,7 +54,7 @@ def period(y: int, fiscal: bool) -> tuple[str, str]:
 
 
 def gold(table: str, col: str, date: str, lo: str, hi: str) -> str:
-    """The gold query: the measure's total over the period, with day bounds (the style the 年度 guardrail reads)."""
+    """The gold query: the measure's total over the period, with day bounds (its first and last day)."""
     return f'SELECT SUM("{col}") FROM "{table}" WHERE "{date}" BETWEEN \'{lo}\' AND \'{hi}\''
 
 

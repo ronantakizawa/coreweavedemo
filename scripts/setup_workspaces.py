@@ -1,7 +1,7 @@
 """Saved workspace views for the demo: one per act, each with its own run set and grouping.
 
   Demo 1 - Deploy decision     the factory-test evaluation runs on W&B Inference, grouped by configuration
-                               (preset + glossary): business outcome, 年度 guardrail, health (latency, errors, judge)
+                               (preset + glossary): business outcome, health (latency, errors, judge)
   Demo 2 - Training the fine-tuned model
                                the fine-tuned model's training run on CoreWeave Serverless SFT (the report shows one
                                model and one run): loss, learning rate, grad norm, throughput, memory, GPU metrics
@@ -59,18 +59,11 @@ def views() -> list:
                                           groupby=[expr.Config("preset"), expr.Config("glossary")]),
         sections=[
             ws.Section(name="Business outcome (mean of repeated runs)", is_open=True, panels=[
-                wr.BarPlot(title="Safe automation / wrong / escalated",
-                           metrics=["biz/automation_rate", "biz/wrong_rate", "biz/escalation_rate"]),
-                wr.BarPlot(title="Monthly saving after AI cost (¥)", metrics=["biz/monthly_saving_yen"]),
-                wr.ScatterPlot(title="Cost per question vs safe automation", x="biz/usd_per_question",
-                               y="biz/automation_rate"),
                 wr.BarPlot(title="Execution accuracy", metrics=["accuracy"]),
-            ]),
-            ws.Section(name="年度 guardrail", is_open=True, panels=[
-                wr.BarPlot(title="Safe automation: confidence only vs with guardrail",
-                           metrics=["biz_noguard/automation_rate", "biz/automation_rate"]),
-                wr.BarPlot(title="What the guardrail did",
-                           metrics=["guard/prevented", "guard/false_alarms", "guard/missed"]),
+                wr.BarPlot(title="Handed to an analyst / wrong answers sent",
+                           metrics=["biz/escalation_rate", "biz/wrong_rate"]),
+                wr.BarPlot(title="Monthly saving after AI cost (¥)", metrics=["biz/monthly_saving_yen"]),
+                wr.ScatterPlot(title="Cost per question vs accuracy", x="biz/usd_per_question", y="accuracy"),
             ]),
             ws.Section(name="Health: latency, errors, judge", is_open=True, panels=[
                 wr.BarPlot(title="p95 answer latency (s)", metrics=["latency_p95_s"]),

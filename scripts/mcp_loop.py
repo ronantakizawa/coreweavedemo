@@ -2,17 +2,15 @@
 .mcp.json), answered with the same MCP tool calls the agent makes, so the loop can be checked before the demo and
 replayed if the live agent is slow.
 
-  1. Which configuration should we deploy?      query_wandb_tool           (factory-test runs, business metrics)
-  2. Why does the fine-tuned model automate     query_wandb_tool           (each run's confidence threshold)
-     less than gpt-oss-120b?                     count_weave_traces_tool    (its evaluation: split and wrong answers)
+  1. Which configuration should we deploy?      query_wandb_tool           (factory-test runs: accuracy and cost)
+  2. Where does the fine-tuned model go wrong?  count_weave_traces_tool    (its evaluation: split and wrong answers)
                                                  query_weave_traces_tool    (an example)
   3. Did training look healthy?                  diagnose_run_tool          (the Serverless SFT run)
   4. What next?                                  a proposal from the numbers above
 
 Live, ask Claude Code (W&B MCP connected), for example:
   "In <entity>/ja-text2sql, compare the factory-test evaluation runs by configuration and tell me which one to deploy."
-  "Why does sft-qwen38-27b automate fewer questions than gpt-oss-120b? Look at its Weave evaluation
-   sft-qwen38-27b-glossary-n3-t0."
+  "Where does sft-qwen38-27b go wrong? Look at its Weave evaluation sft-qwen38-27b-glossary-n3-t0."
   "Was its training run ja-sql-qwen38-27b healthy? Then propose the next experiment."
 
 The recorded output of a run is in docs/mcp_loop_output.txt. The client below speaks MCP's streamable HTTP transport
@@ -107,31 +105,29 @@ def main() -> None:
     served = sorted(presets(local=False))
     items = m.call("query_wandb_tool", **scope, resource="runs", limit=100,
                    filters={"jobType": "eval", "config.split": "factory_eval", "config.preset": {"$in": served}},
-                   summary_keys=["accuracy", "biz/automation_rate", "biz/escalation_rate", "biz/threshold",
-                                 "biz/usd_per_question"],
+                   summary_keys=["accuracy", "biz/usd_per_question"],
                    config_keys=["preset", "glossary"])["items"]
     by = defaultdict(list)
     for r in sorted(newest_per_name(items), key=lambda r: r["display_name"]):  # t0, t1, t2 in order
         # a configuration is a model preset with the glossary on or off; its repeated runs group together
         by[(r["config"]["preset"], r["config"]["glossary"])].append(r)
     mean = lambda rs, k: sum(r["summary"][k] for r in rs) / len(rs)  # noqa: E731  (a metric's mean over the runs)
-    # best first by mean safe automation, which run_eval.py measured within the wrong-answer limit
-    rows = sorted(by.items(), key=lambda kv: -mean(kv[1], "biz/automation_rate"))
-    print(f"   {'configuration':34s} runs  accuracy  safe automation  escalated  $/question")
+    # best first by mean accuracy: the share of the 117 questions answered correctly
+    rows = sorted(by.items(), key=lambda kv: -mean(kv[1], "accuracy"))
+    print(f"   {'configuration':34s} runs  accuracy  $/question")
     for key, rs in rows:
-        print(f"   {label(key):34s} {len(rs):4d}  {mean(rs, 'accuracy'):8.1%}  {mean(rs, 'biz/automation_rate'):15.1%}  "
-              f"{mean(rs, 'biz/escalation_rate'):9.1%}  {mean(rs, 'biz/usd_per_question'):.5f}")
+        print(f"   {label(key):34s} {len(rs):4d}  {mean(rs, 'accuracy'):8.1%}  {mean(rs, 'biz/usd_per_question'):.5f}")
+    if any(preset.startswith("claude") for preset, _ in by):
+        # run_eval.py's accuracy is strict scoring: the gold answer's rows and columns, no more
+        print("   (strict scoring: an answer with extra columns counts as wrong, and Claude Haiku 5.5 adds columns to "
+              "most answers; rescore_lenient.py scores them leniently)")
     best = rows[0][0]
-    print(f"   => deploy {label(best)}: the most questions answered automatically and correctly.")
+    print(f"   => deploy {label(best)}: the most accurate ({mean(by[best], 'accuracy'):.1%}), at "
+          f"${mean(by[best], 'biz/usd_per_question'):.5f} a question.")
 
     run = next(r for rs in by.values() for r in rs if r["display_name"] == f"eval-{args.student}")
     student = (run["config"]["preset"], run["config"]["glossary"])
-    print(f"\n2. Why does {label(student)} automate less than {label(best)}? ({args.student})")
-    # biz/threshold: the lowest share of the 3 samples that must agree for an automatic answer, chosen per run so
-    # that wrong answers stay within 1% (1.00: all 3 agree; 0.67: 2 of 3)
-    for key in (best, student):
-        print(f"   {label(key):34s} threshold " + " ".join(f"{r['summary']['biz/threshold']:.2f}" for r in by[key])
-              + "   safe automation " + " ".join(f"{r['summary']['biz/automation_rate']:.1%}" for r in by[key]))
+    print(f"\n2. Where does {label(student)} go wrong? ({args.student})")
     # its evaluation in Weave: the newest Evaluation.evaluate of that name (sorted by start, newest first)
     t = m.call("query_weave_traces_tool", **scope, limit=1, detail_level="schema", columns=["id", "trace_id"],
                filters={"op_name_contains": "Evaluation.evaluate", "display_name": args.student})["traces"][0]["trace_id"]
@@ -158,11 +154,9 @@ def main() -> None:
               f"equipment table (設備): {len(skip)} of {len(bad)}")
         print(f"   example: {bad[0]['inputs']['example']['question']}")
         print(f"            {bad[0]['output']['output']['sql']}")
-    through = len(bad) + wrong_agreed  # wrong answers if every answer were automatic
-    if through / n > 0.01:
-        print(f"   => automating the split answers too would let {through} wrong answers through ({through / n:.1%}), "
-              f"above the 1% limit, so this run automates unanimous answers only and its {len(split)} split "
-              "answers go to an analyst.")
+    # the answer rule: the agent answers only when all 3 samples agree, so the split answers go to an analyst
+    print(f"   => the agent answers only when all 3 samples agree: its {len(split)} split answers go to an analyst, "
+          f"and {wrong_agreed} of its {n_agreed} unanimous answers {'is' if wrong_agreed == 1 else 'are'} wrong.")
 
     print(f"\n3. Did training look healthy? ({args.training_run})")
     # diagnose_run_tool reads the run's loss curve: trend, NaN values, overfitting (with a validation loss)
@@ -180,7 +174,7 @@ def main() -> None:
               "One variable: add training examples on the logistics database that sum delays per warehouse through "
               "配送車 (遅延記録 -> 配送車 -> 倉庫, the same shape), retrain on Serverless SFT, evaluate 3 runs, and "
               "run a paired test against "
-              f"{label(best)}. The deploy decision stays: {label(best)} with the 年度 guardrail.")
+              f"{label(best)}. The deploy decision stays: {label(best)}.")
     else:
         print("   The wrong answers have no single cause: read them by category in the per_question table next.")
 

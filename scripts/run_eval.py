@@ -1,10 +1,10 @@
 """Evaluate one or more agent configurations on the held-out factory set, in business terms.
 
 Each question is answered with n samples (--vote, default 3). Their agreement is the confidence
-signal: the agent answers automatically when confident and escalates to an analyst otherwise.
-Besides accuracy, every run reports the safe automation rate, the wrong-answer rate and the
-escalation rate at the confidence threshold that keeps wrong answers under the customer's limit,
-plus cost per question and the monthly value (business_assumptions.json).
+signal: the agent sends its answer when its samples agree (--threshold, default all of them) and
+hands the question to a person otherwise. Besides accuracy, every run reports the escalation rate
+and the wrong answers sent under that rule, plus cost per question and the monthly value
+(business_assumptions.json).
 
 Writes three things for each configuration and trial:
   - a Weave evaluation (EvaluationLogger), for the per-question view and side-by-side comparisons,
@@ -23,10 +23,6 @@ Usage:
   python scripts/run_eval.py --models deepseek-v4.1-flash --glossary --trials 3   # large model + prompt fix
   python scripts/run_eval.py --models qwen3.6-35b-a3b --glossary               # cheap student, prompt fix only
   TRAINED_MODEL=wandb-artifact:///<team>/ja-text2sql/ja-sql-qwen38-27b:step1 python scripts/run_eval.py --models trained
-
-The 年度 guardrail (--guard, default "mismatch") only changes the escalation decision, not the samples, so
-each run also logs the business measures with the guard off (biz_noguard/*) and what the guard did
-(guard/*: wrong answers prevented, false alarms, misses).
 
 Inputs and outputs: the questions are data/<split>.jsonl (make_data.py writes factory_eval, make_measure_examples.py
 factory_probe, build_mix.py and build_flagged_dev.py the v3 test sets; `make results` fetches the logged ones), and
@@ -51,8 +47,7 @@ from weave import EvaluationLogger
 from _common import (DATA, ENTITY, PROJECT, RESULTS, ROOT, WEAVE_PROJECT, git_rev, read_jsonl, require_entity,
                      use_if_logged, write_jsonl)
 from ja_sql.agent import SqlAgent, make_client, provider_for
-from ja_sql.business import guard_effect, load_assumptions, summarize
-from ja_sql.calendar_guard import GUARD_MODES
+from ja_sql.business import load_assumptions, summarize
 from ja_sql.models import load_prices, lora_artifact, presets, price_for
 from ja_sql.scorers import answer_grounded, efficiency, execution_accuracy, judge_likely_wrong
 from ja_sql.stats import wilson
@@ -65,8 +60,7 @@ async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, tri
     """Answer and score every question for one trial.
 
     Each question is logged as an evaluation row *before* the agent runs (`with ev.log_prediction(...)`),
-    so the agent's trace (predict -> draft_answer -> chat / tool calls, plus the 年度 guardrail verdict)
-    nests under that row: clicking a failed row in Weave Evaluations opens its tool calls and SQL.
+    so the agent's trace (predict -> draft_answer -> chat / tool calls) nests under that row: clicking a failed row in Weave Evaluations opens its tool calls and SQL.
     Scorers run inside their own score calls (`with pred.log_score(...)`), so they stay out of the
     agent's trace. API failures are recorded on the row, not raised, so a late error can't lose the run.
     """
@@ -84,7 +78,7 @@ async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, tri
                 try:
                     out = await agent.predict(question=r["question"], db=r["db"])
                 except Exception as e:  # noqa: BLE001 - record API failures as failures, don't crash the run
-                    # no SQL and escalated: scored wrong, never answered automatically, counted in api_errors
+                    # no SQL and escalated: scored wrong, never sent, counted in api_errors
                     out = {"answer": "", "sql": None, "rows": None, "finished": False, "escalated": True,
                            "error": repr(e)[:300]}
                 pred.output = out
@@ -100,9 +94,6 @@ async def run_trial(agent: SqlAgent, rows: list[dict], ev: EvaluationLogger, tri
                     s.value = grd = answer_grounded(out)
                 with pred.log_score("efficiency") as s:
                     s.value = efficiency(out)
-                # the guardrail verdict the agent already computed (no new check), as a column of its own
-                with pred.log_score("calendar_guard") as s:
-                    s.value = {"verdict": out.get("guard_verdict", "n/a"), "blocked": bool(out.get("guard_blocked"))}
                 flag = None
                 # Optional LLM judge (the Signal's definition): it flags answers that look wrong. main() compares its
                 # flags with execution accuracy, so the judge is measured before anyone relies on it.
@@ -166,10 +157,9 @@ def main() -> None:
     ap.add_argument("--models", required=True)
     ap.add_argument("--glossary", action="store_true")
     ap.add_argument("--vote", type=int, default=3, help="samples per question (confidence signal)")
-    # --threshold only sets each answer's live escalation flag (1.0 = all samples agree). The business measures
-    # below don't use it: they try every threshold and pick the one that keeps wrong answers under the limit.
-    ap.add_argument("--threshold", type=float, default=1.0, help="escalation threshold used live")
-    ap.add_argument("--guard", choices=GUARD_MODES, default="mismatch", help="年度 guardrail mode")
+    # --threshold: the share of the samples that must agree for the agent to send its answer (1.0 = all of them);
+    # each answer's escalation flag and the business measures below use the same rule
+    ap.add_argument("--threshold", type=float, default=1.0, help="share of samples that must agree to send the answer")
     ap.add_argument("--trials", type=int, default=1)
     ap.add_argument("--limit", type=int, help="first N questions (the file is grouped by category)")
     ap.add_argument("--sample", type=int, help="N questions sampled across categories (seeded, same set every run)")
@@ -192,13 +182,12 @@ def main() -> None:
         # SqlAgent is a weave.Model, so each evaluation records this exact configuration as a versioned object.
         # W&B-served models (W&B Inference, and LoRAs served from Forge's training API) are billed to a project
         agent = SqlAgent(project=WEAVE_PROJECT if provider_for(cfg["base_url"]) == "wandb" else None,
-                         glossary=args.glossary, vote_n=args.vote, escalate_threshold=args.threshold,
-                         guard=args.guard, **cfg)
+                         glossary=args.glossary, vote_n=args.vote, escalate_threshold=args.threshold, **cfg)
         # other test sets (build_mix.py: spider_dev_ja, bird_dev_ja, manufacturing_ja) carry their name, so they can't
         # overwrite the factory results, whose names stay as they were
         name = (f"{key}{'-glossary' if args.glossary else ''}-n{args.vote}"
                 + ("" if args.split == "factory_eval" else f"-{args.split}"))
-        # the customer's numbers (volume, analyst cost, cost of a wrong answer, wrong-answer limit): invented, stated
+        # the customer's numbers (volume, analyst cost, cost of a wrong answer, exchange rate): invented, stated
         assumptions = load_assumptions(ROOT / "business_assumptions.json")
         if not price_for(cfg["model_name"], PRICES):
             print(f"WARNING: no price for {cfg['model_name']} in prices.json; cost and savings will be incomplete")
@@ -229,7 +218,6 @@ def main() -> None:
                                 "api_error": bool(out.get("error")), "judge_flagged": flag,
                                 "confidence": out.get("confidence", 0.0), "escalated": out.get("escalated", True),
                                 "finished": bool(out.get("finished", False)),
-                                "guard_verdict": out.get("guard_verdict", "n/a"),
                                 "escalation_reason": out.get("escalation_reason"),
                                 **{k: out.get(k, 0) for k in ("steps", "tool_calls", "tool_errors", "truncated",
                                                               "recovered_tool_calls", "empty_replies",
@@ -270,25 +258,13 @@ def main() -> None:
                 summary["judge_recall"] = tp / (tp + fn) if tp + fn else 0.0
             if costs and k:
                 summary["usd_per_correct"] = sum(costs) / k  # the efficiency measure: cost per right answer
-            # Business measures (ja_sql.business): the policy curve over every confidence threshold, the threshold
-            # with the most safe automation that keeps wrong answers within the customer's limit, and its monthly
-            # value in yen. The threshold is picked on these same questions, so the chosen point is in-sample.
-            biz = summarize(records, assumptions, guard=args.guard)
-            summary |= {f"biz/{k2}": v for k2, v in biz["chosen"].items() if v is not None}
+            # Business measures (ja_sql.business) under the answer rule (--threshold): the escalation rate, the wrong
+            # answers sent, and the monthly value in yen (accuracy and the threshold are logged already)
+            biz = summarize(records, assumptions, threshold=args.threshold)
+            summary |= {f"biz/{k2}": v for k2, v in biz["outcome"].items() if k2 not in ("accuracy", "threshold")}
             summary |= {f"biz/{k2}": v for k2, v in biz["value"].items() if v is not None}
             if biz["usd_per_question"] is not None:
                 summary["biz/usd_per_question"] = biz["usd_per_question"]
-            # Same samples, guard off: the confidence-only policy, for the "what did the guard add" view
-            # (numbers only: True/False flags and missing values are left out)
-            nog = summarize(records, assumptions, guard="off")
-            summary |= {f"biz_noguard/{k2}": v for k2, v in (nog["chosen"] | nog["value"]).items()
-                        if isinstance(v, (int, float)) and not isinstance(v, bool)}
-            chosen_t = biz["chosen"]["threshold"]  # None when no threshold meets the limit; 0.0 is a valid choice
-            # What the guard did among the answers confidence alone would send: prevented, false alarms, missed
-            ge = guard_effect(records, threshold=args.threshold if chosen_t is None else chosen_t, guard=args.guard)
-            summary |= {f"guard/{k2}": v for k2, v in ge.items() if v is not None}
-            # questions that name a period the guard couldn't check: the SQL has no readable date bounds
-            summary["guard/unverifiable"] = sum(x["guard_verdict"] == "unverifiable" for x in records)
             # Weave summarizes the logged scores itself (means; counts and fractions for True/False values), stores
             # this dict next to them, and closes the evaluation
             ev.log_summary(summary)
@@ -299,7 +275,7 @@ def main() -> None:
             # for grouping and filtering runs; reinit=True closes any run still open (one process logs many runs).
             run = wandb.init(entity=ENTITY or None, project=PROJECT, job_type="eval", name=f"eval-{name}-t{t}",
                              config={"model": lora or cfg["model_name"], "preset": key, "glossary": args.glossary,
-                                     "vote_n": args.vote, "escalate_threshold": args.threshold, "guard": args.guard,
+                                     "vote_n": args.vote, "escalate_threshold": args.threshold,
                                      "max_steps": agent.max_steps, "split": args.split, "trial": t,
                                      "limit": args.limit or 0, "sample": args.sample or 0,
                                      "concurrency": args.concurrency, "git": git_rev(),
@@ -311,22 +287,17 @@ def main() -> None:
                 use_if_logged(run, SPLIT_ARTIFACTS[args.split])
             else:
                 print(f"WARNING: no dataset Artifact for split {args.split}; the run gets no lineage input")
-            # The per-question table, and the policy curve (one point per threshold) drawn as a line chart
+            # The per-question table
             table = wandb.Table(columns=list(records[0].keys()), data=[list(x.values()) for x in records])
-            curve = wandb.Table(columns=list(biz["curve"][0].keys()), data=[list(p.values()) for p in biz["curve"]])
-            run.log({"per_question": table, "policy_curve": curve,
-                     "automation_vs_wrong": wandb.plot.line(curve, "wrong_rate", "automation_rate",
-                                                            title="Safe automation vs wrong answers"),
-                     **summary})
+            run.log({"per_question": table, **summary})
             # The results file as this run's output; each trial logs the next version of eval-results-<name>
             res = wandb.Artifact(f"eval-results-{name}", type="eval-results", metadata=summary)
             res.add_file(str(RESULTS / f"{name}_t{t}.jsonl"))
             run.log_artifact(res)
             run.finish()
-            c = biz["chosen"]
+            o = biz["outcome"]
             print(f"{name} t{t}: accuracy {k}/{n} = {k / n:.3f} (95% CI {lo:.3f}-{hi:.3f}) | "
-                  f"automation {c['automation_rate']:.2f}, wrong {c['wrong_rate']:.3f}, "
-                  f"escalated {c['escalation_rate']:.2f} at threshold {c['threshold']} | "
+                  f"escalated {o['escalation_rate']:.2f}, wrong answers sent {o['wrong_rate']:.3f} | "
                   f"monthly saving ¥{biz['value']['monthly_saving_yen']:,}")
 
 

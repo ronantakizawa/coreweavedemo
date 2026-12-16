@@ -17,30 +17,28 @@ where the data comes from.
 3. [src/ja_sql/agent.py](src/ja_sql/agent.py): the agent: the system prompt with the glossary (`GLOSSARY`, six
    business-calendar rules), its three read-only SQL tools (`list_tables`, `get_schema`, `run_sql`), the 3-sample
    vote, and answer or escalate.
-4. [src/ja_sql/calendar_guard.py](src/ja_sql/calendar_guard.py): the 年度 guardrail: the SQL's date range against the
-   period the question names, checked before an answer goes out; also a Weave Scorer.
 
 **Training**
 
-5. [scripts/build_mix.py](scripts/build_mix.py): the training data: Spider and BIRD questions in Japanese, as agent
+4. [scripts/build_mix.py](scripts/build_mix.py): the training data: Spider and BIRD questions in Japanese, as agent
    conversations, and the test sets on databases kept out of training.
-6. [scripts/train_sft_serverless.py](scripts/train_sft_serverless.py): fine-tunes Qwen3.8-27B on CoreWeave
+5. [scripts/train_sft_serverless.py](scripts/train_sft_serverless.py): fine-tunes Qwen3.8-27B on CoreWeave
    Serverless SFT; W&B Inference then serves the LoRA by its Artifact name.
 
 **Evaluation**
 
-7. [scripts/run_eval.py](scripts/run_eval.py): evaluates a configuration (a Weave evaluation, a W&B run and
-   per-question records) and turns it into business measures: safe automation, wrong answers, escalation, the
-   monthly saving.
-8. [src/ja_sql/scorers.py](src/ja_sql/scorers.py): the Weave scorers: execution accuracy with failure types,
+6. [scripts/run_eval.py](scripts/run_eval.py): evaluates a configuration (a Weave evaluation, a W&B run and
+   per-question records) and turns it into business measures: the questions handed to an analyst, the wrong answers
+   sent, the monthly saving.
+7. [src/ja_sql/scorers.py](src/ja_sql/scorers.py): the Weave scorers: execution accuracy with failure types,
    grounded numbers, efficiency, an LLM judge.
 
 **The live demo and its monitoring**
 
-9. [app/console.py](app/console.py): the live console (`make demo`): ask a question in Japanese and watch the
-    agent's tool calls, its confidence, the guardrail and the decision; each question is traced in Weave.
-10. [docs/DEMO_QUERIES.md](docs/DEMO_QUERIES.md): questions ready for the demo, with their SQL and right answers.
-11. [scripts/setup_monitors.py](scripts/setup_monitors.py): the Signals on the agent's turns and the Monitor on its
+8. [app/console.py](app/console.py): the live console (`make demo`): ask a question in Japanese and watch the
+   agent's tool calls, its confidence and the decision; each question is traced in Weave.
+9. [docs/DEMO_QUERIES.md](docs/DEMO_QUERIES.md): questions ready for the demo, with their SQL and right answers.
+10. [scripts/setup_monitors.py](scripts/setup_monitors.py): the Signals on the agent's turns and the Monitor on its
     answers, each judged by an LLM on W&B Inference; the thresholds and why.
 
 ## Top level
@@ -68,14 +66,13 @@ where the data comes from.
 | [domains.py](src/ja_sql/domains.py) | The two synthetic Japanese business domains: the same shape, different vocabulary |
 | [db.py](src/ja_sql/db.py) | Builds their SQLite databases, deterministically for a seed (factory: tested only; logistics: training only) |
 | [questions.py](src/ja_sql/questions.py) | Templated Japanese questions with gold SQL, split by query key so no query appears in two splits |
-| [agent.py](src/ja_sql/agent.py) | The tool-calling agent (`list_tables`, `get_schema`, `run_sql`), the 3-sample vote, answer or escalate, the guarded answer and `SqlAgent` (a `weave.Model`) |
+| [agent.py](src/ja_sql/agent.py) | The tool-calling agent (`list_tables`, `get_schema`, `run_sql`), the 3-sample vote, answer or escalate, the traced draft and `SqlAgent` (a `weave.Model`) |
 | [claude_code_agent.py](src/ja_sql/claude_code_agent.py) | The same agent episode for Claude Haiku 5.5: a headless Claude Code session (`claude -p`) with our prompt, and our 3 tools served over MCP by this module |
 | [sqlcheck.py](src/ja_sql/sqlcheck.py) | Runs SQL read-only with a timeout, and compares result sets (execution accuracy) |
-| [calendar_guard.py](src/ja_sql/calendar_guard.py) | The 年度 guardrail: the SQL's date range against the period the question names; also a Weave scorer |
-| [wareki.py](src/ja_sql/wareki.py) | Era years (和暦: 令和7年, 平成31年, R7年度, 令和元年) to Western years, before the model and in the guardrail |
+| [wareki.py](src/ja_sql/wareki.py) | Era years (和暦: 令和7年, 平成31年, R7年度, 令和元年) to Western years, before the model reads them |
 | [scorers.py](src/ja_sql/scorers.py) | Weave scorers: execution accuracy with failure types, grounding, efficiency, an LLM judge |
 | [models.py](src/ja_sql/models.py) | Model presets (W&B Inference, and Claude Haiku 5.5 through Claude Code) and their per-token prices; edit model IDs here when the catalogue changes |
-| [business.py](src/ja_sql/business.py) | Per-question records to business measures: safe automation, wrong answers, escalation, monthly value in yen |
+| [business.py](src/ja_sql/business.py) | Per-question records to business measures: the questions handed to an analyst, the wrong answers sent, monthly value in yen |
 | [stats.py](src/ja_sql/stats.py) | Wilson intervals, McNemar's exact test, a paired bootstrap |
 
 ## `scripts/`
@@ -134,14 +131,14 @@ where the data comes from.
 
 | File | What it does |
 |---|---|
-| [console.py](app/console.py) | The live console (`make demo`): ask a question, watch the agent's tool calls, see its confidence, the guardrail and the decision |
+| [console.py](app/console.py) | The live console (`make demo`): ask a question, watch the agent's tool calls, see its confidence and the decision |
 | [pages/1_Business_case.py](app/pages/1_Business_case.py) | The CFO's what-if page: move the business assumptions and see each configuration's monthly saving |
 
 ## `tests/`: offline, no key or network needed
 
 | File | What it checks |
 |---|---|
-| [test_agent.py](tests/test_agent.py) | The 年度 guardrail, voting, retries, Weave paths and pricing |
+| [test_agent.py](tests/test_agent.py) | The answer rule and business measures, voting, retries, Weave paths and pricing |
 
 ## `docs/`
 

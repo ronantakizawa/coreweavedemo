@@ -4,6 +4,5 @@
   "analyst_minutes_per_question": 30,
   "analyst_yen_per_hour": 6000,
   "cost_per_wrong_answer_yen": 50000,
-  "max_wrong_rate": 0.01,
   "yen_per_usd": 155
 }

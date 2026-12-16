@@ -1,17 +1,18 @@
 
 1. Which configuration should we deploy?
-   -> MCP query_wandb_tool(resource="runs", limit=100, filters={"jobType": "eval", "config.split": "factory_eval", "config.preset": {"$in": ["gpt-oss-120b", "qwen3.8-27b", "qwen3.8-27b-think", "sft-qwen38-27b"]}}, summary_keys=["accuracy", "biz/automation_rate", "biz/escalation_rate", "biz/threshold", "biz/usd_per_question"], config_keys=["preset", "glossary"])
-   configuration                      runs  accuracy  safe automation  escalated  $/question
-   gpt-oss-120b + glossary               3     98.6%            98.6%       1.1%  0.00082
-   sft-qwen38-27b + glossary             3     97.7%            88.0%      11.7%  0.00812
-   gpt-oss-120b                          1     82.1%            47.9%      52.1%  0.00073
-   qwen3.8-27b + glossary                3     86.0%             0.0%     100.0%  0.00819
-   qwen3.8-27b-think + glossary          1     81.2%             0.0%     100.0%  0.01092
-   => deploy gpt-oss-120b + glossary: the most questions answered automatically and correctly.
+   -> MCP query_wandb_tool(resource="runs", limit=100, filters={"jobType": "eval", "config.split": "factory_eval", "config.preset": {"$in": ["claude-haiku-5-5", "gpt-oss-120b", "qwen3.8-27b", "qwen3.8-27b-think", "sft-qwen38-27b"]}}, summary_keys=["accuracy", "biz/usd_per_question"], config_keys=["preset", "glossary"])
+   configuration                      runs  accuracy  $/question
+   gpt-oss-120b + glossary               3     98.6%  0.00082
+   sft-qwen38-27b + glossary             3     97.7%  0.00812
+   qwen3.8-27b + glossary                3     86.0%  0.00819
+   gpt-oss-120b                          1     82.1%  0.00073
+   qwen3.8-27b-think + glossary          1     81.2%  0.01092
+   claude-haiku-5-5 + glossary           3      2.8%  0.00408
+   claude-haiku-5-5                      1      1.7%  0.00415
+   (strict scoring: an answer with extra columns counts as wrong, and Claude Haiku 5.5 adds columns to most answers; rescore_lenient.py scores them leniently)
+   => deploy gpt-oss-120b + glossary: the most accurate (98.6%), at $0.00082 a question.
 
-2. Why does sft-qwen38-27b + glossary automate less than gpt-oss-120b + glossary? (sft-qwen38-27b-glossary-n3-t0)
-   gpt-oss-120b + glossary            threshold 0.67 0.67 0.33   safe automation 99.1% 98.3% 98.3%
-   sft-qwen38-27b + glossary          threshold 1.00 1.00 0.33   safe automation 82.9% 81.2% 100.0%
+2. Where does sft-qwen38-27b + glossary go wrong? (sft-qwen38-27b-glossary-n3-t0)
    -> MCP query_weave_traces_tool(limit=1, detail_level="schema", columns=["id", "trace_id"], filters={"op_name_contains": "Evaluation.evaluate", "display_name": "sft-qwen38-27b-glossary-n3-t0"})
    -> MCP count_weave_traces_tool(filters={"trace_id": "01a265be-5864-77bc-9428-7a731173b4b2", "op_name_contains": "predict_and_score"})
    -> MCP count_weave_traces_tool(filters={"trace_id": "01a265be-5864-77bc-9428-7a731173b4b2", "op_name_contains": "predict_and_score", "output": {"output.confidence": 1.0}})
@@ -22,7 +23,7 @@
    the wrong split answers that join a plant ID to an equipment ID (工場ID = 設備ID), skipping the equipment table (設備): 4 of 4
    example: 2025年度第4四半期の東京第一工場の原因別の設備停止時間（分）の合計は？
             SELECT "停止記録"."原因", SUM("停止記録"."停止分") FROM "工場" JOIN "停止記録" ON "工場"."工場ID" = "停止記録"."設備ID" WHERE "工場"."工場名" = '東京第一工場' AND "停止記録"."停止日" BETWEEN '2026-01-01' AND '2026-03-31' GROUP BY "停止記録"."原因"
-   => automating the split answers too would let 5 wrong answers through (4.3%), above the 1% limit, so this run automates unanimous answers only and its 19 split answers go to an analyst.
+   => the agent answers only when all 3 samples agree: its 19 split answers go to an analyst, and 1 of its 98 unanimous answers is wrong.
 
 3. Did training look healthy? (ja-sql-qwen38-27b)
    -> MCP diagnose_run_tool(run_id="ja-sql-qwen38-27b", loss_key="sft/loss/train")
@@ -30,4 +31,4 @@
    => the loss is healthy, but it has no validation set: the factory test and the unseen databases decide.
 
 4. Proposed next step
-   Its wrong split answers sum downtime per plant by joining 停止記録 straight to 工場, skipping 設備. One variable: add training examples on the logistics database that sum delays per warehouse through 配送車 (遅延記録 -> 配送車 -> 倉庫, the same shape), retrain on Serverless SFT, evaluate 3 runs, and run a paired test against gpt-oss-120b + glossary. The deploy decision stays: gpt-oss-120b + glossary with the 年度 guardrail.
+   Its wrong split answers sum downtime per plant by joining 停止記録 straight to 工場, skipping 設備. One variable: add training examples on the logistics database that sum delays per warehouse through 配送車 (遅延記録 -> 配送車 -> 倉庫, the same shape), retrain on Serverless SFT, evaluate 3 runs, and run a paired test against gpt-oss-120b + glossary. The deploy decision stays: gpt-oss-120b + glossary.
