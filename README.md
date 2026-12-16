@@ -98,7 +98,8 @@ Everything is billed to your account. The code's web links default to CoreWeave 
   in the author's private project; your own LoRA is the `trained` model once `TRAINED_MODEL` is set (next section).
   It shows each question's tool calls, the SQL and its result, how many of the 3 samples agreed, the 年度 guardrail's
   verdict, whether it answered or handed the question to an analyst, cost, latency and a link to the Weave trace.
-  👍/👎 writes feedback onto that trace.
+  👍/👎 writes feedback onto that trace. Questions and SQL ready for a demo, with their right answers:
+  [docs/DEMO_QUERIES.md](docs/DEMO_QUERIES.md).
 - **Signals and the Monitor:** `.venv/bin/python scripts/setup_monitors.py` creates 3 Signals on the agent's turns
   (likely-wrong, escalated, response-quality: Weave's Agents view, Signals tab) and a Weave Monitor on its answers,
   each an LLM judge on W&B Inference (about $0.0005 a verdict); its docstring explains each threshold.

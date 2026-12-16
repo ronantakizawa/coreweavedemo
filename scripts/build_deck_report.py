@@ -82,10 +82,28 @@ EXAMPLE_SQL = """SELECT SUM(z."返品数") … BETWEEN '2025-04-01' AND '2026-03
 # How an answer's SQL is matched with the gold SQL (src/ja_sql/sqlcheck.py), as a table in the figures run: one line
 # per rule, each accepting more than the one before. check() tests each claim on small results.
 SCORING_TABLE, SCORING_COLUMNS = "scoring_rules", ["Rule", "Accepts", "Used for"]
+# What the factory database holds (data/factory.db, scripts/make_data.py), as a table in the figures run: one line per
+# database table. check() recomputes the counts and the named values from the database.
+FACTORY_TABLE, FACTORY_COLUMNS = "factory_data", ["Table", "What it records", "Key columns", "Rows"]
+FACTORY_ROWS = [
+    ["工場", "5 plants and where they are (東京第一工場 in Tokyo, 名古屋工場 in Aichi, …)", "工場名 / 所在地", "5"],
+    ["製品", "8 products in 3 categories: electronic, resin and metal parts (電子部品, 樹脂部品, 金属部品)",
+     "製品名 / 製品区分", "8"],
+    ["設備", "20 machines, 4 in each plant: a press, an injection molder, an inspection unit and a transfer robot",
+     "設備名 / 工場ID", "20"],
+    ["生産実績", "units made and units defective, by plant, product and day", "生産日 / 生産数 / 不良数", "3,288"],
+    ["停止記録", "every machine stop: the day, the minutes and the cause (設備故障, 材料不足, 品質異常, 段取り替え)",
+     "停止日 / 停止分 / 原因", "665"],
+]
+# Two factory test questions the slide quotes (check(): both are in data/factory_eval.jsonl)
+FACTORY_EXAMPLES = ("2025年度上期の仙台工場の不良数の合計は？", "名古屋工場について、2024年度第2四半期の設備停止時間（分）を原因ごとに集計して。")
 SNAPSHOT = ROOT / "report_outline.local.json"  # the report as last published from here (outline()), for stop_if_edited()
 # The report's language (use_language()): "en" as written, or "ja", the Japanese report: a report of its own, built from
 # the same blocks and figures with every text through TR (a report_i18n.Translator over report_ja.json)
 LANG, TR = "en", None
+# The Japanese report's own layout, from the user's edits in W&B's editor (report_ja.json): the English text of each
+# block it leaves out, and the sections it shows collapsed under their heading. Empty for the English report.
+OMIT, COLLAPSE = frozenset(), frozenset()
 ENGLISH = (TITLE, OLD_TITLES, DESCRIPTION, SNAPSHOT)  # the English report's identity, which use_language("en") restores
 # Shown in the training example's place before the dataset Artifact is downloaded (a fresh clone, CI); never published
 NO_EXAMPLE = "*A row of the training data appears here when the dataset Artifact is downloaded (publishing does).*"
@@ -719,6 +737,29 @@ def check() -> None:
                  not any("原因" in r["question"] for r in hk[0] if r["category"] != "quarter")], 0),
                ("gpt-oss without the glossary automates the same under both rules", [1],
                 [safe_of(no_g) == safe_of(lenient(f"{F.BIG0_RUNS}_t0"))], 0)]
+    # The factory database slide (FACTORY_ROWS and its bullets), from data/factory.db: each table's rows; the counts the
+    # table and bullets state; each value they name; its first and last day (three fiscal years); the quoted questions
+    import sqlite3
+    db = sqlite3.connect(f"file:{ROOT / 'data' / 'factory.db'}?mode=ro", uri=True)
+    col = lambda sql: [r[0] for r in db.execute(sql)]  # noqa: E731
+    named = {"東京第一工場": "東京都", "名古屋工場": "愛知県"}
+    checks += [("the factory database: rows in 工場, 製品, 設備, 生産実績, 停止記録", [5, 8, 20, 3288, 665],
+                [col(f'SELECT COUNT(*) FROM "{t}"')[0] for t in ("工場", "製品", "設備", "生産実績", "停止記録")], 0),
+               ("the factory database: product categories; machines in each plant (fewest, most); stop causes", [3, 4, 4, 4],
+                [len(set(col('SELECT 製品区分 FROM 製品'))), min(n := col('SELECT COUNT(*) FROM 設備 GROUP BY 工場ID')), max(n),
+                 len(set(col('SELECT 原因 FROM 停止記録')))], 0),
+               ("the factory database: the named plants' prefectures, categories, machines and causes are its own", [1, 1, 1, 1],
+                [all(col(f"SELECT 所在地 FROM 工場 WHERE 工場名 = '{k}'") == [v] for k, v in named.items()),
+                 set(col('SELECT 製品区分 FROM 製品')) == {"電子部品", "樹脂部品", "金属部品"},
+                 set(col('SELECT 設備名 FROM 設備')) == {"プレス機", "射出成形機", "検査装置", "搬送ロボット"},
+                 set(col('SELECT 原因 FROM 停止記録')) == {"設備故障", "材料不足", "品質異常", "段取り替え"}], 0),
+               ("the factory database: first and last production and stop days (April 2023 to March 2026)",
+                [20230401, 20260331, 20230401, 20260331],
+                [int(col(f'SELECT {f}({c}) FROM {t}')[0].replace("-", "")) for t, c in (("生産実績", "生産日"), ("停止記録", "停止日"))
+                 for f in ("MIN", "MAX")], 0),
+               ("the factory slide's two example questions are factory test questions", [1, 1],
+                [q in {r["question"] for r in read_jsonl(ROOT / "data" / "factory_eval.jsonl")} for q in FACTORY_EXAMPLES], 0)]
+    db.close()
     # A group fails when any number is off by more than its tolerance (the 1e-9 absorbs float error), or when it
     # recomputes a different count of numbers than the text states (zip alone would compare the shorter list only)
     bad =[(label, want, [round(g, 4) for g in got]) for label, want, got, tol in checks
@@ -758,7 +799,8 @@ def ensure_preset(api) -> str:
 def log_figures(figs: dict, signals: list[list], resume: str | None = None) -> str:
     """Log each figure as a table in the run's summary, where the report's charts read it (summaryTable): logging
     a table to the history doesn't put it in the summary. The signals on live traffic (signals_table(), one signal a
-    line) and the scoring rules (SCORING_RULES, one rule a line) go in as tables of their own, which the report shows
+    line), the scoring rules (SCORING_RULES, one rule a line) and what the factory database holds (FACTORY_ROWS, one
+    table a line) go in as tables of their own (report_tables()), which the report shows
     as W&B table panels. With resume, update that run instead of starting one."""
     import wandb
     from report_figures import COLUMNS
@@ -864,8 +906,13 @@ def blocks(fig_run: str, preset: str) -> list:
     def h1(text: str):
         return wr.H1(T(text))
 
-    def h2(text: str, **kw):
+    def h2(text: str, **kw):  # a collapsed heading holds its blocks, less any the report leaves out (OMIT)
+        if "collapsed_blocks" in kw:
+            kw["collapsed_blocks"] = [b for b in kw["collapsed_blocks"] if b is not None]
         return wr.H2(T(text), **kw)
+
+    def section(title: str, *body) -> list:  # a heading and its blocks, collapsed under it where COLLAPSE says so
+        return [h2(title, collapsed_blocks=list(body))] if title in COLLAPSE else [h2(title), *body]
 
     def callout(text: str):
         return wr.CalloutBlock(T(text))
@@ -894,11 +941,11 @@ def blocks(fig_run: str, preset: str) -> list:
     def raw_md(text: str):  # escape $ and ~ so they print as written (no inline math, no strikethrough)
         return wr.MarkdownBlock(text.replace("$", "\\$").replace("~", "\\~"))
 
-    def md(text: str):
-        return raw_md(T(text))
+    def md(text: str):  # None: a block the report leaves out (OMIT), dropped from the list below
+        return None if text in OMIT else raw_md(T(text))
 
     def note(text: str):  # the slide's footnote
-        return raw_md(f"*{T(text)}*")
+        return None if text in OMIT else raw_md(f"*{T(text)}*")
 
     def chart(key: str):
         """One figure as a full-width custom-chart panel: the preset draws the table logged under key in the figures
@@ -981,20 +1028,18 @@ def blocks(fig_run: str, preset: str) -> list:
 
     # The sections in the deck's order: "# N" is the slide's number in the deck, and part() opens each part. A section
     # is an H2 (the slide's title), then its text, figure panels (chart()), callouts and a footnote (note()).
-    return [
+    out = [
         # the code, first; the empty paragraphs (p("")) are the user's spacing from W&B's editor
         p(["The code: ", wr.Link("github.com/ronantakizawa/coreweavedemo", REPO)]),
         # 2
-        h2("Agenda"),
-        p(""),
-        md("""1. **Project overview:** the assistant and what it showed, why this project, and how it's measured
+        *section("Agenda", p(""), md("""1. **Project overview:** the assistant and what it showed, the data it analyzes, why this project, and how it's measured
 2. **Part 1: The agent and the fine-tuned model:** the training architecture, the harness (the glossary, the 3-sample vote, the 年度 guardrail), the training run on CoreWeave Serverless SFT
 3. **Part 2: Evaluations and results:** the factory database behind the test, the fine-tuned 27B vs gpt-oss-120b and Claude Haiku 5.5, unseen databases, comparing evaluations in Weave, what the harness adds, signals on live traffic
 4. **Part 3: Business and cost:** the AI cost per question at list prices, why the fine-tuned 27B has potential for customers with limited compute, running either model on its own GPUs (CoreWeave or on-prem)
 5. **Design decisions:** the bets this project made and what each bought
 6. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, and how this project captured Forge's benefits
 7. **Final remarks:** next steps
-8. **Appendix:** the agent's three tools, where the training and test data come from, how an answer is scored, the libraries behind this report, then the cost analysis, what the training run records, tracing in Weave, how fine-tuning learns and how the loss changes the model"""),
+8. **Appendix:** the agent's three tools, tracing in Weave, where the training and test data come from, what the training run records, how fine-tuning learns, how the loss changes the model, how an answer is scored, the cost analysis and the libraries behind this report""")),
 
         # Project overview: the project in detail (3); why this project, and the three numbers every result is given in
         # (4); the four parts (6). Every number checked in check()
@@ -1010,6 +1055,11 @@ def blocks(fig_run: str, preset: str) -> list:
 - **Guard:** escalate (hand the question to an analyst instead of answering) when the 3 samples disagree, or when they agree on the wrong 年度 period (the 年度 guardrail)
 - **Result:** the fine-tuned 27B (a quarter of the size) ties gpt-oss-120b on the factory questions (97.7% vs 98.6%, p = 0.58) and beats Claude Haiku 5.5 on this harness (80.1%); fine-tuning takes the same 27B from 86.0% and no safe automation to 88.0% answered automatically and correctly.
 - **Harness:** the glossary, a 3-sample vote and the 年度 guardrail take gpt-oss-120b from 0.0% to 98.6% answered automatically and correctly, with 1 wrong answer in 351 (0.3%); Claude Haiku 5.5, from 0.0% to 24.5%"""),
+        # added: what the database holds, so the agent's domain is plain before why and how it's measured
+        h2("The data: a manufacturer's database"),
+        row_table(FACTORY_TABLE, len(FACTORY_ROWS)),
+        md(f"""- **A manufacturer's daily records:** what 5 plants made and how much of it was defective, and when each of their 20 machines stopped and why, over three fiscal years (April 2023 to March 2026). Table names, column names and values are in Japanese, as in a Japanese company's own database
+- **What a plant manager asks of it:** totals by fiscal year, half and quarter (年度, 上期/下期, 四半期), defect rates, downtime by cause, the top products. For example 「{FACTORY_EXAMPLES[0]}」 (the Sendai plant's defects in the first half of fiscal 2025) and 「{FACTORY_EXAMPLES[1]}」 (the Nagoya plant's machine downtime by cause in Q2 of fiscal 2024)"""),
         # 4
         h2("Why this project, and how it's measured"),
         md("""- **The aim:** demo a problem a likely CoreWeave customer has, and show how I can solve it with CoreWeave's tools, and what those tools bring
@@ -1330,8 +1380,11 @@ def blocks(fig_run: str, preset: str) -> list:
         p("Ronan Takizawa"),
         p("W&B Demo Project"),
 
-        # added: the agent's three tools, where the data comes from (fig_data_sources), how an answer is scored
-        # (SCORING_RULES) and the libraries behind the report with the versions in requirements.lock
+        # The appendix in the report's own order: the agent (its three tools; tracing in Weave), the fine-tune (where the
+        # data comes from, fig_data_sources; what the training run records, with one training row; how fine-tuning learns;
+        # how the loss changes the model), the evaluations (how an answer is scored, SCORING_RULES), the cost analysis, then
+        # the libraries behind the report (the versions in requirements.lock). Five sections stay collapsed, as laid out in
+        # W&B's editor: their blocks sit inside the heading.
         *part("Appendix"),
         h2("The agent's three tools"),
         md("""- **list_tables():** no arguments; returns the database's table names
@@ -1339,51 +1392,6 @@ def blocks(fig_run: str, preset: str) -> list:
 - **run_sql(sql):** runs a SELECT read-only (the file opens read-only and SQLite refuses anything but reads), stopped after 10 s; returns the columns, at most 20 rows and the row count (counted up to 200). An SQL error comes back as text, so the model can fix its query and try again
 - **Nothing else:** the prompt holds no schema, so the model looks everything up through these three. The same three serve every model (Claude Haiku 5.5 got them over MCP) and appear in every training example"""),
         note("Defined in src/ja_sql/agent.py (TOOLS, execute_tool); run_sql's guard is src/ja_sql/sqlcheck.py."),
-        h2("Where the training and test data come from"),
-        chart("fig_data_sources"),
-        md("""- **Synthetic, generated by our code:** the fiscal-calendar (166 examples, each × 5) and targeted (42 × 5) examples, 1,040 of the 15,933 training examples (6.5%): our invented logistics database, with template questions and their SQL. The factory test (117 questions) is synthetic too, on our invented manufacturer's database, which no training example uses
-- **Public, Japanese by people:** Spider's public databases, with questions and SQL written by people and MultiSpider's human Japanese: Spider's training examples and the 981-question Spider test
-- **Public, our machine translation:** BIRD's public databases, with questions and SQL written by people, translated into Japanese with Qingqiu-MT-9B: BIRD's training examples and three tests: the BIRD test (1,480 questions), manufacturing (560, on two BIRD databases kept out of training) and the 43 BIRD test questions whose translations the checks flagged
-- **Every training example is a scripted episode:** list_tables, get_schema, run_sql with the correct SQL, then an answer, written by our code with the real tool outputs. A model wrote none of it except BIRD's translated questions"""),
-        note("Counts from results/mix_v3_stats.json, data/sft_measure_v31.jsonl and the test sets in data/ "
-             "(report_figures.data_sources). × 5: the training data holds each of those examples 5 times. "
-             "The Spider and BIRD tests come from each benchmark's public evaluation set, whose databases its "
-             "training questions don't use."),
-        h2("How an answer is scored against the gold SQL"),
-        p("Both queries run again on the read-only database, and their results are compared, never the SQL text. "
-          "Each rule accepts more than the one before."),
-        row_table(SCORING_TABLE, 3),
-        md("""- **Under every rule:** an answer without SQL, or whose SQL fails, is wrong; floats compare to 4 decimals, and 1 equals 1.0
-- **Row order** counts only for ordered questions: the factory's top-k questions, and on Spider and BIRD a gold query with ORDER BY"""),
-        note("Defined in src/ja_sql/sqlcheck.py. run_eval.py scores with scorers.execution_accuracy; the vote uses "
-             "sqlcheck.results_agree."),
-        h2("Libraries behind this report"),
-        md("""- **W&B:** wandb 0.31.3 (runs, Artifacts, Automations, the public API), weave 0.54.1 (traces, evaluations, scorers, the Monitor), wandb-workspaces 0.4.14 (this report and the saved views, in code)
-- **Training:** openpipe-art 0.5.24 (the Serverless SFT job)
-- **Model calls:** openai 2.54.0 (the OpenAI-compatible client for W&B Inference); httpx 0.29.0 (the MCP client and W&B GraphQL calls); Claude Code 2.1.346 (the CLI that runs Claude Haiku 5.5's samples, headless)
-- **SQL:** sqlite3 from Python's standard library (the databases and every query); sqlglot 30.39.0 (parsing SQL to build the training mix)
-- **Data:** datasets 5.2.0, huggingface-hub 2.6.0 and pyarrow 26.0.1 (Hugging Face downloads and the BIRD-SQL-Japanese dataset); gdown 6.5.2 (the Spider databases from Google Drive)
-- **Translation bake-off:** unbabel-comet (COMET) and sacrebleu (chrF), in an environment of their own
-- **Statistics:** the paired tests are this project's own code (src/ja_sql/stats.py, on Python's math module)
-- **Tooling:** Python 3.12, uv 0.9.7 (environments), ruff (lint), python-dotenv 1.2.4 (settings from .env), GitHub Actions (the offline tests)"""),
-        note("Every package with its exact version, dependencies included: requirements.lock in the repository."),
-        # Five sections kept collapsed at the end, as laid out in W&B's editor: their blocks sit inside the heading. The
-        # cost analysis, what the training run records (links to the live lineage graphs, then one training row as the
-        # model saw it, training_example()), tracing in Weave, how fine-tuning learns and how the loss changes the model
-        h2("Cost analysis: all the money is analyst time", collapsed_blocks=[
-            callout("Monthly saving = today − (escalated work + wrong answers + AI cost). Today: 1,000 × 30 min × "
-                    "¥6,000/h = ¥3,000,000 a month."),
-            chart("fig_cards")]),
-        h2("What the training run records", collapsed_blocks=[
-            p(["Live in W&B: ", wr.Link("the LoRA's lineage", LORA_LINEAGE), " opens W&B's lineage graph end to end: the "
-               "training data, the Serverless SFT run that used it, the LoRA it produced and the evaluation runs that "
-               "loaded it. ", wr.Link("The training data's lineage", LINEAGE), " shows the datasets it was built from. "
-               "Click a node to open that artifact or run."]),
-            *training_example(),
-            note("The row: the first 年度 calendar row of the Artifact sft-mix-v3.1 whose final query has at most 150 "
-                 "characters (report_figures.training_example). Tool calls are written name(argument), tool results cut at "
-                 "120 characters; English glosses are ours. Row count from results/mix_v3_stats.json and "
-                 "data/sft_measure_v31.jsonl.")]),
         # added: tracing in Weave, one question end to end (every number checked in check())
         h2("Tracing in Weave: one question, end to end", collapsed_blocks=[
             p("Weave traces every question the agent answers, in evaluations and in production: the agent's call, each "
@@ -1399,6 +1407,26 @@ def blocks(fig_run: str, preset: str) -> list:
                  "(openai.chat.completions.create), the read-only tools (execute_tool) and the scorers; production turns add "
                  "Weave's agent spans (src/ja_sql/agent.py). Counts: results/sft-qwen38-27b-glossary-n3_t0.jsonl, which "
                  "match the trace's calls.")]),
+        h2("Where the training and test data come from"),
+        chart("fig_data_sources"),
+        md("""- **Synthetic, generated by our code:** the fiscal-calendar (166 examples, each × 5) and targeted (42 × 5) examples, 1,040 of the 15,933 training examples (6.5%): our invented logistics database, with template questions and their SQL. The factory test (117 questions) is synthetic too, on our invented manufacturer's database, which no training example uses
+- **Public, Japanese by people:** Spider's public databases, with questions and SQL written by people and MultiSpider's human Japanese: Spider's training examples and the 981-question Spider test
+- **Public, our machine translation:** BIRD's public databases, with questions and SQL written by people, translated into Japanese with Qingqiu-MT-9B: BIRD's training examples and three tests: the BIRD test (1,480 questions), manufacturing (560, on two BIRD databases kept out of training) and the 43 BIRD test questions whose translations the checks flagged
+- **Every training example is a scripted episode:** list_tables, get_schema, run_sql with the correct SQL, then an answer, written by our code with the real tool outputs. A model wrote none of it except BIRD's translated questions"""),
+        note("Counts from results/mix_v3_stats.json, data/sft_measure_v31.jsonl and the test sets in data/ "
+             "(report_figures.data_sources). × 5: the training data holds each of those examples 5 times. "
+             "The Spider and BIRD tests come from each benchmark's public evaluation set, whose databases its "
+             "training questions don't use."),
+        h2("What the training run records", collapsed_blocks=[
+            p(["Live in W&B: ", wr.Link("the LoRA's lineage", LORA_LINEAGE), " opens W&B's lineage graph end to end: the "
+               "training data, the Serverless SFT run that used it, the LoRA it produced and the evaluation runs that "
+               "loaded it. ", wr.Link("The training data's lineage", LINEAGE), " shows the datasets it was built from. "
+               "Click a node to open that artifact or run."]),
+            *training_example(),
+            note("The row: the first 年度 calendar row of the Artifact sft-mix-v3.1 whose final query has at most 150 "
+                 "characters (report_figures.training_example). Tool calls are written name(argument), tool results cut at "
+                 "120 characters; English glosses are ours. Row count from results/mix_v3_stats.json and "
+                 "data/sft_measure_v31.jsonl.")]),
         # added: how fine-tuning learns, on the training row the appendix shows (training_example() checks the quoted
         # parts against the row), then how the loss changes the model (every number checked in check())
         h2("How fine-tuning learns: one example, token by token", collapsed_blocks=[
@@ -1432,7 +1460,30 @@ def blocks(fig_run: str, preset: str) -> list:
                     "on questions it hasn't seen is what the evaluations in Part 2 measure."),
             note("Learning rate: the run's per-step history (sft/loss/learning_rate) and its config (warmup_ratio 0.1, a "
                  "cosine schedule).")]),
+        h2("How an answer is scored against the gold SQL"),
+        p("Both queries run again on the read-only database, and their results are compared, never the SQL text. "
+          "Each rule accepts more than the one before."),
+        row_table(SCORING_TABLE, 3),
+        md("""- **Under every rule:** an answer without SQL, or whose SQL fails, is wrong; floats compare to 4 decimals, and 1 equals 1.0
+- **Row order** counts only for ordered questions: the factory's top-k questions, and on Spider and BIRD a gold query with ORDER BY"""),
+        note("Defined in src/ja_sql/sqlcheck.py. run_eval.py scores with scorers.execution_accuracy; the vote uses "
+             "sqlcheck.results_agree."),
+        h2("Cost analysis: all the money is analyst time", collapsed_blocks=[
+            callout("Monthly saving = today − (escalated work + wrong answers + AI cost). Today: 1,000 × 30 min × "
+                    "¥6,000/h = ¥3,000,000 a month."),
+            chart("fig_cards")]),
+        h2("Libraries behind this report"),
+        md("""- **W&B:** wandb 0.31.3 (runs, Artifacts, Automations, the public API), weave 0.54.1 (traces, evaluations, scorers, the Monitor), wandb-workspaces 0.4.14 (this report and the saved views, in code)
+- **Training:** openpipe-art 0.5.24 (the Serverless SFT job)
+- **Model calls:** openai 2.54.0 (the OpenAI-compatible client for W&B Inference); httpx 0.29.0 (the MCP client and W&B GraphQL calls); Claude Code 2.1.346 (the CLI that runs Claude Haiku 5.5's samples, headless)
+- **SQL:** sqlite3 from Python's standard library (the databases and every query); sqlglot 30.39.0 (parsing SQL to build the training mix)
+- **Data:** datasets 5.2.0, huggingface-hub 2.6.0 and pyarrow 26.0.1 (Hugging Face downloads and the BIRD-SQL-Japanese dataset); gdown 6.5.2 (the Spider databases from Google Drive)
+- **Translation bake-off:** unbabel-comet (COMET) and sacrebleu (chrF), in an environment of their own
+- **Statistics:** the paired tests are this project's own code (src/ja_sql/stats.py, on Python's math module)
+- **Tooling:** Python 3.12, uv 0.9.7 (environments), ruff (lint), python-dotenv 1.2.4 (settings from .env), GitHub Actions (the offline tests)"""),
+        note("Every package with its exact version, dependencies included: requirements.lock in the repository."),
     ]
+    return [b for b in out if b is not None]  # md() and note() give None for a block the report leaves out
 
 
 def outline(blocks: list) -> list[str]:
@@ -1467,25 +1518,28 @@ def T(s):
 def use_language(lang: str) -> None:
     """Build the English report (as written) or the Japanese one ("ja"): a report of its own, with its title and
     description from report_ja.json, its own snapshot, and every text and figure label through a report_i18n.Translator
-    (the figures' through report_figures.LABELS)."""
-    global LANG, TR, TITLE, OLD_TITLES, DESCRIPTION, SNAPSHOT
+    (the figures' through report_figures.LABELS), and its own layout (OMIT, COLLAPSE)."""
+    global LANG, TR, TITLE, OLD_TITLES, DESCRIPTION, SNAPSHOT, OMIT, COLLAPSE
     LANG = lang
     if lang == "en":
         TR = F.LABELS = None
+        OMIT = COLLAPSE = frozenset()
         TITLE, OLD_TITLES, DESCRIPTION, SNAPSHOT = ENGLISH
         return
     ja = I.load()
-    TR, F.LABELS = I.Translator(ja["text"]), I.Translator(ja["figures"])
+    TR, F.LABELS = I.Translator(ja["text"], ja["removed_numbers"]), I.Translator(ja["figures"])
+    OMIT, COLLAPSE = frozenset(ja["omit"]), frozenset(ja["collapse"])
     TITLE, OLD_TITLES, DESCRIPTION = ja["title"], (), ja["description"]
     SNAPSHOT = ROOT / f"report_outline.{lang}.local.json"
 
 
 def report_tables(signals: list[list]) -> dict:
-    """The report's two table panels as {table key: (columns, rows)} in the report's language: the signals on live
-    traffic (signals_table()) and the scoring rules."""
+    """The report's table panels as {table key: (columns, rows)} in the report's language: what the factory database
+    holds, the signals on live traffic (signals_table()) and the scoring rules."""
     def rows(table):
         return [[T(x) for x in r] for r in table]
-    return {SIGNALS_TABLE: ([T(c) for c in SIGNALS_COLUMNS], rows(signals)),
+    return {FACTORY_TABLE: ([T(c) for c in FACTORY_COLUMNS], rows(FACTORY_ROWS)),
+            SIGNALS_TABLE: ([T(c) for c in SIGNALS_COLUMNS], rows(signals)),
             SCORING_TABLE: ([T(c) for c in SCORING_COLUMNS], rows(SCORING_RULES))}
 
 
@@ -1632,7 +1686,7 @@ def main() -> None:
     print("preset:", preset)
     fig_run = log_figures(figs, signals, resume=args.figures_run)
     # every table the report shows must be on the server before the report points at it
-    wait_for_tables(fig_run, sorted(figs) + [SIGNALS_TABLE, SCORING_TABLE])
+    wait_for_tables(fig_run, sorted(figs) + list(report_tables(signals)))
     print("report:", save(report, blocks(fig_run, preset)))
 
 

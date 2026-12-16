@@ -63,7 +63,7 @@ def test_deck_report_follows_the_deck():
     import wandb_workspaces.reports.v2 as wr
     import report_figures as F
     blocks = D.blocks("abc123", "ent/report-figure-x")  # built offline: a made-up figures run ID and chart preset
-    # the blocks with those of the collapsed sections (the last five, kept collapsed as laid out in W&B's editor)
+    # the blocks with those of the collapsed sections (five in the appendix, kept collapsed as laid out in W&B's editor)
     flat = [x for b in blocks for x in [b, *(getattr(b, "collapsed_blocks", None) or [])]]
     # the code's link first, then the agenda (the user's layout in W&B's editor); no cover block
     assert isinstance(blocks[0], wr.P) and "github.com/ronantakizawa/coreweavedemo" in str(blocks[0].text)
@@ -73,17 +73,24 @@ def test_deck_report_follows_the_deck():
                      "Part 3: Business and cost", "Design decisions", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!", "Appendix"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 34, slides
-    # the appendix: the agent's three tools, where the data comes from, how an answer is scored, the libraries, then
-    # five collapsed (the only collapsed sections): the cost analysis, what the training run records, one question's
-    # trace in Weave, how fine-tuning learns on one example and how the loss changes the model
-    assert slides[-9:] == ["The agent's three tools", "Where the training and test data come from",
-                           "How an answer is scored against the gold SQL", "Libraries behind this report",
-                           "Cost analysis: all the money is analyst time", "What the training run records",
-                           "Tracing in Weave: one question, end to end",
-                           "How fine-tuning learns: one example, token by token", "How the loss changes the model"], slides[-9:]
+    assert len(slides) == 35, slides
+    # the appendix in the report's own order: the agent (its three tools, one question's trace in Weave), the fine-tune
+    # (where the data comes from, what the training run records, how fine-tuning learns on one example, how the loss
+    # changes the model), the evaluations (how an answer is scored), the cost analysis, then the libraries; five are
+    # collapsed (the only collapsed sections in the English report)
+    assert slides[-9:] == ["The agent's three tools", "Tracing in Weave: one question, end to end",
+                           "Where the training and test data come from", "What the training run records",
+                           "How fine-tuning learns: one example, token by token", "How the loss changes the model",
+                           "How an answer is scored against the gold SQL", "Cost analysis: all the money is analyst time",
+                           "Libraries behind this report"], slides[-9:]
     collapsed = [b.text for b in blocks if isinstance(b, wr.H2) and b.collapsed_blocks]
-    assert collapsed == slides[-5:], collapsed
+    assert collapsed == ["Tracing in Weave: one question, end to end", "What the training run records",
+                         "How fine-tuning learns: one example, token by token", "How the loss changes the model",
+                         "Cost analysis: all the money is analyst time"], collapsed
+    # the agenda lists the appendix in the same order
+    agenda = next(b.text for b in blocks[1].collapsed_blocks or blocks[2:4] if isinstance(b, wr.MarkdownBlock))
+    assert agenda.splitlines()[-1].startswith("8. **Appendix:** the agent's three tools, tracing in Weave, where the "
+                                              "training and test data come from, what the training run records")
     # sections cut in W&B's editor stay cut
     assert not {"How the training data was built", "Open vs closed: Claude Haiku 5.5 trails both open models on this "
                 "harness", "What keeps a customer on CoreWeave: what accumulates over time",
@@ -100,7 +107,9 @@ def test_deck_report_follows_the_deck():
     # Claude Haiku 5.5 is named wherever gpt-oss-120b's results are: among the models evaluated, and in the result
     assert all("Claude Haiku 5.5" in line for line in groups[1].splitlines()
                if line.startswith(("- **Evaluate", "- **Result")))
-    assert slides.index("A Japanese analytics assistant, built with W&B") + 1 == slides.index("Why this project, and how it's measured")
+    # what the factory database holds comes between the overview and why: a W&B table, then two bullets
+    assert slides.index("A Japanese analytics assistant, built with W&B") + 1 == slides.index("The data: a manufacturer's database")
+    assert slides.index("The data: a manufacturer's database") + 1 == slides.index("Why this project, and how it's measured")
     # the signals on live traffic follow the harness sections and end Part 2
     signals = "Signals on live traffic: what's scored, and when someone looks"
     assert slides.index("What the guardrail did") + 1 == slides.index(signals)
@@ -134,10 +143,12 @@ def test_deck_report_follows_the_deck():
     grids = [g for g in flat if isinstance(g, wr.PanelGrid)]
     assert not any(isinstance(p, wr.MediaBrowser) for g in grids for p in g.panels)
     charts = [g for g in grids if isinstance(g.panels[0], wr.CustomChart)]
-    # the scoring rules, as a W&B table (not a markdown table) over the figures run; none on the factory database,
-    # comparison or GPU slides, nor the signals on live traffic (the user took that table out in W&B's editor)
+    # what the factory database holds and the scoring rules, as W&B tables (not markdown tables) over the figures run;
+    # none on the comparison or GPU slides, nor the signals on live traffic (the user took that table out in W&B's editor)
     tables = [g for g in grids if isinstance(g.panels[0], wr.WeavePanelSummaryTable)]
-    assert [g.panels[0].table_name for g in tables] == [D.SCORING_TABLE]  # the signals table: logged, not shown
+    assert [g.panels[0].table_name for g in tables] == [D.FACTORY_TABLE, D.SCORING_TABLE]  # signals: logged, not shown
+    assert set(D.report_tables([])) == {D.FACTORY_TABLE, D.SIGNALS_TABLE, D.SCORING_TABLE}
+    assert all(len(r) == len(D.FACTORY_COLUMNS) for r in D.FACTORY_ROWS) and len(D.FACTORY_ROWS) == 5
     assert all(len(g.panels) == 1 and g.hide_run_sets and g.runsets[0].filters == "Metric('ID') == 'abc123'"
                for g in tables)
     # the training row, when the dataset Artifact is downloaded: a conversation in bullets, not a table or raw JSON
@@ -363,7 +374,35 @@ def test_japanese_report():
                         re.findall(grid, rest) if kind.strip() == "PanelGrid" else []))
         return out
 
-    assert len(ja) == len(en) and shape(ja) == shape(en)
+    # its own layout, from the user's edits in W&B's editor (report_ja.json): the English outline less the blocks it
+    # leaves out (each omitted text is one block of the English report), with the collapsed sections' blocks under their
+    # heading
+    d = I.load()
+    esc = lambda s: s.replace("$", "\\$").replace("~", "\\~")  # noqa: E731  - as raw_md() escapes
+    for t in d["omit"]:
+        assert sum(line in (f"MarkdownBlock: {esc(t)}", f"MarkdownBlock: *{esc(t)}*") for line in en) == 1, t[:60]
+    assert d["collapse"] and all(f"H2: {t}" in en for t in d["collapse"])
+    omitted = {f"MarkdownBlock: {x}" for t in d["omit"] for x in (esc(t), f"*{esc(t)}*")}
+    expected, under = [], False
+    for line in en:
+        if line in omitted:
+            continue
+        if line.split(": ")[0] in ("H1", "H2", "HorizontalRule"):  # a new section: collapsed or not
+            under = line.startswith("H2: ") and line[4:] in d["collapse"]
+        elif under and not line.startswith(" "):
+            line = "    " + line
+        expected.append(line)
+    assert len(ja) == len(expected) and shape(ja) == shape(expected)
+    # the Japanese report never says アシスタント (the user's rule): the agent is エージェント, the chat role モデル
+    assert "アシスタント" not in json.dumps(d, ensure_ascii=False)
+    # each of the training run's chart titles: the Japanese, then its English in brackets (勾配ノルム (Gradient norm)), a
+    # unit inside them after a comma (ピークGPUメモリ (Peak GPU memory, bytes))
+    titles = [t for line in en for t in re.findall(r"LinePlot\(([^()]*(?:\([^()]*\))?)\)", line)]
+    assert len(titles) == 6, titles
+    for t in titles:
+        english = re.sub(r" \((.*)\)$", r", \1", t)
+        ja_title = d["text"][t]
+        assert ja_title.endswith(f" ({english})") and re.search(r"[^\x00-\x7f]", ja_title[:-len(english) - 3]), ja_title
 
 
 def test_rescore_finds_any_test_set():

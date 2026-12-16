@@ -160,6 +160,7 @@ Every file in the repository, one line each. The [README](README.md) says how to
 | File | What it is |
 |---|---|
 | [DATA_SOURCES.md](docs/DATA_SOURCES.md) | Every data source: where it comes from, its license and size, and how it's fetched |
+| [DEMO_QUERIES.md](docs/DEMO_QUERIES.md) | Where the database runs, and questions and SQL ready for a demo, with their right answers |
 | [hf/BIRD-SQL-Japanese/README.md](docs/hf/BIRD-SQL-Japanese/README.md) | The dataset card published to Hugging Face |
 | [mcp_loop_output.txt](docs/mcp_loop_output.txt) | A recorded run of `scripts/mcp_loop.py` |
 
