@@ -1,36 +1,53 @@
 # Index
 
-Every file in the repository, one line each. The [README](README.md) says how to run things and what they cost;
-[docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) says where the data comes from.
+The most important files first, in the order the project runs; then every file in the repository, one line each. The
+[README](README.md) says how to run things and what they cost; [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md) says
+where the data comes from.
 
-## Start here
+## The most important files
 
-1. [README.md](README.md): what the project is, its results and the commands.
-2. [src/ja_sql/\_\_init\_\_.py](src/ja_sql/__init__.py): the library's modules, in workflow order.
-3. [src/ja_sql/agent.py](src/ja_sql/agent.py): the agent: its tools, the 3-sample vote, answer or escalate.
-4. [scripts/run_eval.py](scripts/run_eval.py): how a configuration is evaluated and turned into business measures.
-5. [scripts/build_deck_report.py](scripts/build_deck_report.py): the W&B Report, and the checks that tie its numbers to
-   the results.
+**What it is and how to run it**
 
-## How the pieces fit
+1. [README.md](README.md): what the project is, its results, and the commands with what each costs.
+2. [Makefile](Makefile): the commands (`make setup`, `make test`, `make report`, `make demo`, ...); `make help`
+   describes each.
 
-- **Data:** `make_data.py` builds the synthetic databases and question splits. `build_mix.py` and `extend_mix.py`
-  build the training mix from real text-to-SQL data. `log_data.py` versions the data as W&B Artifacts.
-- **Training:** `train_sft_serverless.py` fine-tunes Qwen3.8-27B on Serverless SFT. W&B Inference then serves the
-  LoRA by its Artifact name.
-- **Evaluation:**
-  - `pipeline_coreweave.sh` runs every open-model evaluation through `run_eval.py`; `pipeline_claude_code.sh` runs
-    the closed model, Claude Haiku 5.5, through the same harness, each sample a headless Claude Code session.
-  - `rescore_lenient.py` re-scores the results, `rescore_stated.py` scores the SQL Haiku's answers state, and
-    `compare.py` tests one configuration against another.
-  - `log_results.py` versions `results/` as a W&B Artifact.
-- **Report:** `build_deck_report.py` and `report_figures.py` publish the W&B Report from those results (and its
-  Japanese version, `--lang ja`, translated by `report_i18n.py` from `report_ja.json`).
-- **In production:**
-  - The demo is `app/console.py`, with simulated traffic from `simulate_traffic.py`; `signals_check.py` checks the
-    signals' verdicts on that traffic against the truth.
-  - The W&B setup is `setup_monitors.py`, `setup_alerts.py`, `setup_workspaces.py`, `link_registry.py` and
-    `mcp_loop.py`.
+**The agent**
+
+3. [src/ja_sql/agent.py](src/ja_sql/agent.py): the agent: the system prompt with the glossary (`GLOSSARY`, six
+   business-calendar rules), its three read-only SQL tools (`list_tables`, `get_schema`, `run_sql`), the 3-sample
+   vote, and answer or escalate.
+4. [src/ja_sql/calendar_guard.py](src/ja_sql/calendar_guard.py): the 年度 guardrail: the SQL's date range against the
+   period the question names, checked before an answer goes out; also a Weave Scorer.
+
+**Training**
+
+5. [scripts/build_mix.py](scripts/build_mix.py): the training data: Spider and BIRD questions in Japanese, as agent
+   conversations, and the test sets on databases kept out of training.
+6. [scripts/train_sft_serverless.py](scripts/train_sft_serverless.py): fine-tunes Qwen3.8-27B on CoreWeave
+   Serverless SFT; W&B Inference then serves the LoRA by its Artifact name.
+
+**Evaluation**
+
+7. [scripts/run_eval.py](scripts/run_eval.py): evaluates a configuration (a Weave evaluation, a W&B run and
+   per-question records) and turns it into business measures: safe automation, wrong answers, escalation, the
+   monthly saving.
+8. [src/ja_sql/scorers.py](src/ja_sql/scorers.py): the Weave scorers: execution accuracy with failure types,
+   grounded numbers, efficiency, an LLM judge.
+
+**The report**
+
+9. [scripts/build_deck_report.py](scripts/build_deck_report.py): the W&B Report the demo is presented from, in
+   English and in Japanese (`--lang ja`, its text in [report_ja.json](report_ja.json)), and `check()`, which
+   recomputes every number the report states from the logged results.
+
+**The live demo and its monitoring**
+
+10. [app/console.py](app/console.py): the live console (`make demo`): ask a question in Japanese and watch the
+    agent's tool calls, its confidence, the guardrail and the decision; each question is traced in Weave.
+11. [docs/DEMO_QUERIES.md](docs/DEMO_QUERIES.md): questions ready for the demo, with their SQL and right answers.
+12. [scripts/setup_monitors.py](scripts/setup_monitors.py): the Signals on the agent's turns and the Monitor on its
+    answers, each judged by an LLM on W&B Inference; the thresholds and why.
 
 ## Top level
 
@@ -96,9 +113,10 @@ Every file in the repository, one line each. The [README](README.md) says how to
 |---|---|
 | [run_eval.py](scripts/run_eval.py) | Evaluates agent configurations in business terms: a Weave evaluation, a W&B run and per-question records for each |
 | [pipeline_coreweave.sh](scripts/pipeline_coreweave.sh) | Every open-model evaluation behind the report, on W&B Inference; resumable |
-| [pipeline_claude_code.sh](scripts/pipeline_claude_code.sh) | The closed-model comparison: Claude Haiku 5.5 through Claude Code on the same harness, on your Claude plan (no API key); resumable |
+| [pipeline_claude_code.sh](scripts/pipeline_claude_code.sh) | The closed-model comparison: Claude Haiku 5.5 through Claude Code with the same prompt and tools, on your Claude plan (no API key); resumable |
 | [rescore_lenient.py](scripts/rescore_lenient.py) | Re-scores results leniently: an answer is correct when its rows contain the gold rows |
-| [rescore_stated.py](scripts/rescore_stated.py) | Scores each of Haiku's samples by the SQL its answer states, against the SQL the harness scored, from the Weave traces |
+| [rescore_stated.py](scripts/rescore_stated.py) | Scores each of Haiku's samples by the SQL its answer states, against its last query (the one the evaluation scored), from the Weave traces |
+| [rescore_grounded.py](scripts/rescore_grounded.py) | Re-scores whether answers are grounded (every number an answer states is in its query result), with the scorer's date fix, from the evaluations' Weave traces |
 | [compare.py](scripts/compare.py) | Paired comparison of two result files on the same questions: McNemar's exact test and a paired bootstrap |
 | [flagged_dev_report.py](scripts/flagged_dev_report.py) | Accuracy on BIRD-SQL-Japanese dev, clean vs flagged questions, for the report's three models |
 | [log_results.py](scripts/log_results.py) | Logs `results/` as the next version of the Artifact `pipeline-results` (what `make results` downloads) |
@@ -152,6 +170,8 @@ Every file in the repository, one line each. The [README](README.md) says how to
 | [test_wareki.py](tests/test_wareki.py) | Era years to Western years, and the guardrail on era questions |
 | [test_console.py](tests/test_console.py) | The Streamlit console, with a fake model |
 | [test_business_page.py](tests/test_business_page.py) | The business-case page, on the evaluations in `results/` |
+| [test_scorers.py](tests/test_scorers.py) | The grounding scorer: every number an answer states comes from its query result, and the dates it writes out are not such numbers |
+| [test_monitors.py](tests/test_monitors.py) | The Signals' judge prompts use only the variables Weave fills in for an agent's turn |
 | [test_report.py](tests/test_report.py) | The W&B Report and the evidence behind its numbers |
 | [test_annotate.py](tests/test_annotate.py) | The BIRD-SQL-Japanese v1.1 annotations |
 
