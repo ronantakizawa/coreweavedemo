@@ -995,6 +995,82 @@ def training_example(path: Path | None = None) -> dict | None:
     return None
 
 
+# The factory database's tables (fig_schema, in the appendix): what each table and column holds, in English (the
+# Japanese report's through L()). Everything else the diagram reads from data/factory.db itself (schema()): the tables,
+# their columns, types and keys, what each key points to and the row counts, so it can't drift from the data.
+# fig_schema() fails on a table or column described here that the database lacks, or the other way round.
+SCHEMA_GLOSS = {"工場": "plants", "製品": "products", "生産実績": "daily production", "設備": "machines",
+                "停止記録": "machine stops"}
+SCHEMA_MEANING = {
+    "工場": {"工場ID": "plant number", "工場名": "plant name", "所在地": "prefecture"},
+    "製品": {"製品ID": "product number", "製品名": "product name", "製品区分": "product category"},
+    "生産実績": {"実績ID": "record number", "工場ID": "the plant", "製品ID": "the product",
+                 "生産日": "the day, 'YYYY-MM-DD'", "生産数": "units made", "不良数": "units defective"},
+    "設備": {"設備ID": "machine number", "工場ID": "the plant it's in", "設備名": "machine type"},
+    "停止記録": {"記録ID": "record number", "設備ID": "the machine", "停止日": "the day, 'YYYY-MM-DD'",
+                 "停止分": "minutes stopped", "原因": "the cause"}}
+
+
+def schema(db: Path = ROOT / "data" / "factory.db") -> dict:
+    """A database's tables in the order they were created: {table: {"columns": [(name, type, is the primary key)],
+    "refs": {foreign key column: the table it points to}, "rows": row count}}, read-only."""
+    import sqlite3
+    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        out = {}
+        for (t,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid").fetchall():
+            q = '"' + t.replace('"', '""') + '"'
+            out[t] = {"columns": [(c[1], c[2], c[5] > 0) for c in con.execute(f"PRAGMA table_info({q})")],
+                      "refs": {r[3]: r[2] for r in con.execute(f"PRAGMA foreign_key_list({q})")},
+                      "rows": con.execute(f"SELECT COUNT(*) FROM {q}").fetchone()[0]}
+        return out
+    finally:
+        con.close()
+
+
+def fig_schema() -> Fig:
+    """The factory database's five tables (schema()): a box each with its columns, their types, the primary key (PK)
+    and each foreign key (FK → the table it points to); an arrow from each foreign key's table to the table it points
+    to, labeled with the column they join on. The records (生産実績, 停止記録) sit below the names they point to."""
+    s = schema()
+    assert set(s) == set(SCHEMA_GLOSS) == set(SCHEMA_MEANING), "describe the tables of data/factory.db, and only those"
+    for t, info in s.items():
+        assert [c for c, _, _ in info["columns"]] == list(SCHEMA_MEANING[t]), (t, "describe its columns, in order")
+    f = Fig(1000, 510)
+    W, HEAD, ROW = 470, 36, 24  # a box's width, its header's height and a column's
+    at = {"製品": (0, 0), "工場": (530, 0), "生産実績": (0, 170), "設備": (530, 170), "停止記録": (530, 340)}
+    for t, (x, y) in at.items():
+        cols, refs = s[t]["columns"], s[t]["refs"]
+        f.box(x, y, x + W, y + HEAD + ROW * len(cols) + 8, WHITE, EDGE, 1.2)
+        f.text(x + 14, y + 19, t, size=14, weight="bold", color=ON, raw=True)  # database names: as they are
+        f.text(x + 30 + tw(t, 14), y + 19, SCHEMA_GLOSS[t], size=12.5, color=INK2)
+        f.text(x + W - 14, y + 19, f"{s[t]['rows']:,} rows", size=12, color=MUTED, align="right")
+        f.line(x, y + HEAD, x + W, y + HEAD, EDGE, 1.0)
+        for i, (c, kind, pk) in enumerate(cols):
+            cy = y + HEAD + 4 + ROW * i + ROW / 2
+            f.text(x + 14, cy, c, size=12.5, raw=True)
+            f.text(x + 100, cy, kind, size=11.5, color=MUTED, raw=True)
+            if pk or c in refs:
+                f.text(x + 170, cy, "PK" if pk else f"FK → {refs[c]}", size=11.5, weight="bold", color=ON, raw=True)
+            f.text(x + 250, cy, SCHEMA_MEANING[t][c], size=12, color=INK2)
+    # each foreign key: the arrow from its table's edge to the edge of the table it points to, and its column's name
+    arrows = {("生産実績", "製品ID"): ([(150, 170), (150, 117)], (160, 143, "left")),
+              ("生産実績", "工場ID"): ([(400, 170), (400, 143), (640, 143), (640, 117)], (520, 131, "center")),
+              ("設備", "工場ID"): ([(870, 170), (870, 117)], (880, 143, "left")),
+              ("停止記録", "設備ID"): ([(760, 340), (760, 287)], (770, 313, "left"))}
+    assert set(arrows) == {(t, c) for t in s for c in s[t]["refs"]}, "an arrow for every foreign key"
+    for (t, c), (pts, (lx, ly, align)) in arrows.items():
+        f.arrow(pts, HILITE, 1.6)
+        f.text(lx, ly, c, size=11.5, color=INK2, align=align, raw=True)
+    # how to read it, in the corner the tables leave free
+    f.box(0, 384, W, 506, PANEL, EDGE, 1.0)
+    f.text(14, 405, "Reading the diagram", size=13.5, weight="bold", color=ON)
+    f.text(14, 430, "PK: the table's key, one number per row\nFK → 製品: a key of the table named; the arrow is the "
+           "join\nAn arrow runs from many rows to one: every production\nrecord names one plant and one product",
+           size=12, color=INK2, lh=19)
+    return f
+
+
 # ---------- registry, spec, preview ----------
 
 # figure key -> (builder, takes the numbers?). A new figure goes here and in SIZES, and chart("<key>") puts it in
@@ -1007,7 +1083,7 @@ FIGURES = {"fig_training": (fig_training, False),
            "fig_unseen": (fig_unseen, True), "fig_compare": (fig_compare, True), "fig_safe_runs": (fig_safe_runs, True),
            "fig_glossary": (fig_glossary, True), "fig_guard_effect": (fig_guard_effect, True),
            "fig_cost": (fig_cost, True), "fig_case": (fig_case, True), "fig_cards": (fig_cards, True),
-           "fig_data_sources": (fig_data_sources, True)}
+           "fig_data_sources": (fig_data_sources, True), "fig_schema": (fig_schema, False)}
 # the figures' sizes, so the report can size its panels without the data
 # (draw_all() checks every figure against its entry)
 SIZES = {"fig_training": (1000, 590), "fig_agreement": (1000, 150),
@@ -1016,7 +1092,7 @@ SIZES = {"fig_training": (1000, 590), "fig_agreement": (1000, 150),
          "fig_unseen": (1000, 320), "fig_compare": (1000, 480), "fig_safe_runs": (1000, 290),
          "fig_glossary": (1000, 520),
          "fig_guard_effect": (1000, 300), "fig_cost": (1000, 250), "fig_case": (1000, 250), "fig_cards": (1000, 200),
-         "fig_data_sources": (1000, 352)}
+         "fig_data_sources": (1000, 352), "fig_schema": (1000, 510)}
 
 
 def label_overflows(fig: Fig, width) -> list[str]:

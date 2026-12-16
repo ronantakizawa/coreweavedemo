@@ -73,24 +73,27 @@ def test_deck_report_follows_the_deck():
                      "Part 3: Business and cost", "Design decisions", "Part 4: Benefits of CoreWeave Forge",
                      "Final Remarks", "Thank you!", "Appendix"], parts
     slides = [b.text for b in blocks if isinstance(b, wr.H2)]
-    assert len(slides) == 35, slides
-    # the appendix in the report's own order: the agent (its three tools, one question's trace in Weave), the fine-tune
+    assert len(slides) == 36, slides
+    # the appendix in the report's own order: the agent (its three tools, the factory database's tables, one question's
+    # trace in Weave), the fine-tune
     # (where the data comes from, what the training run records, how fine-tuning learns on one example, how the loss
     # changes the model), the evaluations (how an answer is scored), the cost analysis, then the libraries; five are
     # collapsed (the only collapsed sections in the English report)
-    assert slides[-9:] == ["The agent's three tools", "Tracing in Weave: one question, end to end",
+    assert slides[-10:] == ["The agent's three tools", "The factory database's tables",
+                            "Tracing in Weave: one question, end to end",
                            "Where the training and test data come from", "What the training run records",
                            "How fine-tuning learns: one example, token by token", "How the loss changes the model",
                            "How an answer is scored against the gold SQL", "Cost analysis: all the money is analyst time",
-                           "Libraries behind this report"], slides[-9:]
+                           "Libraries behind this report"], slides[-10:]
     collapsed = [b.text for b in blocks if isinstance(b, wr.H2) and b.collapsed_blocks]
     assert collapsed == ["Tracing in Weave: one question, end to end", "What the training run records",
                          "How fine-tuning learns: one example, token by token", "How the loss changes the model",
                          "Cost analysis: all the money is analyst time"], collapsed
     # the agenda lists the appendix in the same order
     agenda = next(b.text for b in blocks[1].collapsed_blocks or blocks[2:4] if isinstance(b, wr.MarkdownBlock))
-    assert agenda.splitlines()[-1].startswith("8. **Appendix:** the agent's three tools, tracing in Weave, where the "
-                                              "training and test data come from, what the training run records")
+    assert agenda.splitlines()[-1].startswith("8. **Appendix:** the agent's three tools, the factory database's "
+                                              "tables, tracing in Weave, where the training and test data come from, "
+                                              "what the training run records")
     # sections cut in W&B's editor stay cut
     assert not {"How the training data was built", "Open vs closed: Claude Haiku 5.5 trails both open models on this "
                 "harness", "What keeps a customer on CoreWeave: what accumulates over time",
@@ -293,6 +296,29 @@ def test_table_figures():
     assert all(F.tw(x, 14.5) <= 300 for x in lines) and not any(x[0] in F.NO_START for x in lines), lines
 
 
+def test_schema_figure():
+    # the appendix's diagram of the factory database is the database itself: every table with its row count, every
+    # column with its type, PK on the primary keys and FK → the table on the foreign keys, an arrow for each foreign key
+    # labeled with its column, everything inside the canvas and in the palette; a description for every table and
+    # column, and none for one the database lacks (fig_schema() asserts it)
+    import report_figures as F
+    s, fig = F.schema(), F.fig_schema()
+    texts = [r["text"] for r in fig.rows if r["kind"] == "text"]
+    assert list(s) == ["工場", "製品", "生産実績", "設備", "停止記録"], list(s)
+    for t, info in s.items():
+        assert t in texts and f"{info['rows']:,} rows" in texts and F.SCHEMA_GLOSS[t] in texts, t
+        for c, kind, pk in info["columns"]:
+            assert c in texts and kind in texts and F.SCHEMA_MEANING[t][c] in texts, (t, c)
+            assert ("PK" in texts) if pk else True
+        assert all(f"FK → {ref}" in texts and c in texts for c, ref in info["refs"].items()), t
+    refs = [(t, c, ref) for t, info in s.items() for c, ref in info["refs"].items()]
+    assert len(refs) == 4 and sum(r["kind"] == "head" for r in fig.rows) == 4, refs
+    keys = [r["text"] for r in fig.rows if r["kind"] == "text" and r["weight"] == "bold" and r["text"][:2] in ("PK", "FK")]
+    assert sorted(keys) == sorted(["PK"] * len(s) + [f"FK → {ref}" for _, _, ref in refs]), keys
+    assert all(0 <= r["x"] <= fig.w and 0 <= r["y"] <= fig.h for r in fig.rows)
+    assert {r["fill"] for r in fig.rows} | {r["stroke"] for r in fig.rows} <= set(F.PALETTE)
+
+
 def test_deck_numbers():
     # the report's numbers (its text and charts) match the logged results; needs results/ (make results)
     if not (D.RESULTS / f"{D.S31}_t0.jsonl").exists():
@@ -432,8 +458,9 @@ def test_japanese_report():
     # the Japanese report never says アシスタント (the user's rule): the agent is エージェント, the chat role モデル
     assert "アシスタント" not in json.dumps(d, ensure_ascii=False)
     # nor 工場 (the user's rule: 製造 or 製造業), but in the database's names: the plants', 工場名 / 工場ID and the table
-    # 工場, which the table figure shows as it is. The unseen manufacturing set is BIRD製造業, apart from 製造業テスト
-    names = r"東京第一工場|名古屋工場|大阪工場|福岡工場|仙台工場|工場名|工場ID"
+    # 工場, which the figures show as it is and the text only as code (`工場`). The unseen manufacturing set is
+    # BIRD製造業, apart from 製造業テスト
+    names = r"東京第一工場|名古屋工場|大阪工場|福岡工場|仙台工場|工場名|工場ID|`工場`"
     texts = [v for sec in ("text", "figures") for v in d[sec].values() if isinstance(v, str)]
     assert not [v for v in texts if "工場" in re.sub(names, "", v)]
     assert any("製造業テスト" in v for v in texts) and any("BIRD製造業" in v for v in texts)

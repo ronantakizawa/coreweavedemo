@@ -784,6 +784,41 @@ def check() -> None:
                  for f in ("MIN", "MAX")], 0),
                ("the factory slide's two example questions are factory test questions", [1, 1],
                 [q in {r["question"] for r in read_jsonl(ROOT / "data" / "factory_eval.jsonl")} for q in FACTORY_EXAMPLES], 0)]
+    # The appendix's factory tables (fig_schema and its bullets): records a day, days with a stop; the joins the bullets
+    # name (a foreign key each, and no plant column in 停止記録); the values they quote; 2025年度 as a range of strings,
+    # which the guardrail accepts (the calendar year it escalates); the gold SQL's * 1.0 on every rate, and the 0 SQLite
+    # returns without it; the logistics database's five tables
+    from ja_sql.calendar_guard import calendar_check
+    days = col("SELECT COUNT(DISTINCT 生産日) FROM 生産実績")[0]
+    fks = {(t, r[3], r[2]) for t in ("生産実績", "設備", "停止記録") for r in db.execute(f'PRAGMA foreign_key_list("{t}")')}
+    fy = "2025年度の生産数の合計は？"
+    fy_sql = "SELECT SUM(生産数) FROM 生産実績 WHERE 生産日 BETWEEN '{}' AND '{}'".format
+    rates = [r["gold_sql"] for r in read_jsonl(ROOT / "data" / "factory_eval.jsonl") if r["category"] == "rate"]
+    lg = sqlite3.connect(f"file:{ROOT / 'data' / 'logistics.db'}?mode=ro", uri=True)
+    lg_tables = [r[0] for r in lg.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid")]
+    lg.close()
+    checks += [("the factory tables: records a day in 生産実績 (fewest, most); stops on one day, at most", [3, 3, 1],
+                [min(n := col("SELECT COUNT(*) FROM 生産実績 GROUP BY 生産日")), max(n),
+                 max(col("SELECT COUNT(*) FROM 停止記録 GROUP BY 停止日"))], 0),
+               ("the factory tables: days with a stop, % (about 60)", [60],
+                [100 * col("SELECT COUNT(DISTINCT 停止日) FROM 停止記録")[0] / days], 1),
+               ("the factory tables: the joins named: 生産実績.製品ID → 製品, 停止記録.設備ID → 設備, 設備.工場ID → 工場, "
+                "生産実績.工場ID → 工場; no plant column in 停止記録", [1, 1, 1, 1, 1],
+                [("生産実績", "製品ID", "製品") in fks, ("停止記録", "設備ID", "設備") in fks,
+                 ("設備", "工場ID", "工場") in fks, ("生産実績", "工場ID", "工場") in fks,
+                 "工場ID" not in [r[1] for r in db.execute('PRAGMA table_info("停止記録")')]], 0),
+               ("the factory tables: the quoted names are a plant, a category and a machine", [1, 1, 1],
+                [col("SELECT COUNT(*) FROM 工場 WHERE 工場名 = '名古屋工場'")[0] == 1,
+                 col("SELECT COUNT(*) FROM 製品 WHERE 製品区分 = '電子部品'")[0] > 0,
+                 col("SELECT COUNT(*) FROM 設備 WHERE 設備名 = 'プレス機'")[0] > 0], 0),
+               ("the factory tables: 2025年度 as 2025-04-01 to 2026-03-31 passes the guardrail; the calendar year doesn't",
+                [1, 1], [calendar_check(fy, fy_sql("2025-04-01", "2026-03-31"))["verdict"] == "ok",
+                         calendar_check(fy, fy_sql("2025-01-01", "2025-12-31"))["verdict"] == "mismatch"], 0),
+               ("the factory tables: every rate's gold SQL multiplies by 1.0; without it SQLite returns 0", [1, 0],
+                [bool(rates) and all("* 1.0 / SUM(" in r for r in rates),
+                 col("SELECT SUM(不良数) / SUM(生産数) FROM 生産実績")[0]], 0),
+               ("the factory tables: the logistics database's tables, the five named", [5, 1],
+                [len(lg_tables), lg_tables == ["倉庫", "商品", "出荷実績", "配送車", "遅延記録"]], 0)]
     db.close()
     # A group fails when any number is off by more than its tolerance (the 1e-9 absorbs float error), or when it
     # recomputes a different count of numbers than the text states (zip alone would compare the shorter list only)
@@ -1054,7 +1089,7 @@ def blocks(fig_run: str, preset: str) -> list:
 5. **Design decisions:** the bets this project made and what each bought
 6. **Part 4: Benefits of CoreWeave Forge:** the CoreWeave tools used and where, and how this project captured Forge's benefits
 7. **Final remarks:** next steps
-8. **Appendix:** the agent's three tools, tracing in Weave, where the training and test data come from, what the training run records, how fine-tuning learns, how the loss changes the model, how an answer is scored, the cost analysis and the libraries behind this report""")),
+8. **Appendix:** the agent's three tools, the factory database's tables, tracing in Weave, where the training and test data come from, what the training run records, how fine-tuning learns, how the loss changes the model, how an answer is scored, the cost analysis and the libraries behind this report""")),
 
         # Project overview: the project in detail (3); why this project, and the three numbers every result is given in
         # (4); the four parts (6). Every number checked in check()
@@ -1422,6 +1457,17 @@ def blocks(fig_run: str, preset: str) -> list:
 - **run_sql(sql):** runs a SELECT read-only (the file opens read-only and SQLite refuses anything but reads), stopped after 10 s; returns the columns, at most 20 rows and the row count (counted up to 200). An SQL error comes back as text, so the model can fix its query and try again
 - **Nothing else:** the prompt holds no schema, so the model looks everything up through these three. The same three serve every model (Claude Haiku 5.5 got them over MCP) and appear in every training example"""),
         note("Defined in src/ja_sql/agent.py (TOOLS, execute_tool); run_sql's guard is src/ja_sql/sqlcheck.py."),
+        # added: the factory database's tables, drawn from data/factory.db itself (every claim checked in check())
+        h2("The factory database's tables"),
+        p("The five tables behind the factory test and the live demo, as the agent finds them through get_schema: each "
+          "box is a table with its columns, their types and its keys; each arrow runs from a table to the one whose key "
+          "it holds, the join a question makes."),
+        chart("fig_schema"),
+        md("""- **Two tables of records, three of names:** `生産実績` holds the day's production, 3 records a day by plant and product, and `停止記録` every machine stop (about 60% of days have one); `工場`, `製品` and `設備` hold the names questions use (名古屋工場, 電子部品, プレス機)
+- **Questions join along the arrows:** defects for a product category join `生産実績` to `製品` on `製品ID`; downtime at a plant takes two joins, `停止記録` to `設備` on `設備ID`, then `設備` to `工場` on `工場ID`, because a stop records its machine, not its plant
+- **Dates are text:** `生産日` and `停止日` hold 'YYYY-MM-DD' strings, so a period is a range of strings: 2025年度 is `BETWEEN '2025-04-01' AND '2026-03-31'`, the range the 年度 guardrail checks
+- **Rates are computed, not stored:** a defect rate (不良率) is `SUM(不良数) * 1.0 / SUM(生産数)`; the `* 1.0` matters, because SQLite divides two whole numbers as whole numbers (0)
+- **Training never sees these names:** the logistics database the model trains on has the same five tables under other names: `倉庫` (warehouses), `商品` (goods), `出荷実績` (shipments), `配送車` (delivery vehicles) and `遅延記録` (delays)"""),
         # added: tracing in Weave, one question end to end (every number checked in check())
         h2("Tracing in Weave: one question, end to end", collapsed_blocks=[
             p("Weave traces every question the agent answers, in evaluations and in production: the agent's call, each "
